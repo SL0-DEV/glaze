@@ -1,7 +1,6 @@
 //! Settings actions, desktop menu transactions and recovery confirmations.
 
 use glaze_config::desktop_menu::{Builtin, Entry, default_items};
-use glaze_ui::controls::key;
 use serde_json::{Value, json};
 
 use crate::actions::{Action, FieldId};
@@ -65,26 +64,6 @@ pub fn run(app: &mut App, action: Action) {
             }
             set_items(app, items, "Add a menu item");
         }
-        Action::MenuRemove(i) => {
-            let mut items = entries(app);
-            if i < items.len() {
-                items.remove(i);
-                set_items(app, items, "Remove a menu item");
-            }
-        }
-        Action::MenuMove(i, delta) => {
-            let mut items = entries(app);
-            let to = i as i32 + delta;
-            if to >= 0 && (to as usize) < items.len() {
-                items.swap(i, to as usize);
-                set_items(app, items, "Move a menu item");
-                app.input.focus = Some(key(("menu-item", to as usize)));
-            }
-        }
-        Action::RestartStudio => match crate::system::restart_studio() {
-            Ok(()) => app.quit = true,
-            Err(e) => app.alert(format!("{e:#}")),
-        },
         Action::StartOver(doc) => {
             if doc == DocId::Config && app.docs.error(DocId::Config).is_none() {
                 // Look's start over: only the look goes (a backup of the file is kept).

@@ -504,10 +504,6 @@ pub fn group(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce(&mut B,
     group_heading(b, c, heading, None, content);
 }
 
-pub fn icon_group(b: &mut B, c: &mut Col, heading: &str, icon: Glyph, content: impl FnOnce(&mut B, &mut Col)) {
-    group_heading(b, c, heading, Some(icon), content);
-}
-
 /// A section's heading with no plate under it, for picture cards that sit on the page.
 pub fn section(b: &mut B, c: &mut Col, heading: &str) {
     c.y += b.px(20.0);

@@ -15,7 +15,6 @@ use crate::ui::B;
 
 // Placement replaces /window on close; frame preferences also survive older placement writers.
 const SIDEBAR_SETTING: &str = "/frame/sidebar_collapsed";
-const SETTINGS_SECTION: &str = "/frame/settings_collapsed";
 pub const INSPECTOR_SETTING: &str = "/frame/inspector_width";
 /// The tab strip's height under the page bar, in DIPs.
 const TAB_STRIP: f32 = 44.0;
@@ -98,21 +97,6 @@ pub fn tick(app: &mut App) {
         }
         app.dirty = true;
     }
-}
-
-pub fn toggle_settings(app: &mut App) {
-    let collapse = app
-        .get(DocId::Studio, SETTINGS_SECTION)
-        .and_then(Value::as_bool)
-        != Some(true);
-    app.apply(
-        "Settings section",
-        vec![crate::docs::Op {
-            doc: DocId::Studio,
-            path: SETTINGS_SECTION.into(),
-            value: Some(serde_json::json!(collapse)),
-        }],
-    );
 }
 
 #[derive(Debug, Clone, Copy)]

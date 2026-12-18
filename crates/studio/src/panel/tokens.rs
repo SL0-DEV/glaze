@@ -16,9 +16,6 @@ pub fn hex(v: u32) -> Rgba {
     Rgba::rgb8([(v >> 16) as u8, (v >> 8) as u8, v as u8], 1.0)
 }
 
-#[cfg(test)]
-pub use glaze_ui::controls::segment_fill as thumb;
-
 pub fn palette(dark: bool) -> Palette {
     let mut p = if dark {
         Palette::dark()

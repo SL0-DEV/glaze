@@ -10,16 +10,8 @@ use crate::library::NewWallpaper;
 
 pub fn run(app: &mut App, action: Action) {
     match action {
-        Action::SelectWallpaper(i) => {
-            app.go(Page::Wallpapers);
-            app.nav.wallpaper = Some(i);
-        }
         Action::UseWallpaper(i) => use_wallpaper(app, i),
         Action::WallpaperFilter(f) => app.nav.filter = f,
-        Action::WallpapersOwn => {
-            app.go(Page::Wallpapers);
-            app.nav.filter = 3;
-        }
         Action::AddWallpaper => {
             app.go(Page::Wallpapers);
             app.overlay = Some(Overlay::AddWallpaper {

@@ -28,8 +28,6 @@ pub struct Nav {
     pub look_windows: bool,
     /// Look edits the look the wallpaper brings (its theme file), not the user's.
     pub look_theme: bool,
-    /// The Look stage shows the display's real layout instead of the specimen.
-    pub stage_real: bool,
     pub display: usize,
     pub widget: Option<String>,
     pub bar: Option<Bar>,
@@ -44,10 +42,6 @@ pub struct Nav {
 impl Nav {
     pub fn page(&self) -> Page {
         self.page.unwrap_or(Page::Home)
-    }
-
-    pub fn section(&self) -> Section {
-        self.section.unwrap_or(Section::General)
     }
 
     pub fn scroll(&self, key: Key) -> f32 {
@@ -105,7 +99,6 @@ pub struct Toast {
     /// The action button's label and what it does ("Undo").
     pub action: Option<(String, Action)>,
     pub until: Instant,
-    pub alert: bool,
 }
 
 /// The one live text field (windowless RichEdit) and what it edits.
@@ -352,7 +345,7 @@ impl App {
         let index = match target.action {
             Action::Panel(crate::panel::Command::Wallpaper(i))
             | Action::Panel(crate::panel::Command::Builder(crate::builder::Command::Edit(i)))
-            | Action::SelectWallpaper(i) | Action::UseWallpaper(i) => i,
+            | Action::UseWallpaper(i) => i,
             _ => return false,
         };
         let Some(wallpaper) = self.library.items.get(index) else { return false };
@@ -387,11 +380,6 @@ impl App {
             }
             Event::Press(p, Button::Left) => self.press(p.at),
             Event::Release(p, Button::Left) => self.release(p.at),
-            Event::DoubleClick(p, Button::Left) => {
-                if let Some(Action::SelectWallpaper(i)) = self.target_at(p.at).map(|t| t.action.clone()) {
-                    self.run(Action::UseWallpaper(i));
-                }
-            }
             Event::Press(p, Button::Right) => {
                 if self.wallpaper_menu(self.target_at(p.at).cloned(), Some(p.at)) {
                     return;
@@ -913,8 +901,6 @@ impl App {
         };
         match action {
             Action::SelectModule(Some(slot)) => self.run(Action::MoveModule(slot, delta)),
-            Action::PinRemove(which, i) => self.run(Action::PinMove(which, i, delta)),
-            Action::MenuRemove(i) => self.run(Action::MenuMove(i, delta)),
             _ => {}
         }
     }
@@ -1238,7 +1224,6 @@ impl App {
             text: text.into(),
             action,
             until: Instant::now() + Duration::from_secs(6),
-            alert: false,
         });
         self.dirty = true;
     }
@@ -1248,7 +1233,6 @@ impl App {
             text: text.into(),
             action: None,
             until: Instant::now() + Duration::from_secs(8),
-            alert: true,
         });
         self.dirty = true;
     }
@@ -1326,13 +1310,6 @@ impl App {
                 value: Some(json!(page)),
             }]);
         }
-    }
-
-    fn restore_place(&mut self) {
-        self.nav.page = self
-            .get(DocId::Studio, "/page")
-            .and_then(Value::as_str)
-            .and_then(Page::from_key);
     }
 
     /// When the loop must wake next (a toast or flash ending), if any.
@@ -1560,11 +1537,6 @@ impl App {
                 self.input.focus = None;
             }
             Action::PaletteRun(i) => crate::search::run(self, i),
-            Action::ToastButton => {
-                if let Some((_, action)) = self.toast.take().and_then(|t| t.action) {
-                    self.run(action);
-                }
-            }
             Action::Open(target) if target == "glaze-custom:new" => crate::editing::widgets::new_custom(self),
             Action::Open(target) => crate::system::open(&target),
             Action::Reveal(path) => crate::system::reveal(&path),

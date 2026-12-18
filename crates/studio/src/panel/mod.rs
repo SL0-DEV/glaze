@@ -197,7 +197,6 @@ pub fn after_present(app: &App) {
 pub enum Command {
     Builder(crate::builder::Command),
     Sidebar,
-    SidebarSettings,
     ResizeInspector,
     Open(Page),
     /// Enter or leave edit mode on the desktop.
@@ -240,7 +239,6 @@ pub enum Command {
     ResetTheme(std::path::PathBuf),
     ResetPart(crate::docs::DocId, Option<&'static str>),
     RetryTheme,
-    ShowThemeFolder(std::path::PathBuf),
     RetryDoc(crate::docs::DocId),
     ShowFolder(crate::docs::DocId),
     Design(Option<crate::actions::Bar>),
@@ -266,7 +264,6 @@ pub fn run(app: &mut App, command: Command) {
     match command {
         Command::Builder(command) => crate::builder::run(app, command),
         Command::Sidebar => crate::view::toggle_sidebar(app),
-        Command::SidebarSettings => crate::view::toggle_settings(app),
         Command::ResizeInspector => {}, // Pointer drags are handled by App; no click action.
         Command::PickFont(edit, current) => pickers::open_font(app, edit, current),
         Command::Design(bar) => {
@@ -417,7 +414,6 @@ pub fn run(app: &mut App, command: Command) {
         Command::ShowTheme(dir) => crate::system::reveal(&dir.join(glaze_theme::MANIFEST)),
         Command::ResetTheme(dir) => saving::reset_theme(app, &dir),
         Command::ResetPart(doc, path) => saving::reset_part(app, doc, path),
-        Command::ShowThemeFolder(dir) => crate::system::open(&dir.to_string_lossy()),
         Command::RetryTheme => {
             if let Some(action) = app.panel.as_ref().unwrap().theme_retry.clone() {
                 app.run(action);
@@ -936,7 +932,6 @@ pub fn before_action(app: &mut App, action: &Action) {
         Action::AddWidgetSheet => state.page = Page::AddWidget,
         Action::AddWallpaper => state.page = Page::AddWallpaper,
         Action::SelectIntegration(_) => state.page = Page::Connection,
-        Action::LookScope(_) => state.page = Page::Look,
         Action::SelectModule(Some(_)) => state.page = Page::Module,
         Action::SelectModule(None) => {
             state.page = if app.nav.bar == Some(crate::actions::Bar::Dock) {

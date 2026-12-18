@@ -815,6 +815,7 @@ pub fn partial_preview(app: &App) -> bool {
 
 /// A snapshot owns every appearance input; current Look and current wallpaper never enter it.
 /// Rasterize at the actual picture size so a long history retains only small visible pictures.
+#[cfg(test)]
 pub fn picture(
     app: &App,
     desktop: &Desktop,

@@ -779,6 +779,7 @@ pub fn material_sample(
     });
 }
 
+#[cfg(test)]
 pub fn window(app: &App, b: &mut B, r: Rect, look: usize) {
     window_choice(app, b, r, Some(look));
 }
@@ -1066,25 +1067,6 @@ pub fn bars(
     );
     crate::stage::image_round(b, rect, &background, 1.0, b.px(6.0));
     bars_at(app, b, rect, &specimen, only, (width, height), true);
-}
-
-/// A compact desktop for starter cards, with enough room for the actual bar thickness.
-pub fn starter_bars(app: &App, b: &mut B, rect: Rect, raw: &serde_json::Value) {
-    bars_at(app, b, rect, raw, None, (560, 315), false);
-}
-
-pub fn desktop_bars(app: &App, b: &mut B, rect: Rect, raw: &serde_json::Value) {
-    let size = app
-        .display()
-        .map(|monitor| {
-            let dpi = monitor.dpi as f32 / 96.0;
-            (
-                (monitor.rect.width as f32 / dpi).max(1.0) as u32,
-                (monitor.rect.height as f32 / dpi).max(1.0) as u32,
-            )
-        })
-        .unwrap_or((1280, 720));
-    bars_at(app, b, rect, raw, None, size, false);
 }
 
 fn bars_at(

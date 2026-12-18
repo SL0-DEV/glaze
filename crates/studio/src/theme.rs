@@ -206,10 +206,8 @@ pub mod glyph {
     pub const DELETE: Glyph = i(Icon::Delete);
     pub const FOLDER: Glyph = i(Icon::Folder);
     pub const FILE: Glyph = i(Icon::File);
-    pub const GLOBE: Glyph = i(Icon::Globe);
     pub const APP: Glyph = i(Icon::Window);
     pub const MONITOR: Glyph = i(Icon::Desktop);
-    pub const POINTER: Glyph = i(Icon::Pointer);
     pub const MOVE: Glyph = i(Icon::Move);
     pub const GRIP: Glyph = i(Icon::Grip);
     pub const CLOCK: Glyph = i(Icon::Clock);
@@ -227,9 +225,6 @@ pub mod glyph {
     pub const VIDEO: Glyph = i(Icon::Video);
     pub const SHADER: Glyph = i(Icon::Sparkles);
     pub const SCENE: Glyph = i(Icon::Package);
-    pub const SLIDESHOW: Glyph = i(Icon::Images);
-    pub const TERMINAL: Glyph = i(Icon::Terminal);
-    pub const PULSE: Glyph = i(Icon::Activity);
     pub const LAYERS: Glyph = i(Icon::Layers);
     pub const SOUND: Glyph = i(Icon::Volume(3));
     pub const START: Glyph = i(Icon::Apps);
@@ -248,6 +243,5 @@ pub mod glyph {
     pub const PHOTO: Glyph = i(Icon::Photo);
     pub const TOGGLES: Glyph = i(Icon::Toggle);
     pub const LAUNCH: Glyph = i(Icon::Rocket);
-    pub const PALETTE: Glyph = i(Icon::Palette);
     pub const STAR: Glyph = i(Icon::Star);
 }
