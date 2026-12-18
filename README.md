@@ -274,6 +274,16 @@ $env:CARGO_TARGET_DIR = "C:\glaze-targets\main"; cargo build --release --workspa
 powershell -NoProfile -File scripts/deploy-local.ps1
 ```
 
+While iterating, `scripts/live.ps1` does both with the faster `live` profile (release's
+optimisation without LTO, incremental), and `-Only` rebuilds and swaps a single program:
+
+```powershell
+powershell -NoProfile -File scripts/live.ps1                         # everything
+powershell -NoProfile -File scripts/live.ps1 -Only glaze-wallpaper   # one program
+```
+
+Performance numbers and shipped builds come from `release`, never from `live`.
+
 | Shortcut | Does |
 |---|---|
 | **Ctrl+Alt+Shift+Backspace** | Panic: stop everything and restore the stock desktop and taskbar |

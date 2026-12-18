@@ -64,6 +64,15 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# What scripts/live.ps1 swaps into the running desktop while iterating: release's optimisation,
+# linked fast. Without LTO and with incremental, parallel codegen, a one-crate change rebuilds
+# that crate and relinks. Shipped builds and performance measurements stay on `release`.
+[profile.live]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 # Studio's many native settings views favor a smaller resident code footprint.
 [profile.release.package.glaze-studio]
 opt-level = "s"

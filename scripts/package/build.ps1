@@ -21,8 +21,11 @@ try {
             [xml]$registered = Get-Content -LiteralPath (Join-Path $installed.InstallLocation 'AppxManifest.xml') -Raw
             $Version = [version]$installed.Version
             $manifest.Package.Identity.Version = $Version.ToString(4)
+            # No location at all once the folder it pointed at is gone (a wiped target directory):
+            # that differs from any new location, so the package is registered again.
+            $location = $current.EffectiveExternalLocation.Path
             if ($registered.OuterXml -ne $manifest.OuterXml -or
-                $current.EffectiveExternalLocation.Path.TrimEnd('\') -ne [IO.Path]::GetFullPath($ExternalLocation).TrimEnd('\')) {
+                "$location".TrimEnd('\') -ne [IO.Path]::GetFullPath($ExternalLocation).TrimEnd('\')) {
                 if ($Version.Revision -eq 65535) { throw 'Specify a higher package version; revision is exhausted.' }
                 $Version = [version]::new($Version.Major, $Version.Minor, $Version.Build, $Version.Revision + 1)
             }

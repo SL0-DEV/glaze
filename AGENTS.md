@@ -29,6 +29,20 @@ uncommitted edits. Junction the live themes directory only if archived media is 
 Use a fresh snapshot directory or refresh source timestamps when replacing a snapshot;
 restoring older timestamps can make Cargo reuse a stale test binary.
 
+## Live loop
+
+One cargo at a time on this PC: run every cargo command through `scripts/cargo1.ps1 <cargo args>`
+(a machine-wide mutex). To see a change on the real desktop, build the `live` profile and swap
+it in with one command:
+
+```powershell
+powershell -NoProfile -File scripts/live.ps1 -Only glaze-wallpaper   # or glaze-shell, glaze-studio, ...
+```
+
+Without `-Only` it builds and deploys everything. The target directory (`CARGO_TARGET_DIR`, else
+`C:\glaze-targets\main`) is kept between runs; deleting it makes the next build a cold one.
+Measure performance and ship from `release`, never from `live`.
+
 ## Desktop lock
 
 Tools that change or restart the desktop share `%LOCALAPPDATA%\Temp\glaze-tools\desktop.lock`.
