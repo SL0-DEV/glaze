@@ -7,6 +7,15 @@ use glaze_bars::{
 use glaze_ui::{Image, Op, Rgba, render};
 
 #[test]
+fn explorer_restart_filter_ignores_spurious_broadcasts_for_unchanged_taskbar() {
+    assert!(!explorer_restarted(Some((100, 42)), Some((100, 42))));
+    assert!(explorer_restarted(Some((100, 42)), Some((200, 42))));
+    assert!(explorer_restarted(Some((100, 42)), Some((100, 99))));
+    assert!(explorer_restarted(None, Some((100, 42))));
+    assert!(explorer_restarted(Some((100, 42)), None));
+}
+
+#[test]
 fn fullscreen_keeps_dock_reveal_available_except_while_asleep_or_gaming() {
     assert!(!hidden_for_fullscreen(BarKind::Dock, false, true, false));
     assert!(hidden_for_fullscreen(BarKind::Top, false, true, false));

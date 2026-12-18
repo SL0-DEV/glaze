@@ -56,6 +56,15 @@ fn visible_modules(kind: BarKind, config: &BarsConfig) -> impl Iterator<Item = &
 fn hidden_for_fullscreen(kind: BarKind, asleep: bool, fullscreen: bool, game: bool) -> bool {
     asleep || (fullscreen && (kind != BarKind::Dock || game))
 }
+
+/// Whether `TaskbarCreated` came from an actual Explorer restart or taskbar rebuild rather than
+/// a delayed self-broadcast or another application while Explorer's primary taskbar stayed intact.
+fn explorer_restarted(previous: Option<(isize, u32)>, current: Option<(isize, u32)>) -> bool {
+    match (previous, current) {
+        (Some(old), Some(now)) => old != now,
+        _ => true,
+    }
+}
 use windows::Win32::{
     Foundation::HANDLE,
     UI::{
@@ -138,6 +147,8 @@ pub struct Bars {
     recovery_due: Option<Instant>,
     maximized_due: Option<Instant>,
     explorer_due: Option<Instant>,
+    /// Last observed Explorer `Shell_TrayWnd` `(hwnd, pid)` to filter self-inflicted broadcasts.
+    explorer: Option<(isize, u32)>,
     rehide_due: Option<Instant>,
     asleep: bool,
     display_off: bool,
@@ -222,6 +233,7 @@ impl Bars {
             recovery_due: Some(Instant::now() + Duration::from_secs(30)),
             maximized_due: None,
             explorer_due: None,
+            explorer: providers::taskbar::explorer_identity(),
             rehide_due: None,
             asleep: false,
             display_off: false,
@@ -559,16 +571,24 @@ impl Bars {
             }
         }
         if services::take_due(&mut self.explorer_due, now) {
-            // TaskbarCreated: Explorer (re)started with new taskbar windows and no app bars.
-            log::info!("Explorer restarted: re-registering app bars, the tray and the taskbar mode");
-            for b in &mut self.bars {
-                if let Some(r) = &mut b.reservation {
-                    r.reregister();
+            let current = providers::taskbar::explorer_identity();
+            if explorer_restarted(self.explorer, current) {
+                // TaskbarCreated: Explorer (re)started with new taskbar windows and no app bars.
+                self.explorer = current;
+                log::info!(
+                    "Explorer restarted: re-registering app bars, the tray and the taskbar mode"
+                );
+                for b in &mut self.bars {
+                    if let Some(r) = &mut b.reservation {
+                        r.reregister();
+                    }
                 }
+                self.services.tray_host.explorer_restarted();
+                self.apply_taskbar();
+                self.display_due = Some(now);
+            } else {
+                log::debug!("ignoring TaskbarCreated while Explorer's taskbar is unchanged");
             }
-            self.services.tray_host.explorer_restarted();
-            self.apply_taskbar();
-            self.display_due = Some(now);
         }
         if services::take_due(&mut self.display_due, now) {
             let monitors = monitor_infos();
