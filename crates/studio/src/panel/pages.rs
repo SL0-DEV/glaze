@@ -4,7 +4,7 @@ use glaze_ui::{Rect, Role};
 use serde_json::{Value, json};
 
 use super::controls::{
-    self as ui, button, group, height, icon_button, more, notice, row, setting, text, title,
+    self as ui, button, group, height, icon_button, notice, row, setting, text, title,
 };
 use super::{Command, Page};
 use crate::actions::{Action, Bar, Edit};
@@ -437,12 +437,109 @@ fn playback_status(app: &App) -> String {
     format!("{rate} · {gpu}")
 }
 
+/// How Glaze is doing, in one place: the sidebar, the page bar and Home all read it, so a
+/// paused wallpaper or a stopped part can't go unnoticed.
+pub struct Health {
+    /// "Playing", "Paused", "Glaze is off", "Shell stopped"…
+    pub state: &'static str,
+    /// What the state means, in a sentence.
+    pub detail: String,
+    /// The one action that changes it, and its label.
+    pub action: Action,
+    pub label: &'static str,
+    /// Anything other than playing: shown on every page until it's resolved.
+    pub attention: bool,
+}
+
+pub fn health(app: &App) -> Health {
+    let paused = app.get(DocId::Config, "/paused").and_then(Value::as_bool).unwrap_or(false);
+    let parts = &app.system.parts;
+    let (state, detail, action, label, attention) = if !app.system.running() {
+        ("Glaze is off", "Windows' own desktop is showing.".into(), Action::StartGlaze, "Start Glaze", true)
+    } else if !parts[2].running {
+        ("Shell stopped", "Bars, widgets and menus aren't running.".into(), Action::Restart("shell"), "Restart", true)
+    } else if !parts[1].running {
+        ("Wallpaper stopped", "The wallpaper isn't drawing.".into(), Action::Restart("engine"), "Restart", true)
+    } else if paused {
+        ("Paused", format!("{} is paused until you resume it.", wallpaper_name(app)), Action::Pause, "Resume", true)
+    } else {
+        ("Playing", playback_status(app), Action::Pause, "Pause", false)
+    };
+    Health { state, detail, action, label, attention }
+}
+
+/// Home's first card: the wallpaper on screen, how Glaze is doing, and the one action that
+/// matters right now (Resume, Start, Restart, or Pause when all is well).
+fn status_card(app: &App, b: &mut B, c: &mut Col) {
+    let health = health(app);
+    let pad = b.px(16.0);
+    let h = height(b, 172.0);
+    let card = Rect::new(c.x, c.y, c.w, h);
+    b.fill(card, b.px(radius::CARD), b.p.panel);
+    if health.attention {
+        // Monochrome emphasis: a white outline, never a colour.
+        b.stroke(card, b.px(radius::CARD), b.px(1.5), b.p.ink1);
+    }
+    let picture_h = h - pad * 2.0;
+    let picture = Rect::new(card.left + pad, card.top + pad, (picture_h * 16.0 / 9.0).min(c.w * 0.4), picture_h);
+    match app.library.active() {
+        Some(i) => image(app, b, picture, i),
+        None => {
+            b.fill(picture, b.px(radius::MEDIUM), b.p.fill);
+            b.icon(picture, glyph::WALLPAPERS, 20.0, b.p.ink3);
+        }
+    }
+    let x = picture.right + b.px(20.0);
+    let w = (card.right - pad - x).max(0.0);
+    let mut y = card.top + pad + b.px(2.0);
+    let line = |b: &mut B, y: &mut f32, label: &str, size: f32, weight: u16, ink, base: f32| {
+        text(b, Rect::new(x, *y, w, height(b, base)), label, size, weight, ink, Align::Start);
+        *y += height(b, base);
+    };
+    line(b, &mut y, wallpaper_name(app), 12.0, 500, b.p.ink3, 18.0);
+    if health.attention {
+        b.icon(Rect::new(x, y, b.px(20.0), height(b, 30.0)), glyph::ALERT, 16.0, b.p.ink1);
+        text(b, Rect::new(x + b.px(26.0), y, w - b.px(26.0), height(b, 30.0)), health.state, 22.0, 700, b.p.ink1, Align::Start);
+        y += height(b, 30.0);
+    } else {
+        line(b, &mut y, health.state, 22.0, 700, b.p.ink1, 30.0);
+    }
+    line(b, &mut y, &health.detail, 13.0, 400, b.p.ink2, 20.0);
+    if app.system.running() {
+        line(b, &mut y, &usage(app), 12.0, 400, b.p.ink3, 18.0);
+    }
+    // Actions sit on the card's bottom edge: the state's own action first.
+    let bh = height(b, 34.0);
+    let by = card.bottom - pad - bh;
+    let mut bx = x;
+    for (label, icon, primary, action) in [
+        (health.label, Some(if health.label == "Pause" { glyph::PAUSE } else { glyph::PLAY }), health.attention, health.action.clone()),
+        ("Change wallpaper", None, false, open(Page::Wallpapers)),
+    ] {
+        let bw = b.measure(label, &ui::font(b, 13.0, 500)).0 + b.px(if icon.is_some() { 48.0 } else { 32.0 });
+        if bx + bw > card.right - pad {
+            break;
+        }
+        button(b, Rect::new(bx, by, bw, bh), label, icon, primary, true, action);
+        bx += bw + b.px(8.0);
+    }
+    c.y = card.bottom + b.px(8.0);
+}
+
+/// Glaze's own cost right now, for Home.
+fn usage(app: &App) -> String {
+    let (cpu, memory) = app.system.total();
+    format!("Glaze uses {cpu:.1}% CPU and {memory:.0} MB")
+}
+
 fn root(app: &App, b: &mut B, c: &mut Col) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     if windowed {
-        title(b, c, "Your desktop", "Arrange widgets and bars right on the desktop with Edit on desktop");
+        title(b, c, "Your desktop", "");
+        status_card(app, b, c);
     }
-    if app.system.running() && !app.system.parts[2].running {
+    // The window's status card already says when the shell stopped.
+    if !windowed && app.system.running() && !app.system.parts[2].running {
         ui::feedback(
             b,
             c,
@@ -450,7 +547,7 @@ fn root(app: &App, b: &mut B, c: &mut Col) {
             vec![("Start bars", Action::StartBars)],
         );
     }
-    // The window's sidebar already shows what's playing; the docked panel shows it here.
+    // The window's status card shows what's playing; the docked panel shows it here.
     if !windowed {
         playing_card(app, b, c);
         ui::displays(app, b, c);
@@ -750,7 +847,7 @@ fn widgets(app: &App, b: &mut B, c: &mut Col) {
             "Keeps widgets above your windows",
         )
     });
-    if more(app, b, c, "Look") {
+    {
         group(b, c, "Look", |b, c| {
             row(
                 b,

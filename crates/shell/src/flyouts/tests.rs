@@ -3,12 +3,14 @@
 //! click coverage of every body and control, placement, and the panels' pure logic.
 
 use glaze_bars::audio::Volume;
+use glaze_bars::flyouts::clipboard::{Entry as ClipEntry, History as ClipHistory, Kind as ClipKind};
 use glaze_bars::flyouts::index::{App, History};
 use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
 use glaze_bars::flyouts::quick::{PowerMode, RadioInfo, RadioKind};
-use glaze_bars::flyouts::wifi::{Network, Security, WifiState};
+use glaze_bars::flyouts::wifi::{Network, Security, WifiError, WifiState};
+use glaze_bars::style::{Look as BarLook, NativeStyle, Scheme};
 use glaze_bars::system::Battery;
 use glaze_bars::tray_data::TrayItem;
 use glaze_desktop::{Monitor, Rect as Screen};
@@ -23,7 +25,7 @@ use super::look::Look;
 use super::mixer::Mixer;
 use super::notifications::{self, Center};
 use super::power::Power;
-use super::quick::Quick;
+use super::quick::{MediaCard, Quick};
 use super::tray::Overflow;
 use super::wifi::{self, Join, Wifi};
 use super::{Kind, Panel, build, place};
@@ -209,7 +211,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ),
         (
             "quick",
-            Box::new(Quick::with(
+            Box::new(Quick::with_media(
                 quick,
                 Some(60),
                 Some(Volume {
@@ -220,6 +222,14 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                     percent: 82,
                     charging: true,
                 }),
+                Some(MediaCard {
+                    title: "Kiptime".into(),
+                    artist: "brillion.".into(),
+                    playing: true,
+                    progress: Some(0.58),
+                    artwork_src: None,
+                }),
+                mixer.devices.clone(),
             )),
         ),
         (
@@ -292,6 +302,36 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         (
             "launcher-win11",
             Box::new(Launcher::win11(field.clone(), apps.clone())),
+        ),
+        (
+            "launcher-calc",
+            Box::new(Launcher::with_query(apps.clone(), "100 km to mi")),
+        ),
+        (
+            "launcher-clipboard",
+            Box::new(Launcher::with_clipboard(
+                field.clone(),
+                ClipHistory {
+                    enabled: true,
+                    entries: vec![
+                        ClipEntry {
+                            kind: ClipKind::Link,
+                            text: "https://github.com/Snowy7/glaze".into(),
+                            image: None,
+                        },
+                        ClipEntry {
+                            kind: ClipKind::Text,
+                            text: "Calm, flat-translucent surfaces with generous padding and one spacing rhythm.".into(),
+                            image: None,
+                        },
+                        ClipEntry {
+                            kind: ClipKind::Image,
+                            text: "Image".into(),
+                            image: None,
+                        },
+                    ],
+                },
+            )),
         ),
         (
             "launcher",
@@ -612,4 +652,202 @@ fn ending_the_session_asks_first_and_locking_does_not() {
     use glaze_bars::actions::PowerAction::*;
     assert!(Power::confirms(Restart) && Power::confirms(Shutdown) && Power::confirms(Signout));
     assert!(!Power::confirms(Lock) && !Power::confirms(Sleep));
+}
+
+#[test]
+fn every_flyout_renders_cleanly_in_all_five_styles_and_150_dpi() {
+    let mut ui = Ui::new().unwrap();
+    let surface = Surface::new(
+        SurfaceKind::Popup { activate: true },
+        "Flyout multi-style test",
+        Role::Dialog,
+    )
+    .unwrap();
+    let panels = panels(&mut ui, &surface);
+    for style in [
+        NativeStyle::Liquid,
+        NativeStyle::OneUi,
+        NativeStyle::Fluent,
+        NativeStyle::Solid,
+        NativeStyle::Mono,
+    ] {
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let look = Look::resolve(
+                &BarLook {
+                    style: Some(style),
+                    scheme: Some(scheme),
+                    ..Default::default()
+                },
+                &glaze_theme::Appearance::default(),
+                &super::look::fixed_system(),
+            );
+            for scale in [1.0f32, 1.5] {
+                for (name, panel) in &panels {
+                    let (list, size) = build(
+                        panel.as_ref(),
+                        &mut ui.text,
+                        &look,
+                        scale,
+                        1400.0 * scale,
+                        (None, None, None),
+                        false,
+                    );
+                    assert!(
+                        size.0 > 0 && size.1 > 0,
+                        "{name} ({style:?}/{scheme:?} @{scale}x)"
+                    );
+                    for hit in &list.hits {
+                        let r = hit.rect;
+                        assert!(
+                            r.left >= -0.5
+                                && r.top >= -0.5
+                                && r.right <= size.0 as f32 + 0.5
+                                && r.bottom <= size.1 as f32 + 0.5,
+                            "{name} ({style:?}/{scheme:?} @{scale}x): {} at {r:?} outside {size:?}",
+                            hit.label
+                        );
+                        let center = Point::new((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                        assert_eq!(
+                            list.hit_at(center).map(|h| h.id),
+                            Some(hit.id),
+                            "{name} ({style:?}/{scheme:?} @{scale}x): {}",
+                            hit.label
+                        );
+                    }
+                    // Render 1x for every style/scheme and 1.5x for Liquid to keep runtime fast.
+                    if scale == 1.0 || (style == NativeStyle::Liquid && scheme == Scheme::Dark) {
+                        let image = render(&mut ui, &list, size.0, size.1).unwrap();
+                        assert_eq!((image.width, image.height), size);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
+    let mut ui = Ui::new().unwrap();
+    let surface = Surface::new(
+        SurfaceKind::Popup { activate: true },
+        "Flyout edge states",
+        Role::Dialog,
+    )
+    .unwrap();
+    let look = Look::default();
+    let field = TextField::new(
+        surface.hwnd(),
+        Launcher::field_rect(1.0),
+        false,
+        Launcher::field_text(1.0),
+        look.theme().color.label,
+    )
+    .unwrap();
+    let long = "Very Long Enterprise Name That Must Ellipsize Cleanly Without Overflowing The Card Bounds 5GHz";
+    let cases: Vec<(&str, Box<dyn Panel>)> = vec![
+        (
+            "wifi-no-adapter",
+            Box::new(Wifi::with(
+                WifiState {
+                    networks: vec![],
+                    error: Some(WifiError::NoAdapter),
+                },
+                None,
+                None,
+            )),
+        ),
+        (
+            "wifi-location-off",
+            Box::new(Wifi::with(
+                WifiState {
+                    networks: vec![],
+                    error: Some(WifiError::Location),
+                },
+                Some(true),
+                None,
+            )),
+        ),
+        (
+            "wifi-long-ssid",
+            Box::new(Wifi::with(
+                WifiState {
+                    networks: vec![Network::new(long, 85, Security::Enterprise, true, true)],
+                    error: None,
+                },
+                Some(true),
+                None,
+            )),
+        ),
+        (
+            "mixer-empty",
+            Box::new(Mixer::with(
+                MixerState {
+                    devices: vec![],
+                    sessions: vec![],
+                    switchable: false,
+                },
+                None,
+            )),
+        ),
+        (
+            "notifications-empty",
+            Box::new(Center::with(
+                NotificationList {
+                    notifications: vec![],
+                    error: None,
+                },
+                Calendar::at(now(), Some(1)),
+                NOW_MS,
+            )),
+        ),
+        ("language-empty", Box::new(Language::with(vec![], None, 0))),
+        ("tray-empty", Box::new(Overflow::with(vec![]))),
+        (
+            "quick-desktop-minimal",
+            Box::new(Quick::with(
+                controls::State::default(),
+                None,
+                None,
+                None,
+            )),
+        ),
+        (
+            "launcher-clip-off",
+            Box::new(Launcher::with_clipboard(
+                field,
+                ClipHistory {
+                    enabled: false,
+                    entries: vec![],
+                },
+            )),
+        ),
+        (
+            "launcher-no-match",
+            Box::new(Launcher::with_query(vec![], "zzzzzz")),
+        ),
+    ];
+    for (name, panel) in cases {
+        let (list, size) = build(
+            panel.as_ref(),
+            &mut ui.text,
+            &look,
+            1.0,
+            1000.0,
+            (None, None, None),
+            false,
+        );
+        let image = render(&mut ui, &list, size.0, size.1).unwrap();
+        assert!(image.width > 0 && image.height > 0, "{name}");
+        for hit in &list.hits {
+            let r = hit.rect;
+            assert!(
+                r.left >= -0.5
+                    && r.top >= -0.5
+                    && r.right <= size.0 as f32 + 0.5
+                    && r.bottom <= size.1 as f32 + 0.5,
+                "{name}: {} at {r:?} outside {size:?}",
+                hit.label
+            );
+        }
+    }
 }

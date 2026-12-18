@@ -120,33 +120,15 @@ pub fn clamp_rect(rect: Rect, bounds: Rect) -> Rect {
     )
 }
 
-/// A cropped, click-through target window; it never redraws the monitor-sized grid.
-pub fn ghost_view(size: (u32, u32), scale: f32, valid: bool) -> DisplayList {
-    let rect = Rect::new(
-        1.0,
-        1.0,
-        size.0.saturating_sub(2) as f32,
-        size.1.saturating_sub(2) as f32,
-    );
-    let color = if valid {
-        Rgba::rgb8([150, 205, 255], 1.0)
-    } else {
-        Rgba::rgb8([255, 135, 120], 1.0)
-    };
+/// A cropped, click-through target window under the dragged widget; it never redraws the
+/// monitor-sized grid. A soft wash, no outline: the label's ink where the drop fits, the
+/// palette's destructive tone where it would be refused.
+pub fn ghost_view(theme: &Theme, size: (u32, u32), radius: f32, valid: bool) -> DisplayList {
+    let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+    let c = theme.color;
+    let color = if valid { c.label.with_alpha(0.14) } else { c.destructive.with_alpha(0.22) };
     DisplayList {
-        ops: vec![
-            Op::Fill {
-                rect,
-                radius: 12.0 * scale,
-                color: color.with_alpha(0.12),
-            },
-            Op::Stroke {
-                rect,
-                radius: 12.0 * scale,
-                width: 2.0 * scale,
-                color: color.with_alpha(0.8),
-            },
-        ],
+        ops: vec![Op::Fill { rect, radius, color }],
         ..Default::default()
     }
 }
@@ -331,26 +313,31 @@ pub fn resolve(
             .collect(),
     )
 }
-pub fn grid_view(grid: &Grid, size: (u32, u32), scale: f32) -> DisplayList {
+/// Edit mode's grid on one monitor: a faint dot at each cell corner, calm on any wallpaper.
+/// The whole surface takes clicks (empty desktop: deselect, right-click: add).
+pub fn grid_view(theme: &Theme, grid: &Grid, size: (u32, u32), scale: f32) -> DisplayList {
     let mut list = DisplayList::default();
     list.ops.push(Op::Fill {
         rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
         radius: 0.0,
         color: Rgba::HIT,
     });
-    for row in 0..grid.rows {
-        for col in 0..grid.cols {
-            let r = grid.rect([col, row], [1, 1]);
-            list.ops.push(Op::Stroke {
-                rect: Rect::new(
-                    r.x as f32 * scale,
-                    r.y as f32 * scale,
-                    r.width as f32 * scale,
-                    r.height as f32 * scale,
-                ),
-                radius: 8.0 * scale,
-                width: scale,
-                color: Rgba::new(0.8, 0.9, 1.0, 0.14),
+    let dot = (3.0 * scale).round().max(2.0);
+    let color = theme.color.label.with_alpha(0.22);
+    let edges = |origin: f64, cell: f64, count: u32| {
+        (0..=count).map(move |i| {
+            let x = origin + f64::from(i) * (cell + grid.gap);
+            // Inner edges sit mid-gap; the last one on the grid's far edge.
+            let x = if i == 0 { x } else if i == count { x - grid.gap } else { x - grid.gap / 2.0 };
+            x as f32 * scale
+        })
+    };
+    for y in edges(grid.origin[1], grid.cell[1], grid.rows) {
+        for x in edges(grid.origin[0], grid.cell[0], grid.cols) {
+            list.ops.push(Op::Fill {
+                rect: Rect::new((x - dot / 2.0).round(), (y - dot / 2.0).round(), dot, dot),
+                radius: dot / 2.0,
+                color,
             });
         }
     }
@@ -359,6 +346,8 @@ pub fn grid_view(grid: &Grid, size: (u32, u32), scale: f32) -> DisplayList {
 /// Hit ids of the edit pill.
 pub const PILL_ADD: HitId = 1;
 pub const PILL_DONE: HitId = 2;
+pub const PILL_UNDO: HitId = 4;
+pub const PILL_REDO: HitId = 5;
 /// Hit ids of the picker: its Add button, and row `i` of the filtered list at `PICK_ROW + i`.
 pub const PICK_ADD: HitId = 3;
 pub const PICK_ROW: HitId = 100;
@@ -387,34 +376,152 @@ pub fn chrome_look(look: &glaze_config::Look, text: &Text) -> Theme {
     theme
 }
 
-/// The edit pill: "+" (add a widget) and Done, a small capsule that floats over the desktop.
-pub fn pill(theme: &Theme, s: f32, hot: &Interaction, text: &mut Text, radius: Option<f32>) -> (DisplayList, (u32, u32)) {
+/// How the pill's status line reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    /// Keyboard and mouse hints.
+    Hint,
+    /// The outcome of the last action ("Removed Weather").
+    Notice,
+    /// Something blocks arranging (an unreadable layout, a refused move).
+    Problem,
+}
+
+/// What the pill shows besides its buttons.
+pub struct PillState<'a> {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub status: &'a str,
+    pub tone: Tone,
+}
+
+/// The pill's width in design px: wide enough for its buttons and a status sentence.
+const PILL_WIDTH: f32 = 440.0;
+
+/// The edit pill that floats over the desktop: Add widget, Undo, Redo and Done, and under them
+/// one status line (a hint, the last action's outcome, or what blocks arranging; problems take
+/// two lines). Its size in device px.
+pub fn pill(
+    theme: &Theme,
+    s: f32,
+    hot: &Interaction,
+    text: &mut Text,
+    radius: Option<f32>,
+    state: &PillState,
+) -> (DisplayList, (u32, u32)) {
     let mut f = Frame::new(text, theme, s, hot);
-    let (pad, gap, add) = (f.px(6.0), f.px(4.0), f.px(36.0));
-    let (done_w, _) = f.button_size("Done", false);
-    let size = (
-        (pad * 2.0 + add + gap + done_w).ceil(),
-        (pad * 2.0 + add).ceil(),
-    );
+    let pad = f.px(theme.metrics.pad - 4.0);
+    let control = f.px(theme.metrics.control);
+    let width = f.px(PILL_WIDTH);
+    let line = f.line(TextRole::Footnote);
+    let lines = f
+        .line_count(state.status, TextRole::Footnote, width - 4.0 * pad, if state.tone == Tone::Problem { 2 } else { 1 })
+        .max(1);
+    let gap = f.px(6.0);
+    let size = (width.ceil(), (pad * 2.0 + control + gap + line * lines as f32).ceil());
     let body = Rect::new(0.0, 0.0, size.0, size.1);
-    f.surface_shaped(body, radius.map_or(size.1 / 2.0, |r| f.px(r)), false);
-    f.icon_button(
-        PILL_ADD,
-        Rect::new(pad, pad, add, add),
-        Icon::Add,
-        36.0,
-        "Add widget",
-        true,
-    );
-    f.button(
-        PILL_DONE,
-        Rect::new(pad + add + gap, pad, done_w, add),
-        "Done",
-        None,
-        ButtonKind::Filled,
-        true,
-    );
+    match radius {
+        Some(r) => f.surface_shaped(body, f.px(r).min(size.1 / 2.0), false),
+        None => f.surface(body, false),
+    };
+    let inner = body.inflate(-pad);
+    let (row, status) = inner.take_top(control, gap);
+    let (add_w, _) = f.button_size("Add widget", true);
+    let (add, rest) = row.take_left(add_w, f.px(theme.metrics.gap));
+    f.button(PILL_ADD, add, "Add widget", Some(Icon::Add), ButtonKind::Gray, true);
+    let (done_w, _) = f.button_size("Done", false);
+    let (done, rest) = rest.take_right(done_w, f.px(theme.metrics.gap));
+    f.button(PILL_DONE, done, "Done", None, ButtonKind::Filled, true);
+    let icon = control;
+    let (history, _) = rest.take_right(icon * 2.0 + f.px(2.0), 0.0);
+    let (undo, redo) = history.take_left(icon, f.px(2.0));
+    f.quiet_icon_button(PILL_UNDO, undo, Icon::Undo, "Undo (Ctrl+Z)", state.can_undo, false);
+    f.quiet_icon_button(PILL_REDO, redo, Icon::Redo, "Redo (Ctrl+Y)", state.can_redo, false);
+    let c = theme.color;
+    let ink = match state.tone {
+        Tone::Hint => c.tertiary,
+        Tone::Notice => c.secondary,
+        Tone::Problem => c.warning,
+    };
+    f.paragraph(status.left + pad, status.top, status.width() - 2.0 * pad, state.status, TextRole::Footnote, ink, lines);
     (f.list, (size.0 as u32, size.1 as u32))
+}
+
+/// A widget's quick sizes for its menu (macOS's Small, Medium and Large): two thirds of its
+/// default size, the default, and four thirds, each fitted to the manifest and `limits`
+/// (columns and rows from its cell to the grid's edge). Sizes that fit to the same cells show once.
+pub fn size_presets(manifest: &WidgetManifest, limits: [u32; 2]) -> Vec<(&'static str, [u32; 2])> {
+    if !manifest.resizable {
+        return Vec::new();
+    }
+    let base = manifest.size.default.map(f64::from);
+    let mut out: Vec<(&'static str, [u32; 2])> = Vec::new();
+    for (name, k) in [("Small", 2.0 / 3.0), ("Medium", 1.0), ("Large", 4.0 / 3.0)] {
+        if let Some(size) = manifest.fit_size(base.map(|v| (v * k).round()), limits)
+            && out.iter().all(|(_, s)| *s != size)
+        {
+            out.push((name, size));
+        }
+    }
+    out
+}
+
+/// Tab order for selecting widgets: reading order per monitor, monitors in their given order.
+/// The one after `current` (`step` 1) or before it (-1), wrapping; the first or last without one.
+pub fn step_selection(order: &[String], current: Option<&str>, step: i32) -> Option<String> {
+    if order.is_empty() {
+        return None;
+    }
+    let n = order.len() as i32;
+    let next = match current.and_then(|id| order.iter().position(|o| o == id)) {
+        Some(i) => (i as i32 + step).rem_euclid(n),
+        None if step < 0 => n - 1,
+        None => 0,
+    };
+    Some(order[next as usize].clone())
+}
+
+/// The display an arrow key leaves `from` towards (`axis` 0 is horizontal, `delta` the
+/// direction): the nearest one wholly on that side that shares some of `from`'s span.
+pub fn beyond(rects: &[glaze_desktop::Rect], from: usize, axis: usize, delta: i32) -> Option<usize> {
+    let a = rects.get(from)?;
+    let span = |r: &glaze_desktop::Rect| if axis == 0 { (r.y, r.y + r.height) } else { (r.x, r.x + r.width) };
+    let along = |r: &glaze_desktop::Rect| if axis == 0 { (r.x, r.x + r.width) } else { (r.y, r.y + r.height) };
+    let ((lo, hi), (start, end)) = (span(a), along(a));
+    rects
+        .iter()
+        .enumerate()
+        .filter(|&(i, r)| {
+            let ((l, h), (s, e)) = (span(r), along(r));
+            i != from && l < hi && lo < h && if delta < 0 { e <= start } else { s >= end }
+        })
+        .min_by_key(|(_, r)| {
+            let (s, e) = along(r);
+            if delta < 0 { start - e } else { s - end }
+        })
+        .map(|(i, _)| i)
+}
+
+/// The free spot nearest a duplicate's original: right of it, then below, left and above,
+/// else the first free spot on the monitor.
+pub fn beside(
+    grid: &Grid,
+    cell: [u32; 2],
+    size: [u32; 2],
+    instances: &[Instance],
+    monitor: &str,
+) -> Option<[u32; 2]> {
+    let [x, y] = cell;
+    [
+        Some([x + size[0], y]),
+        Some([x, y + size[1]]),
+        x.checked_sub(size[0]).map(|x| [x, y]),
+        y.checked_sub(size[1]).map(|y| [x, y]),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|&at| free(grid, at, size, instances, monitor, None))
+    .or_else(|| vacancy(grid, size, instances, monitor))
 }
 
 /// A widget the picker offers.
@@ -830,6 +937,47 @@ mod tests {
         assert_eq!(ids("my-"), ["my-gauge"]);
         assert_eq!(ids("").len(), 6);
         assert!(ids("zzz").is_empty());
+    }
+    #[test]
+    fn quick_sizes_scale_the_default_and_fit_the_manifest_and_the_room_left() {
+        let registry = glaze_widgets::registry::builtins();
+        let clock = &registry.get("clock").unwrap().manifest;
+        assert_eq!(size_presets(clock, [64, 64]), [("Small", [4, 3]), ("Medium", [6, 4]), ("Large", [8, 5])]);
+        // Near the grid's edge Large fits what is left, and a size that fits twice shows once.
+        assert_eq!(size_presets(clock, [6, 4]), [("Small", [4, 3]), ("Medium", [6, 4])]);
+        let pill = &registry.get("media-pill").unwrap().manifest;
+        assert_eq!(size_presets(pill, [64, 64]), [("Small", [4, 2]), ("Medium", [6, 2]), ("Large", [8, 2])]);
+    }
+    #[test]
+    fn tab_selects_in_order_and_wraps_both_ways() {
+        let order: Vec<String> = ["a", "b", "c"].map(String::from).into();
+        assert_eq!(step_selection(&order, None, 1).as_deref(), Some("a"));
+        assert_eq!(step_selection(&order, None, -1).as_deref(), Some("c"));
+        assert_eq!(step_selection(&order, Some("c"), 1).as_deref(), Some("a"));
+        assert_eq!(step_selection(&order, Some("a"), -1).as_deref(), Some("c"));
+        assert_eq!(step_selection(&order, Some("gone"), 1).as_deref(), Some("a"));
+        assert_eq!(step_selection(&[], None, 1), None);
+    }
+    #[test]
+    fn arrows_past_the_edge_find_the_display_on_that_side() {
+        let r = |x, y, width, height| glaze_desktop::Rect { x, y, width, height };
+        // A main display, one to its left and one above that only the right half touches.
+        let rects = [r(0, 0, 2560, 1440), r(-1920, 200, 1920, 1080), r(1280, -1080, 1920, 1080)];
+        assert_eq!(beyond(&rects, 0, 0, -1), Some(1));
+        assert_eq!(beyond(&rects, 0, 0, 1), None, "nothing to the right");
+        assert_eq!(beyond(&rects, 0, 1, -1), Some(2));
+        assert_eq!(beyond(&rects, 1, 0, 1), Some(0));
+        assert_eq!(beyond(&rects, 1, 1, -1), None, "the upper display does not reach over it");
+    }
+    #[test]
+    fn a_duplicate_lands_beside_its_original() {
+        let grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 12, rows: 8 };
+        let mut layout = Layout::default();
+        layout.add("notes", "m", [0, 0], [4, 4]);
+        assert_eq!(beside(&grid, [0, 0], [4, 4], &layout.instances, "m"), Some([4, 0]), "to the right");
+        layout.add("notes", "m", [4, 0], [4, 4]);
+        layout.add("notes", "m", [8, 0], [4, 4]);
+        assert_eq!(beside(&grid, [8, 0], [4, 4], &layout.instances, "m"), Some([8, 4]), "below when the right is full");
     }
     #[test]
     fn arranging_swaps_shifts_and_refuses_atomically() {

@@ -1,8 +1,8 @@
-//! A plugin widget's options (docs/plugins.md, "Face options"): right-click the widget, choose
-//! "Options…", and a kit menu built from the face's option schema (its widget `settings`) edits
-//! the instance's settings in place. A change is saved to `widgets.json` and reaches the plugin
-//! live as `event::options`. Studio's Widgets page edits the same values.
-use glaze_ui::menu::{Entry, Menu, screen_at};
+//! A widget's quick options (docs/plugins.md, "Face options"; docs/widgets.md, "The widget
+//! menu"): menu rows built from its settings schema that edit the instance's settings in place.
+//! A plugin's change reaches it live as `event::options`. Studio's Widgets page edits the same
+//! values, and every option the menu leaves out.
+use glaze_ui::menu::Entry;
 use glaze_widgets::manifest::Setting;
 use serde_json::{Map, Value};
 
@@ -33,12 +33,16 @@ fn number_label(v: f64) -> String {
     if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}") }
 }
 
-/// The menu rows for `schema` with `values` (the instance's settings, defaults filled in).
-/// Text-like options have no row here; they're edited in Studio.
-pub(super) fn entries(instance: &str, schema: &[Setting], values: &Map<String, Value>) -> Vec<Entry<Choice>> {
-    let pick = |key: &str, value: Value| (instance.to_owned(), key.to_owned(), value);
+/// The menu rows for `schema` with `values` (the instance's settings, defaults filled in);
+/// `pick(key, value)` is what choosing a row sends. Text-like options have no row here; they're
+/// edited in Studio.
+pub(super) fn entries<'a, C>(
+    schema: impl IntoIterator<Item = &'a Setting>,
+    values: &Map<String, Value>,
+    pick: impl Fn(&str, Value) -> C,
+) -> Vec<Entry<C>> {
     schema
-        .iter()
+        .into_iter()
         .filter_map(|setting| {
             let key = setting.key();
             let current = values.get(key).cloned().unwrap_or_else(|| setting.default_value());
@@ -81,27 +85,6 @@ pub(super) fn entries(instance: &str, schema: &[Setting], values: &Map<String, V
 }
 
 impl Widgets {
-    /// Right-click on plugin widget `id`: "Options…" over its option rows, when it has any.
-    pub(super) fn open_plugin_options(&mut self, ui: &mut glaze_ui::Ui, id: &str, at: (i32, i32)) {
-        let Some(entry) = self.entries.get(id) else { return };
-        let Some(installed) = self.registry.get(&entry.model.placed.widget) else { return };
-        let manifest = &installed.manifest;
-        let values = manifest.resolve_settings(&entry.model.placed.settings);
-        let rows = entries(id, &manifest.settings, &values);
-        if rows.is_empty() {
-            return;
-        }
-        let items = vec![Entry::Submenu { label: "Options…".into(), items: rows }];
-        if self.options_menu.is_none() {
-            self.options_menu = Menu::new("Widget options").ok();
-        }
-        if let Some(menu) = &mut self.options_menu
-            && let Err(error) = menu.open(ui, items, at, screen_at(at.0, at.1), &entry.tokens)
-        {
-            log::warn!("Widget options: {error:#}");
-        }
-    }
-
     /// Sets one option of plugin widget `id`: saved to the layout, then sent to the plugin as
     /// `event::options` by the next face sync.
     pub(super) fn set_plugin_option(&mut self, (id, key, value): Choice) {
@@ -138,7 +121,8 @@ mod tests {
     #[test]
     fn option_rows_follow_the_schema_and_flip_or_pick_values() {
         let values = Map::from_iter([("show-subagents".to_owned(), json!(true)), ("max-items".to_owned(), json!(20))]);
-        let rows = entries("t3--running-1", &schema(), &values);
+        let pick = |key: &str, value: Value| ("t3--running-1".to_owned(), key.to_owned(), value);
+        let rows = entries(&schema(), &values, pick);
         assert_eq!(rows.len(), 3, "the text option is edited in Studio, not here");
         let Entry::Action { command, checked, .. } = &rows[0] else { panic!("a check row") };
         assert_eq!(*checked, Some(true));

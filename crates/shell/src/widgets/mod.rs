@@ -5,6 +5,7 @@ mod coverage;
 mod data;
 mod edit;
 mod markdown;
+mod menu;
 mod metrics;
 pub(crate) mod model;
 mod plugin_faces;
@@ -209,8 +210,24 @@ pub struct Widgets {
     plugin_notifications: plugin_notifications::Notifications,
     plugin_events: plugin_events::Events,
     plugin_menu: Option<glaze_ui::menu::Menu<(String, String, String)>>,
-    /// A plugin widget's right-click "Options…" (`plugin_options`).
-    options_menu: Option<glaze_ui::menu::Menu<plugin_options::Choice>>,
+    /// Any widget's right-click menu (`menu`): sizes, quick options and actions.
+    widget_menu: Option<glaze_ui::menu::Menu<(String, menu::Command)>>,
+    /// Edit mode's selected widget: it shows its controls and takes the keyboard.
+    selected: Option<String>,
+    /// This edit session's undo and redo layouts (most recent last).
+    history: Vec<Layout>,
+    redo: Vec<Layout>,
+    /// Instances this session removed (or un-added). Their data stays until the session ends,
+    /// so undo can bring them back whole; their ids are not reused meanwhile.
+    doomed: BTreeSet<String>,
+    /// The pill's status line: the last action's outcome or what was refused.
+    edit_status: Option<(String, edit::Tone)>,
+    /// Instances widgets.json lists under an invalid id (skipped, not drawn).
+    skipped: Vec<String>,
+    /// The pill needs drawing again (its status or undo state changed).
+    pill_dirty: bool,
+    /// The pill sits at the bottom of its display, so it grows upwards.
+    pill_bottom: bool,
     worker: data::Worker,
     holds: Holds,
     held: bool,
@@ -300,6 +317,7 @@ impl Widgets {
         holds.apply(&config);
         holds.set(Fact::OnBattery, glaze_desktop::on_battery());
         let skin = load_skin(&config);
+        let skipped = layout::invalid_instances(&std::fs::read_to_string(&path).unwrap_or_default());
         let mut widgets = Self {
             studio_active: false,
             studio_faces: None,
@@ -352,7 +370,15 @@ impl Widgets {
             plugin_notifications: Default::default(),
             plugin_events: Default::default(),
             plugin_menu: None,
-            options_menu: None,
+            widget_menu: None,
+            selected: None,
+            history: Vec::new(),
+            redo: Vec::new(),
+            doomed: BTreeSet::new(),
+            edit_status: None,
+            skipped,
+            pill_dirty: false,
+            pill_bottom: false,
             worker: data::Worker::new(window),
             holds,
             held: false,
@@ -440,6 +466,8 @@ impl Widgets {
                 Ok((mut layout, upgraded)) => {
                     self.registry = registry::builtins();
                     self.layout_error = None;
+                    self.skipped = layout::invalid_instances(&std::fs::read_to_string(&self.path).unwrap_or_default());
+                    self.pill_dirty = true;
                     if (layout.migrate(|id| self.registry.replacement(id)) | moved_faces(&mut layout, &self.path) | upgraded)
                         && let Err(e) = layout.save(&self.path)
                     {
@@ -452,6 +480,9 @@ impl Widgets {
                         self.finish_fields();
                         self.layout = layout;
                         self.reconcile_needed = true;
+                        // Undo would revert the other writer's change too.
+                        self.history.clear();
+                        self.redo.clear();
                     }
                 }
                 Err(e) => {
@@ -463,6 +494,7 @@ impl Widgets {
                     }
                     self.layout_error = Some(message);
                     self.reconcile_needed = true;
+                    self.pill_dirty = true;
                 }
             },
             WM_BOUNDS => {
@@ -832,6 +864,7 @@ impl Widgets {
                 self.editing = false;
                 self.grids.clear();
                 self.palette = None;
+                self.end_edit_session();
             }
             self.held = held;
             self.hidden = hidden;
@@ -844,11 +877,20 @@ impl Widgets {
             // Game quiescence has its own helper frame and must not trigger a delayed
             // suspend/unload when the game ends. Preserve independent user/session holds.
             self.plugins.set_held(!reasons.is_empty());
+            let paused = held.then(|| pause_reason(reasons, self.game_active));
             for entry in self.entries.values_mut() {
                 // Services may not have subscribed when the shell started paused. Resume
                 // through the visibility path without discarding cached widget content.
                 if !held {
                     entry.model.visible = false;
+                }
+                if !held && entry.model.notice.as_deref() == Some(HELD_NOTICE) {
+                    entry.model.notice = None;
+                }
+                // Held widgets paint once more, so one still waiting for data says why.
+                if entry.model.paused != paused {
+                    entry.model.paused = paused;
+                    entry.painted = false;
                 }
                 entry.model.next = None;
                 entry.model.fetch_at = None;
@@ -871,6 +913,8 @@ impl Widgets {
         if std::mem::take(&mut self.look_chrome_dirty) {
             self.repaint_palette(ui);
             self.repaint_picker(ui, None);
+        } else if std::mem::take(&mut self.pill_dirty) {
+            self.repaint_palette(ui);
         }
         if self.order_due.is_some_and(|at| at <= instant) {
             let measured = Instant::now();
@@ -1294,6 +1338,17 @@ impl Widgets {
             entry.monitor = monitor;
             entry.dpi_scale = screen.dpi as f32 / 96.0;
             entry.model.visible = visible;
+            let selected = self.editing && self.selected.as_deref() == Some(instance.instance.as_str());
+            if entry.model.edit_selected != selected {
+                entry.model.edit_selected = selected;
+                entry.model.dirty = true;
+            }
+            let paused = self.held.then(|| pause_reason(self.holds.reasons(), self.game_active));
+            if entry.model.paused != paused {
+                entry.model.paused = paused;
+                entry.model.dirty = true;
+                entry.painted = false;
+            }
             if !visible {
                 if was_visible {
                     entry.model.generation += 1;
@@ -1709,11 +1764,11 @@ impl Widgets {
     }
 
     pub fn on_event(&mut self, ui: &mut Ui, surface: SurfaceId, event: &Event) {
-        if let Some(menu) = &mut self.options_menu
+        if let Some(menu) = &mut self.widget_menu
             && menu.owns(surface)
         {
-            if let Some(glaze_ui::menu::Outcome::Chosen(choice)) = menu.handle(ui, surface, event) {
-                self.set_plugin_option(choice);
+            if let Some(glaze_ui::menu::Outcome::Chosen((id, command))) = menu.handle(ui, surface, event) {
+                self.widget_command(ui, &id, command);
             }
             return;
         }
@@ -1763,8 +1818,8 @@ impl Widgets {
         if let Some(palette) = &self.palette
             && palette.surface.id() == surface
         {
-            if matches!(event, Event::Key(27)) {
-                self.set_editing(ui, false);
+            if let Event::Key(key) = event {
+                self.edit_keys(ui, *key);
                 return;
             }
             let palette = self.palette.as_mut().unwrap();
@@ -1776,32 +1831,34 @@ impl Widgets {
                 glaze_ui::interact::Response::Activate(edit::PILL_ADD) => {
                     if self.picker.take().is_none() {
                         let monitor = self.palette.as_ref().map_or(0, |p| p.monitor);
-                        let anchor = self.palette.as_ref().map(|p| {
-                            let (x, y) = p.surface.origin();
-                            let shown = p.surface.shown();
-                            let h = shown.hits.iter().map(|h| h.rect.bottom).fold(0.0, f32::max);
-                            (x, y + h.round() as i32)
-                        });
-                        self.open_picker(ui, monitor, None, anchor);
+                        self.open_picker(ui, monitor, None, self.pill_anchor());
                     }
                 }
                 glaze_ui::interact::Response::Activate(edit::PILL_DONE) => {
                     self.set_editing(ui, false)
                 }
+                glaze_ui::interact::Response::Activate(edit::PILL_UNDO) => self.undo(false),
+                glaze_ui::interact::Response::Activate(edit::PILL_REDO) => self.undo(true),
                 _ => {}
             }
             return;
         }
         if let Some(grid) = self.grids.iter().find(|s| s.surface.id() == surface) {
             match event {
-                Event::Key(27) => self.set_editing(ui, false),
+                Event::Key(key) => {
+                    self.edit_keys(ui, *key);
+                }
                 // Right-click on empty desktop: add a widget at that cell.
                 Event::Release(p, Button::Right) => {
                     let monitor = grid.monitor;
                     let at = self.cell_at(monitor, p.screen);
                     self.open_picker(ui, monitor, at, Some(p.screen));
                 }
-                Event::Press(_, Button::Left) => self.picker = None,
+                // A click on empty desktop drops the selection.
+                Event::Press(_, Button::Left) => {
+                    self.picker = None;
+                    self.select(None);
+                }
                 _ => {}
             }
             return;
@@ -1816,18 +1873,28 @@ impl Widgets {
         };
         if self.editing {
             match event {
-                Event::Key(key @ 37..=40) => self.edit_key(&id, *key),
-                Event::Key(27) => {
-                    self.cancel_drag();
-                    self.set_editing(ui, false);
+                Event::Key(27) if self.drag.is_some() => self.cancel_drag(),
+                Event::Key(key) => {
+                    if self.selected.is_none() {
+                        self.select(Some(id));
+                    }
+                    self.edit_keys(ui, *key);
+                }
+                Event::Release(p, Button::Right) if self.drag.is_none() => {
+                    self.select(Some(id.clone()));
+                    self.open_widget_menu(ui, &id, p.screen);
                 }
                 Event::Press(p, Button::Left) => {
+                    self.picker = None;
+                    self.edit_status = None;
+                    self.select(Some(id.clone()));
                     if self.layout_error.is_some() {
+                        self.pill_dirty = true;
                         return;
                     }
                     let entry = &self.entries[&id];
                     let hit = entry.surface.shown().hit_at(p.at).map(|h| h.id);
-                    if matches!(hit, Some(view::REMOVE | view::DUPLICATE)) {
+                    if matches!(hit, Some(view::REMOVE | view::MORE)) {
                         return;
                     }
                     // SAFETY: capture is paired with release/cancel/drop on our own surface.
@@ -1891,9 +1958,7 @@ impl Widgets {
                 self.plugin_wheel(&id, p.at, *delta)
             }
             Event::Wheel(_, delta) => self.scroll(&id, -f32::from(*delta) / 120.0 * 48.0),
-            Event::Release(p, Button::Right) if self.entries[&id].model.kind == Widget::Plugin => {
-                self.open_plugin_options(ui, &id, p.screen)
-            }
+            Event::Release(p, Button::Right) => self.open_widget_menu(ui, &id, p.screen),
             Event::Press(p, Button::Left) => {
                 let entry = self.entries.get_mut(&id).unwrap();
                 if !self.studio_active { entry.surface.take_focus(); }
@@ -2541,7 +2606,16 @@ impl Widgets {
     }
 
     fn set_editing(&mut self, ui: &mut Ui, on: bool) {
-        if (on && (self.held || !self.holds.reasons().is_empty())) || on == self.editing {
+        if on && (self.held || !self.holds.reasons().is_empty()) {
+            // Held widgets do not redraw, so arranging waits; say so on each visible one.
+            for entry in self.entries.values_mut().filter(|e| e.model.visible) {
+                entry.model.notice = Some(HELD_NOTICE.into());
+                entry.model.dirty = true;
+                entry.painted = false;
+            }
+            return;
+        }
+        if on == self.editing {
             return;
         }
         self.finish_fields();
@@ -2550,11 +2624,173 @@ impl Widgets {
         self.grids.clear();
         self.palette = None;
         self.picker = None;
+        if let Some(menu) = &mut self.widget_menu {
+            menu.close();
+        }
+        if !on {
+            self.end_edit_session();
+        }
+        self.history.clear();
+        self.redo.clear();
+        self.edit_status = None;
         for entry in self.entries.values_mut() {
             entry.model.dirty = true;
+            if entry.model.notice.as_deref() == Some(HELD_NOTICE) {
+                entry.model.notice = None;
+            }
         }
         self.reconcile_needed = true;
         self.poll(ui);
+    }
+    /// Ends an edit session: the selection goes, and instances it removed for good lose their
+    /// data now that undo can no longer bring them back.
+    fn end_edit_session(&mut self) {
+        self.selected = None;
+        self.history.clear();
+        self.redo.clear();
+        let gone: Vec<_> = std::mem::take(&mut self.doomed)
+            .into_iter()
+            .filter(|id| self.layout.get(id).is_none())
+            .collect();
+        if let Ok(root) = files::user("widget-data") {
+            for id in gone {
+                glaze_widgets::pick::remove_instance(&root, &id);
+                let _ = self.storage.remove(&id);
+            }
+        }
+    }
+    /// Selects widget `id` (None: nothing). Only the selected widget shows its controls.
+    fn select(&mut self, id: Option<String>) {
+        if self.selected == id {
+            return;
+        }
+        for (key, entry) in &mut self.entries {
+            let on = self.editing && id.as_deref() == Some(key.as_str());
+            if entry.model.edit_selected != on {
+                entry.model.edit_selected = on;
+                entry.model.dirty = true;
+            }
+        }
+        self.selected = id;
+        self.pill_dirty = true;
+    }
+    /// Edit mode's keyboard, wherever focus sits (the pill, a widget or a grid): Tab selects the
+    /// next widget, arrows move it, Shift+arrows resize it, Delete removes it, Ctrl+D duplicates,
+    /// Ctrl+Z / Ctrl+Y undo and redo, Enter or the menu key opens its menu (with nothing
+    /// selected, Enter adds a widget), and Escape deselects, then leaves edit mode.
+    fn edit_keys(&mut self, ui: &mut Ui, key: u16) {
+        let ctrl = ctrl_down();
+        let selected = self.selected.clone().filter(|id| self.entries.contains_key(id));
+        self.edit_status = None;
+        self.pill_dirty = true;
+        match (key, selected) {
+            (27, Some(_)) => self.select(None),
+            (27, None) => self.set_editing(ui, false),
+            (9, current) => {
+                let next = edit::step_selection(&self.tab_order(), current.as_deref(), if shift_down() { -1 } else { 1 });
+                self.select(next);
+            }
+            (90, _) if ctrl => self.undo(shift_down()),
+            (89, _) if ctrl => self.undo(true),
+            (68, Some(id)) if ctrl => self.duplicate(ui, &id),
+            (37..=40, Some(id)) => self.edit_key(&id, key),
+            (46 | 8, Some(id)) => self.remove_widget(ui, &id),
+            (13 | 93 | 121, Some(id)) if key != 121 || shift_down() => {
+                let entry = &self.entries[&id];
+                let (x, y) = entry.surface.origin();
+                let at = (x + entry.rect.width().round() as i32, y);
+                self.open_widget_menu(ui, &id, at);
+            }
+            (13, None) => {
+                let monitor = self.palette.as_ref().map_or(0, |p| p.monitor);
+                self.open_picker(ui, monitor, None, self.pill_anchor());
+            }
+            _ => {}
+        }
+    }
+    /// Widgets in Tab order: by display, then reading order.
+    fn tab_order(&self) -> Vec<String> {
+        let mut order: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.model.visible)
+            .map(|(id, e)| ((e.monitor, e.model.placed.cell[1], e.model.placed.cell[0]), id.clone()))
+            .collect();
+        order.sort();
+        order.into_iter().map(|(_, id)| id).collect()
+    }
+    /// Where the picker opens from the pill: under it.
+    fn pill_anchor(&self) -> Option<(i32, i32)> {
+        self.palette.as_ref().map(|p| {
+            let (x, y) = p.surface.origin();
+            let shown = p.surface.shown();
+            let w = shown.hits.iter().map(|h| h.rect.right).fold(0.0, f32::max);
+            let h = shown.ops.iter().find_map(|op| match op { glaze_ui::Op::Fill { rect, .. } => Some(rect.bottom), _ => None }).unwrap_or(0.0);
+            (x + (w / 2.0).round() as i32, y + h.round() as i32)
+        })
+    }
+    /// Commits `next` as one undoable edit. False when it could not be saved.
+    fn commit_edit(&mut self, next: Layout) -> bool {
+        let before = self.layout.clone();
+        if !self.commit_layout(next) {
+            return false;
+        }
+        if self.layout != before {
+            self.history.push(before);
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.redo.clear();
+            self.pill_dirty = true;
+        }
+        true
+    }
+    /// Steps back through this session's edits (`redo`: forward again), animating what moved.
+    fn undo(&mut self, redo: bool) {
+        let Some(target) = (if redo { self.redo.pop() } else { self.history.pop() }) else { return };
+        let current = self.layout.clone();
+        if !self.commit_layout(target.clone()) {
+            // Not saved: keep the step, so nothing is lost.
+            if redo { self.redo.push(target) } else { self.history.push(target) }
+            return;
+        }
+        if redo { self.history.push(current.clone()) } else { self.redo.push(current.clone()) }
+        // Instances this step takes away keep their data until the session ends.
+        for instance in &current.instances {
+            if self.layout.get(&instance.instance).is_none() {
+                if let Some(entry) = self.entries.get_mut(&instance.instance) {
+                    finish_field(entry, &mut self.storage);
+                }
+                self.doomed.insert(instance.instance.clone());
+            }
+        }
+        if self.selected.as_deref().is_some_and(|id| self.layout.get(id).is_none()) {
+            self.select(None);
+        }
+        self.settle_to_layout();
+        self.edit_status = Some((if redo { "Redone" } else { "Undone" }.into(), edit::Tone::Notice));
+        self.pill_dirty = true;
+        self.reconcile_needed = true;
+    }
+    /// An unused id for a new `widget` instance that this session has not used either (a removed
+    /// instance's data waits for the session's end under its id).
+    fn fresh_id(&self, widget: &str) -> String {
+        let taken = |id: &str| {
+            self.layout.get(id).is_some()
+                || self.doomed.contains(id)
+                || self.history.iter().chain(&self.redo).any(|l| l.get(id).is_some())
+        };
+        (1..)
+            .map(|n| format!("{widget}-{n}"))
+            .find(|id| !taken(id))
+            .expect("an unused id exists")
+    }
+    /// The widget's name as its menu and the pill say it.
+    fn widget_name(&self, id: &str) -> String {
+        self.layout
+            .get(id)
+            .and_then(|i| self.registry.get(&i.widget))
+            .map_or_else(|| "Widget".into(), |w| w.manifest.name.clone())
     }
     /// Edit mode's surfaces: a grid on each monitor (it takes right-clicks on empty desktop,
     /// widgets stay above it) and the pill on the primary one.
@@ -2594,7 +2830,8 @@ impl Widgets {
             let mut grid = grid_for_bars(&self.layout, monitor, &self.bars);
             grid.origin[0] -= f64::from(origin.0 - monitor.rect.x) / f64::from(scale);
             grid.origin[1] -= f64::from(origin.1 - monitor.rect.y) / f64::from(scale);
-            surface.present(ui, origin, size, edit::grid_view(&grid, size, scale))?;
+            let theme = edit::chrome_look(&self.desktop_look, &ui.text);
+            surface.present(ui, origin, size, edit::grid_view(&theme, &grid, size, scale))?;
             surface.show();
             surface.keep_above_desktop()?;
             self.grids.push(EditSurface {
@@ -2610,8 +2847,10 @@ impl Widgets {
         }
         if let Some((index, monitor)) = self.monitors.iter().enumerate().find(|(_, m)| m.primary) {
             let scale = monitor.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0);
+            let (status, tone) = self.pill_status();
+            let state = edit::PillState { can_undo: !self.history.is_empty(), can_redo: !self.redo.is_empty(), status: &status, tone };
             let (list, size) =
-                edit::pill(&edit::chrome_look(&self.desktop_look, &ui.text), scale, &Default::default(), &mut ui.text, self.desktop_look.shape.corners);
+                edit::pill(&edit::chrome_look(&self.desktop_look, &ui.text), scale, &Default::default(), &mut ui.text, self.desktop_look.shape.corners, &state);
             let widgets: Vec<_> = self
                 .entries
                 .values()
@@ -2620,6 +2859,7 @@ impl Widgets {
                 .collect();
             let bounds = usable_screen(monitor, &self.bars);
             let origin = edit::pill_origin(bounds, size, scale, &widgets);
+            self.pill_bottom = origin.1 > (bounds.top + 10.0 * scale).ceil() as i32;
             let mut surface = Surface::new(
                 Kind::DesktopChild {
                     parent: host.icons_parent(),
@@ -2644,23 +2884,60 @@ impl Widgets {
     /// Draws the pill again with its hover and press state (only what changed reaches the
     /// screen).
     fn repaint_palette(&mut self, ui: &mut Ui) {
+        let (status, tone) = self.pill_status();
+        let state = edit::PillState { can_undo: !self.history.is_empty(), can_redo: !self.redo.is_empty(), status: &status, tone };
         let Some(palette) = &mut self.palette else {
             return;
         };
         let Some(monitor) = self.monitors.get(palette.monitor) else {
             return;
         };
+        let old = palette.surface.shown().ops.iter().find_map(|op| match op {
+            glaze_ui::Op::Fill { rect, .. } => Some(rect.bottom),
+            _ => None,
+        });
         let (list, size) = edit::pill(
             &edit::chrome_look(&self.desktop_look, &ui.text),
             monitor.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0),
             &palette.hot,
             &mut ui.text,
             self.desktop_look.shape.corners,
+            &state,
         );
-        let origin = palette.surface.origin();
-        if let Err(e) = palette.surface.present(ui, origin, size, list) {
+        let (x, mut y) = palette.surface.origin();
+        // A pill at the bottom keeps its bottom edge when its status takes another line.
+        if self.pill_bottom && let Some(old) = old {
+            y += old.round() as i32 - size.1 as i32;
+        }
+        if let Err(e) = palette.surface.present(ui, (x, y), size, list) {
             log::warn!("widget pill: drawing: {e:#}");
         }
+    }
+    /// The pill's status line: what blocks arranging, the last outcome, else a hint for the
+    /// mouse and keyboard.
+    fn pill_status(&self) -> (String, edit::Tone) {
+        if let Some(error) = &self.layout_error {
+            return (error.clone(), edit::Tone::Problem);
+        }
+        if let Some((text, tone)) = &self.edit_status {
+            return (text.clone(), *tone);
+        }
+        if let Some(bad) = self.skipped.first() {
+            let more = match self.skipped.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            return (
+                format!("widgets.json: skipped \u{201c}{bad}\u{201d}{more}. Ids use only a–z, 0–9 and -; fix the file to bring it back."),
+                edit::Tone::Problem,
+            );
+        }
+        let hint = if self.selected.is_some() {
+            "Arrows move it · Shift+arrows resize · Delete removes · Enter for options"
+        } else {
+            "Drag to move · Right-click a widget for options · Tab selects"
+        };
+        (hint.into(), edit::Tone::Hint)
     }
     /// The grid cell under a screen point on `monitor`, if any.
     fn cell_at(&self, monitor: usize, point: (i32, i32)) -> Option<[u32; 2]> {
@@ -2834,7 +3111,7 @@ impl Widgets {
         list.ops.push(glaze_ui::Op::Fill {
             rect: Rect::new(0.0, 0.0, w, h),
             radius,
-            color: Rgba::rgb8([44, 44, 48], 0.92),
+            color: edit::chrome_look(&self.desktop_look, &ui.text).color.elevated,
         });
         list.ops.extend(content.ops);
         Some((list, w, h))
@@ -2973,84 +3250,109 @@ impl Widgets {
             }
         }
     }
+    /// The selected widget's chips: remove, and "…" (its menu, under the chip).
     fn edit_action(&mut self, ui: &mut Ui, id: &str, hit: HitId) {
+        if hit == view::REMOVE {
+            self.remove_widget(ui, id);
+        } else if hit == view::MORE
+            && let Some(entry) = self.entries.get(id)
+            && let Some(chip) = entry.surface.shown().hits.iter().find(|h| h.id == view::MORE)
+        {
+            let (x, y) = entry.surface.origin();
+            let at = (x + chip.rect.left.round() as i32, y + chip.rect.bottom.round() as i32 + 4);
+            self.open_widget_menu(ui, id, at);
+        }
+    }
+    /// Removes widget `id`. Undoable: in edit mode its data stays until the session ends; from
+    /// the menu outside edit mode, edit mode opens so the pill can offer the undo.
+    fn remove_widget(&mut self, ui: &mut Ui, id: &str) {
+        if !self.editing {
+            self.set_editing(ui, true);
+            if !self.editing {
+                return;
+            }
+        }
+        let name = self.widget_name(id);
+        if let Some(entry) = self.entries.get_mut(id) {
+            finish_field(entry, &mut self.storage);
+        }
+        let mut next = self.layout.clone();
+        if next.remove(id).is_err() || !self.commit_edit(next) {
+            return self.edit_feedback(id, "Couldn't remove it: the layout could not be saved");
+        }
+        self.doomed.insert(id.to_owned());
+        if self.selected.as_deref() == Some(id) {
+            self.select(None);
+        }
+        self.edit_status = Some((format!("Removed {name}. Ctrl+Z brings it back."), edit::Tone::Notice));
+        self.pill_dirty = true;
+        self.reconcile_needed = true;
+    }
+    /// Duplicates widget `id` beside it (settings and data copied) and selects the copy.
+    fn duplicate(&mut self, ui: &mut Ui, id: &str) {
+        // From the menu outside edit mode: arrange first, so the copy is selected and undoable.
+        if !self.editing {
+            self.set_editing(ui, true);
+            if !self.editing {
+                return;
+            }
+        }
         if self.layout_error.is_some() {
+            return self.pill_dirty = true;
+        }
+        let (Some(original), Some(entry)) = (self.layout.get(id).cloned(), self.entries.get(id)) else {
+            return;
+        };
+        let grid = grid_for_bars(&self.layout, &self.monitors[entry.monitor], &self.bars);
+        let Some(manifest) = self.registry.get(&original.widget).map(|w| &w.manifest) else { return };
+        let (total, here) = self.layout.count_of(&original.widget, |i| i.monitor == original.monitor);
+        if !manifest.instances.allows(total, here) {
+            return self.edit_feedback(id, "This widget can't be added again");
+        }
+        let Some(cell) = edit::beside(&grid, original.cell, original.size, &self.layout.instances, &original.monitor) else {
+            return self.edit_feedback(id, "No free space for a copy. Move or remove a widget first.");
+        };
+        let copy = self.fresh_id(&original.widget);
+        let mut next = self.layout.clone();
+        if next.duplicate_as(id, cell, &copy).is_err() {
             return;
         }
-        if hit == view::REMOVE {
-            let mut next = self.layout.clone();
-            if next.remove(id).is_ok() && self.commit_layout(next) {
-                self.forget(id);
-                if let Some(mut entry) = self.entries.remove(id) {
-                    finish_field(&mut entry, &mut self.storage);
-                }
-                if let Ok(root) = files::user("widget-data") {
-                    glaze_widgets::pick::remove_instance(&root, id);
-                    let _ = self.storage.remove(id);
-                }
-                self.reconcile_needed = true;
-            }
-        } else if hit == view::DUPLICATE {
-            let Some(original) = self.layout.get(id).cloned() else {
-                return;
-            };
-            let grid = grid_for_bars(
-                &self.layout,
-                &self.monitors[self.entries[id].monitor],
-                &self.bars,
-            );
-            let manifest = &self.registry.get(&original.widget).unwrap().manifest;
-            let (total, here) = self
-                .layout
-                .count_of(&original.widget, |i| i.monitor == original.monitor);
-            if !manifest.instances.allows(total, here) {
-                self.edit_feedback(id, "This widget has reached its instance limit");
-                return;
-            }
-            let Some(cell) = edit::vacancy(
-                &grid,
-                original.size,
-                &self.layout.instances,
-                &original.monitor,
-            ) else {
-                self.edit_feedback(id, "No free space for a duplicate");
-                return;
-            };
-            let mut next = self.layout.clone();
-            let Ok(copy) = next.duplicate(id, cell) else {
-                return;
-            };
-            let copied = files::user("widget-data").and_then(|root| {
-                anyhow::ensure!(!root.join(&copy).exists(), "duplicate files already exist");
-                self.storage.duplicate(id, &copy)?;
-                if let Err(error) = glaze_widgets::pick::copy_instance_checked(&root, id, &copy) {
-                    glaze_widgets::pick::remove_instance(&root, &copy);
-                    let _ = self.storage.remove(&copy);
-                    return Err(error);
-                }
-                Ok(())
-            });
-            if let Err(error) = copied {
-                self.edit_feedback(id, &format!("Could not duplicate: {error:#}"));
-                return;
-            }
-            if self.commit_layout(next) {
-                self.reconcile_needed = true;
-            } else if let Ok(root) = files::user("widget-data") {
+        let copied = files::user("widget-data").and_then(|root| {
+            anyhow::ensure!(!root.join(&copy).exists(), "files for {copy} already exist");
+            self.storage.duplicate(id, &copy)?;
+            if let Err(error) = glaze_widgets::pick::copy_instance_checked(&root, id, &copy) {
                 glaze_widgets::pick::remove_instance(&root, &copy);
                 let _ = self.storage.remove(&copy);
+                return Err(error);
             }
+            Ok(())
+        });
+        if let Err(error) = copied {
+            return self.edit_feedback(id, &format!("Couldn't duplicate: {error:#}"));
         }
-        let _ = ui;
+        if self.commit_edit(next) {
+            let name = self.widget_name(id);
+            self.select(Some(copy));
+            self.edit_status = Some((format!("Duplicated {name}"), edit::Tone::Notice));
+            self.reconcile_needed = true;
+        } else if let Ok(root) = files::user("widget-data") {
+            glaze_widgets::pick::remove_instance(&root, &copy);
+            let _ = self.storage.remove(&copy);
+        }
     }
+    /// Says why an edit of `id` was refused: on the pill in edit mode, else on the widget.
     fn edit_feedback(&mut self, id: &str, message: &str) {
-        if let Some(entry) = self.entries.get_mut(id) {
+        if self.editing {
+            self.edit_status = Some((message.into(), edit::Tone::Problem));
+            self.pill_dirty = true;
+        } else if let Some(entry) = self.entries.get_mut(id) {
             entry.model.notice = Some(message.into());
             entry.model.dirty = true;
         }
     }
     /// Adds an instance of `id` on `monitor` at its default size: at `at` when that spot
-    /// is free, else the first free spot. Any number of instances, unless the widget limits it.
+    /// is free, else the first free spot, and selects it. Any number of instances, unless the
+    /// widget limits it.
     fn add(
         &mut self,
         ui: &mut Ui,
@@ -3078,15 +3380,20 @@ impl Widgets {
             .filter(|&cell| edit::free(&grid, cell, size, instances, device, None))
             .or_else(|| edit::vacancy(&grid, size, instances, device))
             .ok_or("No free space on this display. Move or remove a widget first.")?;
+        let instance = self.fresh_id(id);
         let mut next = self.layout.clone();
-        next.add(id, device, cell, size);
-        if !self.commit_layout(next) {
+        next.add_as(&instance, id, &screen.device.clone(), cell, size);
+        if !self.commit_edit(next) {
             return Err("Could not save the layout");
         }
+        self.select(Some(instance));
+        self.edit_status = Some((format!("Added {}", self.widget_name(&self.selected.clone().unwrap_or_default())), edit::Tone::Notice));
         self.reconcile_needed = true;
         self.poll(ui);
         Ok(())
     }
+    /// Moves or resizes widget `id` to `cell` and `size` on `monitor`, moving neighbours aside
+    /// (docs/widgets.md, "Edit mode"); a refusal changes nothing and says why.
     fn place_edit(
         &mut self,
         id: &str,
@@ -3108,41 +3415,50 @@ impl Widgets {
         ) else {
             self.edit_feedback(
                 id,
-                "Not enough room. Move other widgets or choose a smaller size.",
+                if resize {
+                    "Not enough room to grow there. Move a neighbour or pick a smaller size."
+                } else {
+                    "Not enough room there. Other widgets can't move aside."
+                },
             );
             return;
         };
         let mut next = self.layout.clone();
         next.instances = instances;
-        if self.commit_layout(next) {
-            let start = Instant::now();
-            for instance in &self.layout.instances {
-                if let Some(entry) = self.entries.get(&instance.instance) {
-                    let index = self
-                        .monitors
-                        .iter()
-                        .position(|m| m.device == instance.monitor)
-                        .unwrap_or(entry.monitor);
-                    let screen = &self.monitors[index];
-                    let grid = grid_for_bars(&self.layout, screen, &self.bars);
-                    let target = screen_rect(&grid, instance.cell, instance.size, screen);
-                    if entry.rect != target {
-                        self.settling.insert(
-                            instance.instance.clone(),
-                            Settle {
-                                from: entry.rect,
-                                to: target,
-                                start,
-                            },
-                        );
-                    }
-                }
-            }
+        if self.commit_edit(next) {
+            self.settle_to_layout();
             self.reconcile_needed = true;
             if let Some(entry) = self.entries.get_mut(id) {
                 entry.model.notice = None;
             }
         }
+    }
+    /// Springs every widget whose rectangle differs from the layout to its place.
+    fn settle_to_layout(&mut self) {
+        let start = Instant::now();
+        for instance in &self.layout.instances {
+            if let Some(entry) = self.entries.get(&instance.instance) {
+                let index = self
+                    .monitors
+                    .iter()
+                    .position(|m| m.device == instance.monitor)
+                    .unwrap_or(entry.monitor);
+                let screen = &self.monitors[index];
+                let grid = grid_for_bars(&self.layout, screen, &self.bars);
+                let target = screen_rect(&grid, instance.cell, instance.size, screen);
+                if entry.rect != target {
+                    self.settling.insert(
+                        instance.instance.clone(),
+                        Settle {
+                            from: entry.rect,
+                            to: target,
+                            start,
+                        },
+                    );
+                }
+            }
+        }
+        self.motion_frame |= !self.settling.is_empty();
     }
     fn edit_key(&mut self, id: &str, key: u16) {
         let Some(instance) = self.layout.get(id) else {
@@ -3168,6 +3484,16 @@ impl Widgets {
             };
             size = next;
         } else {
+            let at_edge = if delta < 0 { cell[axis] == 0 } else { cell[axis] + size[axis] >= [grid.cols, grid.rows][axis] };
+            if at_edge {
+                // Past the grid's edge: onto the display on that side, at its near edge.
+                let rects: Vec<_> = self.monitors.iter().map(|m| m.rect).collect();
+                let Some(next) = edit::beyond(&rects, monitor, axis, delta) else { return };
+                let target = grid_for_bars(&self.layout, &self.monitors[next], &self.bars);
+                cell[axis] = if delta < 0 { [target.cols, target.rows][axis].saturating_sub(size[axis]) } else { 0 };
+                let (cell, size) = target.clamp(cell, size);
+                return self.place_edit(id, next, cell, size, false);
+            }
             cell[axis] = cell[axis].saturating_add_signed(delta);
         }
         let (cell, size) = grid.clamp(cell, size);
@@ -3365,7 +3691,7 @@ impl Widgets {
                     target_rect.top.round() as i32,
                 ),
                 size,
-                edit::ghost_view(size, scale, valid),
+                edit::ghost_view(&edit::chrome_look(&self.desktop_look, &ui.text), size, view::plate_radius(&entry.model, target_rect, scale), valid),
             ) {
                 log::warn!("widget target: {e:#}");
             }
@@ -3538,6 +3864,7 @@ impl Drop for Widgets {
     fn drop(&mut self) {
         self.finish_fields();
         self.cancel_drag();
+        self.end_edit_session();
         for monitor in &self.monitors {
             glass::publish(glass::Source::Widgets, monitor, &[]);
         }
@@ -3571,6 +3898,19 @@ fn release_startup_heap() {
         )
     } {
         log::debug!("widget startup heap release: {error}");
+    }
+}
+
+/// What a held widget says under "Paused" (docs/widgets.md, "Paused").
+fn pause_reason(reasons: glaze_desktop::hold::HoldReasons, game: bool) -> &'static str {
+    if reasons.contains(Reason::User) {
+        "Glaze is paused. Resume it from the tray."
+    } else if reasons.contains(Reason::Battery) {
+        "Resumes when your PC is plugged in"
+    } else if game || reasons.contains(Reason::Game) {
+        "Resumes after your game"
+    } else {
+        "Resumes when you leave full screen"
     }
 }
 
@@ -4092,6 +4432,14 @@ fn search_url(query: &str, settings: &serde_json::Map<String, Value>) -> Option<
         && (template.starts_with("https://") || template.starts_with("http://")))
     .then(|| template.replace("{q}", &glaze_plugin_weather::http::encode(query)))
 }
+
+fn ctrl_down() -> bool {
+    // SAFETY: a read-only key state query on this thread.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
+}
+
+/// What each widget says when edit mode is asked for while Glaze holds them.
+const HELD_NOTICE: &str = "Resume Glaze to arrange widgets";
 
 fn shift_down() -> bool {
     // SAFETY: a read-only modifier query on the owning input thread.

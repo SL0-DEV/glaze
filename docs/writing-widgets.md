@@ -83,3 +83,9 @@ Retain `instance`, settings and storage keys when changing a view. Read data thr
 body and native display-list ops. Register explicit semantic hits, schedule only displayed digits,
 and stop sampling when hidden. Reuse `glaze_ui::calendar::MonthGrid` and `TextField` for calendar
 and text entry. See [ui.md](ui.md) and [widgets.md](widgets.md) for surfaces and host integration.
+
+The catalog schema also feeds the desktop's widget menu: boolean, select and number settings
+become quick rows there (respecting `when`), so give them short labels; text, lists, pictures,
+fonts and places stay in Studio. A view that waits for data should draw its loading state with
+`Ctx::waiting`, which shows "Paused" and the host's reason while the widget is held, and give
+its empty, error and stale states their own wording (widgets.md, "Paused").

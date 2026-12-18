@@ -18,8 +18,7 @@ use crate::app::App;
 /// Actions the app core leaves to the pages.
 pub fn run(app: &mut App, action: Action) {
     match &action {
-        Action::SelectWallpaper(_)
-        | Action::UseWallpaper(_)
+        Action::UseWallpaper(_)
         | Action::WallpaperFilter(_)
         | Action::AddWallpaper
         | Action::AddSource(_)
@@ -27,21 +26,13 @@ pub fn run(app: &mut App, action: Action) {
         | Action::AddCommit(_)
         | Action::AddBack
         | Action::CopyWallpaper(_)
-        | Action::RemoveWallpaper(_)
-        | Action::WallpapersOwn => wallpapers::run(app, action),
-        Action::LookTab(_)
-        | Action::LookScope(_)
-        | Action::SetStyle(_)
+        | Action::RemoveWallpaper(_) => wallpapers::run(app, action),
+        Action::SetStyle(_)
         | Action::WindowsLook(_)
         | Action::LookReset
-        | Action::StageReal(_)
         | Action::IconPackNew
         | Action::IconPackAdd
         | Action::IconPackRemove(_) => look::run(app, action),
-        Action::Display(i) => {
-            app.nav.display = *i;
-            app.dirty = true;
-        }
         Action::SelectWidget(_)
         | Action::AddWidgetSheet
         | Action::AddWidget(_)
@@ -54,29 +45,22 @@ pub fn run(app: &mut App, action: Action) {
         | Action::PlacePick(_)
         | Action::PlaceAuto
         | Action::PickFile(..) => widgets::run(app, action),
-        Action::SelectBar(_)
-        | Action::SelectModule(_)
+        Action::SelectModule(_)
         | Action::SelectPanel(_)
         | Action::Preset(_)
         | Action::AddModule(_)
-        | Action::InsertModule(..)
         | Action::RemoveModule(_)
         | Action::MoveModule(..)
-        | Action::DeleteCustom(_)
-        | Action::ResetBar(_)
         | Action::StartBars
         | Action::PinAdd(_)
-        | Action::PinRemove(..)
-        | Action::PinMove(..)
         | Action::PinsOwn(_) => bars::run(app, action),
         Action::ToggleAutostart(_)
+        | Action::ExportSetup
+        | Action::ImportSetup
         | Action::MenuReset
         | Action::MenuAdd(_)
-        | Action::MenuRemove(_)
-        | Action::MenuMove(..)
         | Action::StartOver(_)
-        | Action::ShowFile(_)
-        | Action::RestartStudio => settings::run(app, action),
+        | Action::ShowFile(_) => settings::run(app, action),
         Action::SelectIntegration(i) => {
             app.go(Page::Integrations);
             app.nav.plugins = false;

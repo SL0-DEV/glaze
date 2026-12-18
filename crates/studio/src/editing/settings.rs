@@ -1,7 +1,6 @@
 //! Settings actions, desktop menu transactions and recovery confirmations.
 
 use glaze_config::desktop_menu::{Builtin, Entry, default_items};
-use glaze_ui::controls::key;
 use serde_json::{Value, json};
 
 use crate::actions::{Action, FieldId};
@@ -14,8 +13,59 @@ fn entries(app: &App) -> Vec<Entry> {
         .unwrap_or_else(default_items)
 }
 
+/// The documents a setup file carries, by their key in it. Connections stay out: they can
+/// hold tokens, and they belong to this PC's apps.
+const SETUP: [(&str, DocId); 3] = [("config", DocId::Config), ("bars", DocId::Bars), ("widgets", DocId::Widgets)];
+
+/// One file with your whole desktop setup: `{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`.
+pub fn setup_file(app: &App) -> Value {
+    let mut file = serde_json::json!({ "glaze_setup": 1 });
+    for (name, doc) in SETUP {
+        file[name] = app.docs.doc(doc).raw.clone();
+    }
+    file
+}
+
+/// The edits that load a setup file: each document it carries is replaced whole. The caller
+/// applies them as one undoable step, so every file's own parser checks it first.
+pub fn setup_ops(text: &str) -> Result<Vec<Op>, String> {
+    let file: Value = serde_json::from_str(text).map_err(|e| format!("That file isn't a Glaze setup: {e}"))?;
+    if file.get("glaze_setup").and_then(Value::as_u64).is_none() {
+        return Err("That file isn't a Glaze setup.".into());
+    }
+    let ops: Vec<Op> = SETUP
+        .iter()
+        .filter_map(|(name, doc)| file.get(*name).filter(|v| v.is_object()).map(|v| Op { doc: *doc, path: String::new(), value: Some(v.clone()) }))
+        .collect();
+    if ops.is_empty() {
+        return Err("That setup file is empty.".into());
+    }
+    Ok(ops)
+}
+
 pub fn run(app: &mut App, action: Action) {
     match action {
+        Action::ExportSetup => {
+            let Some(path) = crate::dialogs::save(app.window, "Export setup", "Glaze setup.json", crate::dialogs::SETUP) else { return };
+            let text = serde_json::to_string_pretty(&setup_file(app)).unwrap_or_default();
+            match std::fs::write(&path, text) {
+                Ok(()) => app.toast("Setup exported", Some(("Show".into(), Action::Reveal(path.clone())))),
+                Err(e) => app.alert(format!("Couldn't export the setup: {e}")),
+            }
+        }
+        Action::ImportSetup => {
+            let Some(path) = crate::dialogs::pick(app.window, "Import setup", false, crate::dialogs::SETUP) else { return };
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| setup_ops(&text)) {
+                Ok(ops) => {
+                    let before = app.docs.undo_count();
+                    app.apply("Import setup", ops);
+                    if app.docs.undo_count() > before {
+                        app.toast_undo("Setup imported");
+                    }
+                }
+                Err(e) => app.alert(e),
+            }
+        }
         Action::ToggleAutostart(on) => {
             match crate::system::autostart(if on { "on" } else { "off" }) {
                 Ok(state) => app.system.autostart = Some(state),
@@ -65,26 +115,6 @@ pub fn run(app: &mut App, action: Action) {
             }
             set_items(app, items, "Add a menu item");
         }
-        Action::MenuRemove(i) => {
-            let mut items = entries(app);
-            if i < items.len() {
-                items.remove(i);
-                set_items(app, items, "Remove a menu item");
-            }
-        }
-        Action::MenuMove(i, delta) => {
-            let mut items = entries(app);
-            let to = i as i32 + delta;
-            if to >= 0 && (to as usize) < items.len() {
-                items.swap(i, to as usize);
-                set_items(app, items, "Move a menu item");
-                app.input.focus = Some(key(("menu-item", to as usize)));
-            }
-        }
-        Action::RestartStudio => match crate::system::restart_studio() {
-            Ok(()) => app.quit = true,
-            Err(e) => app.alert(format!("{e:#}")),
-        },
         Action::StartOver(doc) => {
             if doc == DocId::Config && app.docs.error(DocId::Config).is_none() {
                 // Look's start over: only the look goes (a backup of the file is kept).
@@ -184,5 +214,27 @@ fn confirm_start_over(doc: DocId, backup: Option<&std::path::Path>) -> bool {
             windows::core::w!("Start over"),
             MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TASKMODAL,
         ) == IDOK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setup_file_loads_back_as_one_undo_step_and_rejects_other_files() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
+        let file = setup_file(&app).to_string();
+        let bars = app.docs.doc(DocId::Bars).raw.clone();
+        app.run(Action::Preset("islands"));
+        assert_ne!(app.docs.doc(DocId::Bars).raw, bars);
+        let steps = app.docs.undo_count();
+        app.apply("Import setup", setup_ops(&file).unwrap());
+        assert_eq!(app.docs.doc(DocId::Bars).raw, bars);
+        assert_eq!(app.docs.undo_count(), steps + 1);
+        assert!(setup_ops("{}").is_err());
+        assert!(setup_ops(r#"{"glaze_setup": 1}"#).is_err());
+        assert!(setup_ops("not json").is_err());
     }
 }

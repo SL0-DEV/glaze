@@ -35,26 +35,74 @@ widget still needs the engine's overlay consumer; the wallpaper plate seam does 
 
 ## Edit mode
 
-Ctrl+Alt+Shift+W toggles edit mode. The existing registered `glaze.widgets.edit` message to the
-message-only `glaze.widgets.host` window still works for Studio/core callers (wParam: 0 off,
-1 on, 2 toggle). Drag and all eight resize edges/corners snap to the per-monitor grid, one cell at
-a time, with a ghost showing the target and a spring on drop. Moves first try to swap a single neighbor into the original cell; otherwise
-overlapping neighbors shift down, then right in reading order. If they cannot fit, the entire edit
-is refused with feedback. Arrows move the focused widget; Shift+arrows resize it. The opposite edge
-stays fixed when resizing from the top/left. Instance limits also apply to duplication. The display-frame ticker
-is armed only during dragging/resizing, crossfades, flip transitions or finite launch feedback. Ctrl+Alt+Shift+O and the legacy overlay message
-remain accepted by the native host. Per-widget settings forms live in Studio's existing inspector; Calendar event entry remains an on-widget content interaction: title,
-validated date/time, six color swatches, Save/Enter and Cancel/Escape. Edit mode is refused during
-a hold and exits when a hold begins.
+Ctrl+Alt+Shift+W toggles edit mode; so do the desktop menu's and the tray's "Edit widgets", and
+"Edit widgets" in any widget's menu (which also selects that widget). The registered
+`glaze.widgets.edit` message to the message-only `glaze.widgets.host` window still works for
+Studio/core callers (wParam: 0 off, 1 on, 2 toggle). Edit mode is refused during a hold (it
+exits when a hold begins); asking for it then puts "Resume Glaze to arrange widgets" on each
+visible widget until the hold ends.
 
-Edit mode shows a small floating pill (+ and Done) on the primary monitor, top centre (bottom when
-widgets block the top); it takes the keyboard, so Escape leaves edit mode. + opens the widget
-picker under it; right-clicking empty desktop opens it at the pointer, and a pick lands in that
-cell when it is free. The picker (kit popover) has a search field (name, category or id), a list
-grouped by the manifest's `category` (Time, Info, Media, Productivity, System, Integrations, then
-others, then Other), and a preview of the selected widget at its default size with Add. Up/Down
-move the selection, Enter adds, Escape or a click outside closes it. Any number of instances can
-be added unless the manifest's `instances` rule says otherwise; a refusal shows in the picker.
+**What you see.** A faint dot marks each grid corner on every monitor, and a pill floats on the
+primary one, top centre (bottom when widgets block the top): Add widget, Undo, Redo and Done,
+over one status line. The status line gives a hint for the mouse and keyboard, the outcome of the
+last action ("Removed Weather. Ctrl+Z brings it back."), why an edit was refused ("Not enough room
+there…"), or what blocks arranging: an unreadable `widgets.json`, or instances it lists under
+an invalid id ("skipped “Clock.Main”. Ids use only a–z, 0–9 and -…"; `layout::invalid_instances`
+names them; the parser skips them so the rest stay editable). Problems take two lines in the
+palette's warning colour. Nothing outlines the glass.
+
+**Selection.** One widget at a time is selected: a press selects it and starts a drag, Tab and
+Shift+Tab step through widgets in reading order (display by display), a click on empty desktop
+or Escape deselects. Only the selected widget shows controls, macOS-style: remove (×) at the top
+left, "…" (its menu) at the top right and a grip in the bottom-right corner. Every edge and
+corner resizes.
+
+**Moving and sizing.** Drag and all eight resize edges/corners snap to the per-monitor grid, one
+cell at a time, with a ghost under the pointer showing the target (a soft wash; the palette's
+destructive tone where the drop would be refused) and a spring on drop. Moves first try to swap
+a single neighbour into the original cell; otherwise overlapping neighbours shift down, then
+right in reading order. If they cannot fit, the whole edit is refused, the widget springs back
+and the pill says why. Dragging across displays moves a widget between monitors. The widget
+menu's Small, Medium and Large are two thirds, all and four thirds of the default size, fitted to
+the manifest and the room left (`edit::size_presets`).
+
+**Keyboard.** The pill takes the keyboard when edit mode opens, and every edit surface routes
+keys to the selection: arrows move it one cell (past the grid's edge onto the display on that
+side, `edit::beyond`), Shift+arrows resize it (the opposite edge stays put from the top/left),
+Delete or Backspace removes it, Ctrl+D duplicates it, Enter, the menu key or Shift+F10 opens its
+menu, Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. With nothing selected Enter opens the
+picker. Escape deselects, then leaves edit mode.
+
+**Undo.** Every committed edit of the session (move, resize, add, duplicate, remove, a menu size
+or option) can be undone and redone, up to 100 steps; leaving edit mode or another writer's
+change to `widgets.json` clears the history. A removed instance keeps its `widget-data` until
+the session ends, so undo brings it back whole; its id is not reused meanwhile. Data is deleted
+only for instances still removed when edit mode ends (or the shell stops).
+
+**Duplicate** copies settings and data (owned files rebased, as below) to the nearest free spot
+beside the original (right, below, left, above, else the first free spot) and selects the copy.
+Instance limits apply. The display-frame ticker is armed only during dragging/resizing,
+crossfades, flip transitions or finite launch feedback. Ctrl+Alt+Shift+O and the legacy overlay
+message remain accepted by the native host. Calendar event entry remains an on-widget content
+interaction: title, validated date/time, six color swatches, Save/Enter and Cancel/Escape.
+
+**The widget menu.** Right-click any widget, in edit mode or not (or use "…", Enter or the menu
+key on the selected one), for a kit menu: the widget's name, its quick sizes, its quick options
+(switches for booleans, a submenu of choices for selects, presets for numbers, from the
+manifest's settings schema and its `when` conditions; options a widget no longer draws, such as
+weather's `animate`, are left out), Edit widgets (outside edit mode), Duplicate, Remove widget
+and "More settings…", which opens Studio for text, lists, pictures and everything else. Remove
+and Duplicate from outside edit mode open edit mode first, so the pill can offer the undo.
+A plugin's options use the same rows and reach it as `event::options`.
+
+Add widget (or Enter with nothing selected) opens the widget picker under the pill;
+right-clicking empty desktop opens it at the pointer, and a pick lands in that cell when it is
+free. The picker (kit popover) has a search field (name, category or id), a list grouped by the
+manifest's `category` (Time, Info, Media, Productivity, System, Integrations, then others, then
+Other), and a preview of the selected widget at its default size with Add. Up/Down move the
+selection, Enter adds (and selects the new widget), Escape or a click outside closes it. Any
+number of instances can be added unless the manifest's `instances` rule says otherwise; a
+refusal shows in the picker.
 
 **Grid.** The grid fills each monitor's usable area (the monitor less the top bar's band and a
 fixed dock's band; an autohiding dock reserves nothing, so widgets reach the bottom edge) inside
@@ -87,6 +135,17 @@ Shared drawing: the `Ink` contrast steps (secondary text at 74%), the Segoe UI V
 a 10.5 px floor, Segoe Fluent icons, round icon buttons with hover and press washes, a primary disc
 tinted by the cover, and one hover/press wash for other clickable rows and cells (never the card
 body). A click gives no focus ring; the keyboard does.
+
+## Paused
+
+While the host holds widgets (Glaze paused from the tray or `"paused": true`, battery, a
+fullscreen app or a game), they keep their last content and fetch nothing. A widget that has no
+data yet (weather before its first forecast, system before its first sample, media with no
+session, headlines and prices before their first fetch, a plugin that has not started) shows
+"Paused" under a pause icon with the reason ("Glaze is paused. Resume it from the tray.",
+"Resumes when your PC is plugged in", "Resumes after your game", "Resumes when you leave full
+screen") instead of a loading message that would never end (`Ctx::waiting`, `Model::paused`).
+Each widget repaints once when a hold starts or ends; an unchanged list presents nothing.
 
 ## Views and scheduling
 
@@ -214,7 +273,8 @@ Retaining plugin manifests does not promise an HTML or automatic provider UI. Se
 
 ## Validation
 
-`src/widgets/check.ps1` runs 17 golden PNGs, semantic hit targets, scheduling, old-format
+`src/widgets/check.ps1` runs the widget goldens (one per widget, plus edit mode's pill, selected
+widget and grid, and the paused states), semantic hit targets, scheduling, old-format
 storage, drag collision/snap and desktop activation checks under the desktop lock. UI checks
 include exact sparse/full meter pixels, calendar and RichEdit drawing/selection/undo. `src/widgets/live.rs` is a release
 fixture with six actual widgets and a warmed native menu, and can exercise activation, Show Desktop,

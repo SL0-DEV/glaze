@@ -542,33 +542,6 @@ mod tests {
     }
 
     #[test]
-    fn expanded_more_keeps_its_theme_contrast_instead_of_segment_text() {
-        let mut ui = glaze_ui::Ui::new().unwrap();
-        for dark in [true, false] {
-            let mut app = crate::goldens::app(dark, &ui);
-            app.panel = Some(super::super::State::default());
-            app.panel.as_mut().unwrap().page = Page::Look;
-            app.size = (480, 760);
-            let built = super::super::build(&app, &mut ui.text);
-            let action = built
-                .targets
-                .iter()
-                .find(|target| matches!(target.action, Action::More(_)))
-                .unwrap()
-                .action
-                .clone();
-            app.run(action);
-            let built = super::super::build(&app, &mut ui.text);
-            assert!(built.list.ops.iter().any(|op| matches!(
-                op,
-                glaze_ui::Op::Text { text, color, .. }
-                    if text.as_ref() == "More"
-                        && *color == super::super::palette_for(&app).ink2
-            )));
-        }
-    }
-
-    #[test]
     fn short_choices_open_a_dropdown_that_shows_the_current_value() {
         let mut ui = glaze_ui::Ui::new().unwrap();
         for dark in [true, false] {

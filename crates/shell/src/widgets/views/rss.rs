@@ -18,6 +18,9 @@ pub fn draw(c: &mut Ctx, r: Rect) {
             Some(e) => ("Couldn't load headlines", e.clone()),
             None => ("Loading", "Fetching your feeds…".to_owned()),
         };
+        if m.error.is_none() {
+            return c.waiting(r, Icon::Feed, title, Some(&detail));
+        }
         return c.empty(r, Some(Icon::Feed), title, Some(&detail));
     }
     let failures = m.data["errors"].as_array().map_or(0, Vec::len);

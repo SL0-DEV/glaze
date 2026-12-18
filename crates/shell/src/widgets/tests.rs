@@ -351,7 +351,8 @@ fn explicit_widget_corners_and_edge_reach_the_drawn_body_even_for_pill_variants(
     }
     let user: glaze_config::Look = serde_json::from_value(json!({"shape":{"corners":0,"edge":true},"text":{"font":"Consolas","icons":"lucide"}})).unwrap();
     let theme = edit::chrome_look(&user, &ui.text);
-    let (list, _) = edit::pill(&theme, 1.0, &Default::default(), &mut ui.text, user.shape.corners);
+    let state = edit::PillState { can_undo: false, can_redo: false, status: "Drag to move", tone: edit::Tone::Hint };
+    let (list, _) = edit::pill(&theme, 1.0, &Default::default(), &mut ui.text, user.shape.corners, &state);
     assert!(list.ops.iter().any(|op| matches!(op, Op::Fill {radius,..} if *radius==0.0)));
     assert!(theme.border.is_some());
     assert_eq!(theme.font.family.as_ref(), "Consolas");
@@ -836,6 +837,67 @@ fn every_native_widget_has_a_golden_and_hit_testable_body() {
     }
 }
 
+/// A shot of `list` over the reviewed PNGs' neutral backdrop, checked against `golden/<name>.png`.
+fn check_golden(ui: &mut Ui, mut list: DisplayList, size: (u32, u32), name: &str) {
+    list.ops.insert(
+        0,
+        Op::Fill { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), radius: 0.0, color: Rgba::rgb8([36, 43, 53], 1.0) },
+    );
+    let image = render(ui, &list, size.0, size.1).unwrap();
+    golden::check(&image, &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("src/widgets/golden/{name}.png"))).unwrap();
+}
+
+/// Edit mode's own surfaces: the pill with a hint, with a two-line problem and with undo
+/// available; the selected widget's controls (on a stand-in for its glass); the dotted grid
+/// under a refused drop's ghost.
+#[test]
+fn edit_mode_chrome_goldens() {
+    let mut ui = Ui::new().unwrap();
+    let theme = edit::chrome_theme();
+    for (name, state) in [
+        ("edit-pill", edit::PillState { can_undo: false, can_redo: false, status: "Drag to move · Right-click a widget for options · Tab selects", tone: edit::Tone::Hint }),
+        ("edit-pill-undo", edit::PillState { can_undo: true, can_redo: false, status: "Removed Weather. Ctrl+Z brings it back.", tone: edit::Tone::Notice }),
+        ("edit-pill-problem", edit::PillState { can_undo: false, can_redo: false, status: "widgets.json: skipped \u{201c}Clock.Main\u{201d}. Ids use only a–z, 0–9 and -; fix the file to bring it back.", tone: edit::Tone::Problem }),
+    ] {
+        let (list, size) = edit::pill(&theme, 1.0, &Default::default(), &mut ui.text, None, &state);
+        assert!(list.hits.iter().any(|h| h.id == edit::PILL_UNDO) && list.hits.iter().any(|h| h.id == edit::PILL_DONE));
+        check_golden(&mut ui, list, size, name);
+    }
+    let mut m = fixture("weather", temp("edit-chrome"));
+    m.edit_selected = true;
+    let size = (364, 260);
+    let strokes = |list: &DisplayList| list.ops.iter().filter(|op| matches!(op, Op::Stroke { color, .. } if color.a > 0.0)).count();
+    let shown = view::view(&m, &tokens(&m.placed.appearance), view::Frame { size, scale: 1.0, now: now(), instant: Instant::now(), editing: false }, &mut ui.text);
+    let mut list = view::view(&m, &tokens(&m.placed.appearance), view::Frame { size, scale: 1.0, now: now(), instant: Instant::now(), editing: true }, &mut ui.text);
+    assert_eq!(strokes(&list), strokes(&shown), "edit controls draw no outline over the glass");
+    let radius = view::plate_radius(&m, Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), 1.0);
+    list.ops.insert(0, Op::Fill { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), radius, color: Rgba::rgb8([28, 28, 30], 0.62) });
+    check_golden(&mut ui, list, size, "edit-selected");
+    let grid = Grid { origin: [16.0, 16.0], cell: [44.0; 2], gap: 8.0, cols: 8, rows: 5 };
+    let size = (448, 288);
+    let mut list = edit::grid_view(&theme, &grid, size, 1.0);
+    let ghost = grid.rect([2, 1], [4, 3]);
+    let ghost_list = edit::ghost_view(&theme, (ghost.width as u32, ghost.height as u32), 22.0, false);
+    list.ops.extend(ghost_list.translated(ghost.x as f32, ghost.y as f32).ops);
+    check_golden(&mut ui, list, size, "edit-grid");
+}
+
+/// A held widget that has no data yet says it is paused, never "Locating…" or "Reading your PC".
+#[test]
+fn held_widgets_without_data_say_they_are_paused() {
+    let mut ui = Ui::new().unwrap();
+    for (id, size) in [("weather", (360, 240)), ("system-monitor", (360, 240)), ("now-playing", (360, 196)), ("media-pill", (360, 96)), ("rss", (360, 240))] {
+        let mut m = fixture(id, temp("paused"));
+        m.data = Value::Null;
+        m.stats = None;
+        m.paused = Some("Glaze is paused. Resume it from the tray.");
+        let list = view::view(&m, &tokens(&m.placed.appearance), view::Frame { size, scale: 1.0, now: now(), instant: Instant::now(), editing: false }, &mut ui.text);
+        let texts: Vec<String> = list.ops.iter().filter_map(|op| match op { Op::Text { text, .. } => Some(text.to_string()), _ => None }).collect();
+        assert!(texts.iter().any(|t| t == "Paused"), "{id}: {texts:?}");
+        check_golden(&mut ui, list, size, &format!("paused-{id}"));
+    }
+}
+
 #[test]
 fn scheduled_ticks_stop_when_hidden_and_minute_clock_never_ticks_faster() {
     let instant = Instant::now();
@@ -997,8 +1059,8 @@ fn widget_actions_have_click_targets_and_edit_controls_cover_their_shapes() {
                 "{id}: target overlapped"
             );
         }
-        let list = view::view(
-            &m,
+        let edit = |m: &Model, ui: &mut Ui| view::view(
+            m,
             &tokens(&m.placed.appearance),
             view::Frame {
                 size: (420, 300),
@@ -1009,8 +1071,15 @@ fn widget_actions_have_click_targets_and_edit_controls_cover_their_shapes() {
             },
             &mut ui.text,
         );
-        for id in [view::REMOVE, view::DUPLICATE, view::RESIZE] {
-            assert!(list.hits.iter().any(|h| h.id == id));
+        let list = edit(&m, &mut ui);
+        assert!(!list.hits.iter().any(|h| h.id == view::REMOVE), "{id}: only the selected widget shows controls");
+        let mut m = m;
+        m.edit_selected = true;
+        let list = edit(&m, &mut ui);
+        for target in [view::REMOVE, view::MORE, view::RESIZE] {
+            let hit = list.hits.iter().find(|h| h.id == target).unwrap_or_else(|| panic!("{id}: edit hit {target}"));
+            let p = Point::new(hit.rect.left + hit.rect.width() / 2.0, hit.rect.top + hit.rect.height() / 2.0);
+            assert_eq!(list.hit_at(p).unwrap().id, target, "{id}: edit control {target} overlapped");
         }
     }
 }

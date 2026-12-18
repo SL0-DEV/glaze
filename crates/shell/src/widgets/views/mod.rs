@@ -54,7 +54,6 @@ pub const NEXT: HitId = 4;
 pub const RESET: HitId = 5;
 pub const FIELD: HitId = 6;
 pub const REMOVE: HitId = 7;
-pub const DUPLICATE: HitId = 8;
 pub const RESIZE: HitId = 9;
 pub const ITEM: HitId = 100;
 pub const DELETE_TASK: HitId = 1000;
@@ -71,6 +70,8 @@ pub const EVENT_TIME: HitId = 15;
 /// The event editor's "Title: …" button, which puts the title back in the field (the field
 /// itself is `FIELD`; one id per hit, or the accessibility tree is invalid).
 pub const EVENT_TITLE: HitId = 16;
+/// Edit mode: the selected widget's "…" chip, which opens its menu.
+pub const MORE: HitId = 17;
 pub const EVENT_COLOR: HitId = 20;
 
 /// The widgets' default family: Segoe UI Variable through its axes (the kit's ramp).
@@ -326,6 +327,11 @@ fn plugin_face(c: &mut Ctx) {
     };
     let title = data["title"].as_str().unwrap_or_default();
     let icon = plugin::icon(data["icon"].as_str().unwrap_or_default());
+    // A held plugin is suspended: it would never get past "Starting…".
+    if face.is_none() && matches!(status, plugin::Status::Starting) && c.m.paused.is_some() {
+        let body = c.body();
+        return c.waiting(body, icon, "", None);
+    }
     let instance = c.m.placed.instance.clone();
     plugin::scroll::scope(&instance, || plugin::draw(&mut c.f, c.rect, title, icon, face.as_ref(), status));
 }
@@ -513,6 +519,15 @@ impl Ctx<'_> {
         rest
     }
 
+    /// A widget with no data yet: `title` while it loads, or "Paused" and the host's reason while
+    /// it is held (a held widget fetches nothing, so a loading message would never end).
+    pub fn waiting(&mut self, rect: Rect, icon: Icon, title: &str, detail: Option<&str>) {
+        match self.m.paused {
+            Some(why) => self.empty(rect, Some(Icon::Pause), "Paused", Some(why)),
+            None => self.empty(rect, Some(icon), title, detail),
+        }
+    }
+
     /// A quiet message centred in `rect`: an icon when there is room, a title and a detail.
     pub fn empty(&mut self, rect: Rect, icon: Option<Icon>, title: &str, detail: Option<&str>) {
         let c = self.color();
@@ -610,48 +625,18 @@ fn notice(c: &mut Ctx, message: &str) {
     }
 }
 
-/// Edit mode's controls over a widget (owned by the grid/edit work; its hit ids are the
-/// hooks): duplicate and remove chips, the resize grip and the edge handles.
+/// Edit mode's controls on the selected widget (the host's hit ids are the hooks): remove at
+/// the top left and "…" (its menu) at the top right, as macOS places them, and a grip on the
+/// bottom-right corner. Every edge and corner resizes. No outline: the glass keeps its one rim.
+/// Other widgets show nothing; a press anywhere on one selects and drags it.
 fn edit_chrome(c: &mut Ctx, radius: f32) {
+    if !c.m.edit_selected {
+        return;
+    }
     let s = c.s();
     let rect = c.rect;
     let color = c.color();
-    c.f.push(Op::Stroke {
-        rect: rect.inflate(-1.0),
-        radius,
-        width: 2.0 * s,
-        color: color.accent.with_alpha(0.95),
-    });
-    for (i, (id, icon, label)) in [
-        (DUPLICATE, Icon::Copy, "Duplicate widget"),
-        (REMOVE, Icon::Close, "Remove widget"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let at = Rect::new(
-            rect.width() - (8.0 + 30.0 * (2 - i) as f32) * s,
-            8.0 * s,
-            26.0 * s,
-            26.0 * s,
-        );
-        // Over any content: a solid chip, so the control reads on every widget.
-        c.f.fill(at, at.height() / 2.0, color.elevated);
-        c.f.icon_button(id, at, icon, 26.0, label, false);
-    }
-    let handle = Rect::new(
-        rect.width() - 24.0 * s,
-        rect.height() - 24.0 * s,
-        24.0 * s,
-        24.0 * s,
-    );
-    c.f.push(Op::Line {
-        from: Point::new(handle.left + 6.0 * s, handle.bottom - 5.0 * s),
-        to: Point::new(handle.right - 5.0 * s, handle.top + 6.0 * s),
-        width: 2.0 * s,
-        color: color.label,
-    });
-    c.hit(RESIZE, handle, Role::Button, "Resize widget");
+    // Edges first: the grip and chips are hit before them where they overlap.
     let edge = 10.0 * s;
     for (i, (x, y, w, h)) in [
         (0.0, edge, edge, rect.height() - 2.0 * edge),
@@ -672,6 +657,25 @@ fn edit_chrome(c: &mut Ctx, radius: f32) {
             "Resize edge",
         );
     }
+    let chip = c.px(26.0);
+    let inset = c.px(8.0);
+    for (id, at, icon, label) in [
+        (REMOVE, Rect::new(inset, inset, chip, chip), Icon::Close, "Remove widget"),
+        (MORE, Rect::new(rect.width() - inset - chip, inset, chip, chip), Icon::More, "Widget options"),
+    ] {
+        // Over any content: a solid chip, so the control reads on every widget.
+        c.f.fill(at, chip / 2.0, color.elevated);
+        c.f.icon_button(id, at, icon, 26.0, label, false);
+    }
+    // The grip sits in the corner, on the arc's diagonal and wholly inside the glass.
+    let dot = c.px(12.0);
+    let ring = dot + c.px(4.0);
+    let inset = (radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).max(ring / 2.0 + c.px(4.0)).round();
+    let center = Point::new(rect.right - inset, rect.bottom - inset);
+    c.f.fill(Rect::new(center.x - ring / 2.0, center.y - ring / 2.0, ring, ring), ring / 2.0, color.elevated);
+    c.f.fill(Rect::new(center.x - dot / 2.0, center.y - dot / 2.0, dot, dot), dot / 2.0, color.label);
+    let grip = c.px(28.0);
+    c.hit(RESIZE, Rect::new(rect.right - grip, rect.bottom - grip, grip, grip), Role::Button, "Resize widget");
 }
 
 /// Every text op again under itself, one pixel down in translucent black.

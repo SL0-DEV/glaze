@@ -26,7 +26,8 @@ pub fn builder<'a>(
     b.kit.metrics.row_single = b.kit.metrics.row;
     b.kit.radius.surface = radius::CARD;
     b.kit.radius.card = radius::CARD;
-    b.kit.radius.control = Some(radius::CONTROL);
+    // Pills: buttons, segments, fields and dropdowns round to half their height.
+    b.kit.radius.control = None;
     b.kit.radius.small = radius::SMALL;
     // Kit icons use a 24-unit grid: 2.625 becomes 1.75 at 16 DIP.
     b.kit.icon_weight = 2.625;
@@ -231,21 +232,6 @@ fn swatch_frame(b: &mut B, r: Rect, color: Rgba, on: bool, p: glaze_ui::controls
         let ink = if glaze_ui::theme::luminance(color) > 0.4 { Rgba::new(0.0, 0.0, 0.0, 0.85) } else { Rgba::new(1.0, 1.0, 1.0, 1.0) };
         b.icon(r, glaze_ui::icons::Icon::Check, 13.0, ink);
     }
-}
-
-/// What a file's banner says and offers. A layout saved by a newer Glaze offers only Restart:
-/// nothing destructive. A file that can't be read offers Show file and Start over (which asks
-/// first and keeps a timestamped backup).
-pub fn banner_for(docs: &crate::docs::Docs, doc: crate::docs::DocId) -> Option<(String, Vec<(&'static str, Action)>)> {
-    let error = docs.error(doc)?;
-    if docs.newer(doc) {
-        return Some((crate::docs::NEWER.to_owned(), vec![("Restart", Action::RestartStudio)]));
-    }
-    let first = error.lines().next().unwrap_or(error);
-    Some((
-        format!("{} can't be read: {first}", doc.label()),
-        vec![("Show file", Action::ShowFile(doc)), ("Start over", Action::StartOver(doc))],
-    ))
 }
 
 /// A navigation row: the kit's list row (icon badge, title, detail, chevron); the whole row is

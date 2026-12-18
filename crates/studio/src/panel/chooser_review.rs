@@ -237,17 +237,8 @@ fn render_chooser_review() {
             .position(|wallpaper| !wallpaper.active)
             .unwrap();
         app.library.items[index].origin = crate::library::Origin::User;
+        // Its text and shape settings are part of the page: nothing to open.
         app.run(Action::Panel(crate::panel::Command::WallpaperLook(index)));
-        let frame = crate::panel::build(&app, &mut ui.text);
-        app.run(
-            frame
-                .targets
-                .iter()
-                .find(|target| matches!(target.action, Action::More(_)))
-                .unwrap()
-                .action
-                .clone(),
-        );
         shot(&mut app, &mut ui, "wallpaper-own-look", None, dark);
         let mut app = fixture(&ui, dark, Page::Windows);
         app.size.0 = 360;

@@ -1,13 +1,15 @@
-//! Power: lock, sleep, sign out, restart and shut down. The last three ask first (a second
-//! click on the confirmation); lock and sleep go at once.
+//! Power: lock, sleep, sign out, restart and shut down in a grouped card. Session-ending
+//! actions (sign out, restart, shut down) ask for confirmation with a destructive button; Escape
+//! cancels the confirmation back to the list before closing the flyout.
 
 use glaze_bars::actions::PowerAction;
 use glaze_bars::system;
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, ButtonKind, HitId, Lead, ListRow, Rect, TextRole};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
-use super::kit::Kit;
+use super::kit::{Kit, header, list_card, row_separator};
 use super::{Cx, Effect, LIST, Panel};
 
 const CANCEL: HitId = 1;
@@ -50,23 +52,28 @@ impl Power {
 
 impl Panel for Power {
     fn width(&self) -> f32 {
-        260.0
+        268.0
     }
 
     fn view(&self, kit: &mut Kit) {
         let asking = self.asking;
         kit.frame(|f, area| {
             let c = f.theme.color;
-            let mut column = Stack::column(area, f.px(2.0));
             if let Some(i) = asking {
-                // The question, why it asks, and the two answers.
+                // Destructive confirmation: icon badge, question, warning detail, Cancel + Destructive.
                 let (_, label, icon) = ACTIONS[i];
-                column = Stack::column(area, f.px(10.0));
+                let mut column = Stack::column(area, f.px(10.0));
                 let head = column.next(f.px(32.0));
                 let (glyph, title) = head.take_left(f.px(32.0), f.px(10.0));
-                f.fill(glyph, glyph.height() / 2.0, c.fill);
-                f.icon(glyph, icon, 16.0, c.label);
-                f.text_in(title, &format!("{label} now?"), TextRole::Title3, c.label, Align::Start);
+                f.fill(glyph, glyph.height() / 2.0, c.destructive.with_alpha(0.16));
+                f.icon(glyph, icon, 16.0, c.destructive);
+                f.text_in(
+                    title,
+                    &format!("{label} now?"),
+                    TextRole::Title3,
+                    c.label,
+                    Align::Start,
+                );
                 let detail = "Apps that are open may lose unsaved work.";
                 let width = column.rect.width();
                 let lines = f.line_count(detail, TextRole::Callout, width, 3);
@@ -75,23 +82,59 @@ impl Panel for Power {
                 let row = column.next(f.px(f.theme.metrics.control));
                 let gap = f.px(8.0);
                 let w = (row.width() - gap) / 2.0;
-                f.button(CANCEL, Rect { right: row.left + w, ..row }, "Cancel", None, ButtonKind::Gray, true);
-                f.button(CONFIRM, Rect { left: row.right - w, ..row }, label, None, ButtonKind::Filled, true);
+                f.button(
+                    CANCEL,
+                    Rect {
+                        right: row.left + w,
+                        ..row
+                    },
+                    "Cancel",
+                    None,
+                    ButtonKind::Gray,
+                    true,
+                );
+                f.button(
+                    CONFIRM,
+                    Rect {
+                        left: row.right - w,
+                        ..row
+                    },
+                    label,
+                    None,
+                    ButtonKind::Destructive,
+                    true,
+                );
                 return area.top + column.used();
             }
-            for (i, (_, label, icon)) in ACTIONS.iter().enumerate() {
-                let row = ListRow {
-                    id: LIST + i as HitId,
-                    lead: Lead::Icon(*icon),
-                    title: label,
-                    subtitle: None,
-                    accessory: Accessory::None,
-                    selected: false,
-                    enabled: true,
-                };
-                let h = f.row_height(&row);
-                f.row(&row, column.next(h));
-            }
+            let mut column = Stack::column(area, f.px(8.0));
+            header(f, &mut column, "Power", &[]);
+            let row_h = f.px(f.theme.metrics.row_single);
+            let sep_h = f.px(9.0);
+            let content = ACTIONS.len() as f32 * row_h + sep_h;
+            list_card(f, &mut column, content, |f, inner| {
+                let mut rows = Stack::column(inner, 0.0);
+                for (i, (_, label, icon)) in ACTIONS.iter().enumerate() {
+                    if i == 2 {
+                        // Separate immediate low-risk actions (Lock, Sleep) from session-ending ones.
+                        let line = rows.next(sep_h);
+                        row_separator(f, inner, line.top + f.px(4.0));
+                    }
+                    let row = ListRow {
+                        id: LIST + i as HitId,
+                        lead: Lead::Icon(*icon),
+                        title: label,
+                        subtitle: None,
+                        accessory: if Self::confirms(ACTIONS[i].0) {
+                            Accessory::Chevron
+                        } else {
+                            Accessory::None
+                        },
+                        selected: false,
+                        enabled: true,
+                    };
+                    f.row(&row, rows.next(row_h));
+                }
+            });
             area.top + column.used()
         });
     }
@@ -126,5 +169,13 @@ impl Panel for Power {
                 Effect::Close
             }
         }
+    }
+
+    fn key(&mut self, key: u16, _: &mut Cx) -> Option<Effect> {
+        if key == VK_ESCAPE.0 && self.asking.is_some() {
+            self.asking = None;
+            return Some(Effect::Redraw);
+        }
+        None
     }
 }

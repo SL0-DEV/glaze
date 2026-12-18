@@ -1,21 +1,23 @@
-//! Tray overflow: the notification-area icons the bar doesn't show, four to a row. Clicks go
-//! to each icon's app exactly as from the bar (the tray host's versioned callbacks, with the
-//! icon's screen rectangle as the anchor), so its own menus and windows open.
+//! Tray overflow: the notification-area icons the bar doesn't show, four to a row inside a
+//! concentric card, with a compact title header that shows the hovered or focused icon's name.
+//! Clicks go to each icon's app exactly as from the bar (the tray host's versioned callbacks,
+//! with the icon's screen rectangle as the anchor), so its own menus and windows open.
 
 use std::sync::Arc;
 
 use glaze_bars::tray::OVERFLOW;
 use glaze_bars::tray_data::TrayItem;
 use glaze_ui::icons::Icon;
-use glaze_ui::layout::{self, Align};
-use glaze_ui::{Button, HitId, Image, Op, Role};
+use glaze_ui::layout::{self, Align, Stack};
+use glaze_ui::{Button, HitId, Image, Op, Role, TextRole};
 
-use super::kit::Kit;
+use super::kit::{CARD_INSET, Kit, list_card};
 use super::{Cx, Effect, LIST, Panel};
 
 const COLUMNS: usize = 4;
 /// A cell, design px.
 const CELL: f32 = 44.0;
+const CELL_GAP: f32 = 4.0;
 
 pub struct Overflow {
     items: Vec<TrayItem>,
@@ -68,38 +70,57 @@ impl Overflow {
 
 impl Panel for Overflow {
     fn width(&self) -> f32 {
-        // Four cells and the kit's padding (12 px each side, Liquid's `metrics.pad`).
-        COLUMNS as f32 * CELL + 2.0 * 12.0
+        // Four cells + gaps + card inset + Liquid panel pad (12 px each side).
+        COLUMNS as f32 * CELL + (COLUMNS - 1) as f32 * CELL_GAP + 2.0 * (CARD_INSET + 12.0)
     }
 
     fn view(&self, kit: &mut Kit) {
+        let active_name = kit
+            .hover
+            .or(kit.focus)
+            .and_then(|id| id.checked_sub(LIST))
+            .and_then(|i| self.items.get(i as usize))
+            .map(|item| item.name.as_str());
         kit.frame(|f, area| {
-            if self.items.is_empty() {
-                return area.top + f.empty(area, Some(Icon::Apps), "No more icons", None);
-            }
             let c = f.theme.color;
-            let cell = f.px(CELL);
-            let gap = f.px(4.0);
-            let size = f.px(20.0);
-            let radius = f.px(f.theme.radius.small + 4.0);
-            let rows = self.items.len().div_ceil(COLUMNS);
-            for (i, item) in self.items.iter().enumerate() {
-                let rect = layout::grid(area, COLUMNS, gap, cell - gap, i);
-                let id = LIST + i as HitId;
-                f.wash(id, rect, radius, true);
-                match self.icons.get(i).cloned().flatten() {
-                    Some(image) => f.push(Op::Image {
-                        rect: rect.place(size, size, Align::Center, Align::Center),
-                        image,
-                        opacity: 1.0,
-                        source: None,
-                    }),
-                    None => f.icon(rect, Icon::Apps, 16.0, c.secondary),
-                }
-                f.focus_ring(id, rect, radius);
-                f.hit(id, rect, Role::Button, &item.name, true, None);
+            let mut column = Stack::column(area, f.px(6.0));
+            // Compact title bar: shows "Tray" at rest, or the hovered/focused app's name.
+            let title_row = column.next(f.px(20.0));
+            let (label, color) = match active_name {
+                Some(name) if !name.is_empty() => (name, c.label),
+                _ => ("Hidden icons", c.secondary),
+            };
+            f.text_in(title_row, label, TextRole::Subheadline, color, Align::Start);
+            if self.items.is_empty() {
+                let h = f.empty(column.rest(), Some(Icon::Apps), "No hidden icons", None);
+                column.next(h);
+                return area.top + column.used();
             }
-            area.top + rows as f32 * cell - gap
+            let cell = f.px(CELL);
+            let gap = f.px(CELL_GAP);
+            let size = f.px(20.0);
+            let radius = f.px(f.theme.radius.small + 2.0);
+            let rows = self.items.len().div_ceil(COLUMNS);
+            let grid_h = rows as f32 * cell + rows.saturating_sub(1) as f32 * gap;
+            list_card(f, &mut column, grid_h, |f, inner| {
+                for (i, item) in self.items.iter().enumerate() {
+                    let rect = layout::grid(inner, COLUMNS, gap, cell, i);
+                    let id = LIST + i as HitId;
+                    f.wash(id, rect, radius, true);
+                    match self.icons.get(i).cloned().flatten() {
+                        Some(image) => f.push(Op::Image {
+                            rect: rect.place(size, size, Align::Center, Align::Center),
+                            image,
+                            opacity: 1.0,
+                            source: None,
+                        }),
+                        None => f.icon(rect, Icon::Apps, 16.0, c.secondary),
+                    }
+                    f.focus_ring(id, rect, radius);
+                    f.hit(id, rect, Role::Button, &item.name, true, None);
+                }
+            });
+            area.top + column.used()
         });
     }
 

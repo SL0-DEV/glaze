@@ -19,6 +19,9 @@ pub fn draw(c: &mut Ctx, r: Rect) {
             None => ("Loading prices", ""),
         };
         let detail = (!detail.is_empty()).then_some(detail);
+        if m.error.is_none() && !m.list("coins").is_empty() {
+            return c.waiting(r, Icon::Gauge, title, detail);
+        }
         return c.empty(r, Some(Icon::Gauge), title, detail);
     }
     let currency = m.str("currency", "usd");

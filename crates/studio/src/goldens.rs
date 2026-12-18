@@ -316,7 +316,9 @@ fn render_window_pages() {
                     (Page::Widget, "widget"),
                     (Page::Settings, "settings"),
                     (Page::History, "history"),
-                    (Page::Look, "off"),
+                    (Page::Root, "off"),
+                    (Page::Root, "paused"),
+                    (Page::Bars, "paused-bars"),
                 ] {
                     let mut app = window_app(dark, &ui, size);
                     if collapsed {
@@ -342,6 +344,10 @@ fn render_window_pages() {
                         {
                             entry.at = 1793958138 + i as u64 * 60;
                         }
+                        app.toast = None;
+                    }
+                    if name.starts_with("paused") {
+                        app.run(Action::Pause);
                         app.toast = None;
                     }
                     if name == "off" {

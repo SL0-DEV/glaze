@@ -83,6 +83,9 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         cover_image(c, rect, image, 0.55);
         c.f.fill(rect, radius, color.shadow.with_alpha(0.35));
     }
+    if t.title.is_empty() && c.m.paused.is_some() {
+        return c.waiting(r, Icon::Music, "", None);
+    }
     if t.title.is_empty() {
         return idle(c, r);
     }
@@ -392,8 +395,9 @@ fn pill(c: &mut Ctx, t: &Track) {
     if t.title.is_empty() {
         let (art, rest) = inner.take_left(art_side, c.px(10.0));
         c.f.fill(art, art_side * 0.3, color.card);
-        c.icon(art, Icon::Music, (art_side / s * 0.42).round(), color.tertiary);
-        c.text(rest, "Nothing playing", TextRole::Headline, color.secondary, Align::Start);
+        let paused = c.m.paused.is_some();
+        c.icon(art, if paused { Icon::Pause } else { Icon::Music }, (art_side / s * 0.42).round(), color.tertiary);
+        c.text(rest, if paused { "Paused" } else { "Nothing playing" }, TextRole::Headline, color.secondary, Align::Start);
         return;
     }
     let (art, rest) = inner.take_left(art_side, c.px(10.0));

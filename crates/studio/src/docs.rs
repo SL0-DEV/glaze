@@ -460,6 +460,7 @@ impl Docs {
     }
 
     /// Whether `id` was saved by a newer Glaze (restart to update; never start over).
+    #[cfg(test)]
     pub fn newer(&self, id: DocId) -> bool {
         self.doc(id).newer
     }
@@ -470,11 +471,6 @@ impl Docs {
         doc.raw
             .pointer(path)
             .or_else(|| doc.effective.pointer(path))
-    }
-
-    /// Whether the file itself sets `path` (rather than inheriting it).
-    pub fn is_set(&self, id: DocId, path: &str) -> bool {
-        self.doc(id).raw.pointer(path).is_some()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1030,7 +1026,6 @@ fn remove(node: &mut Value, tokens: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::Action;
     use serde_json::json;
 
     fn op(doc: DocId, path: &str, value: Option<Value>) -> Op {
@@ -1437,13 +1432,6 @@ mod tests {
         std::fs::write(&path, newer).unwrap();
         assert!(docs.reload(DocId::Widgets));
         assert!(docs.newer(DocId::Widgets));
-        let (text, buttons) = crate::ui::banner_for(&docs, DocId::Widgets).unwrap();
-        assert_eq!(text, NEWER);
-        assert_eq!(
-            buttons,
-            vec![("Restart", Action::RestartStudio)],
-            "Restart only: no Start over"
-        );
         // Nothing can destroy it: Start over is refused without even asking, edits too.
         assert!(
             docs.start_over(DocId::Widgets, "{}", |_| panic!("never offered"))
@@ -1465,12 +1453,6 @@ mod tests {
         // Loaded fresh (Studio started while the file was newer): the same.
         let docs = Docs::fixture(["{}", "{\"version\":1}", newer, "{}"]);
         assert!(docs.newer(DocId::Widgets));
-        let (_, buttons) = crate::ui::banner_for(&docs, DocId::Widgets).unwrap();
-        assert!(
-            buttons
-                .iter()
-                .all(|(_, a)| !matches!(a, Action::StartOver(_)))
-        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1483,8 +1465,6 @@ mod tests {
         let mut docs = Docs::fixture(["{}", "{\"version\":1}", corrupt, "{}"]);
         docs.docs[DocId::Widgets.index()].path = Some(path.clone());
         assert!(!docs.newer(DocId::Widgets) && docs.error(DocId::Widgets).is_some());
-        let (_, buttons) = crate::ui::banner_for(&docs, DocId::Widgets).unwrap();
-        assert!(buttons.contains(&("Start over", Action::StartOver(DocId::Widgets))));
         let defaults = r#"{ "version": 2, "instances": [] }"#;
         // Declined: nothing is touched.
         let mut asked = None;

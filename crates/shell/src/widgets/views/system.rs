@@ -10,7 +10,7 @@ use glaze_ui::{Align, Insets, Op, Point, Rect, Rgba, TextRole};
 
 pub fn draw(c: &mut Ctx, r: Rect) {
     if c.m.stats.is_none() {
-        return c.empty(r, Some(Icon::Gauge), "Reading your PC", None);
+        return c.waiting(r, Icon::Gauge, "Reading your PC", None);
     }
     let list = metrics::visible(c.m);
     if list.is_empty() {

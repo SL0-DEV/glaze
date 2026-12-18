@@ -2,14 +2,12 @@
 
 use glaze_bars::{BarsConfig, ModuleRef};
 
-use glaze_ui::controls::Glyph;
 use glaze_ui::controls::key;
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Bar, Page, Pins, Slot};
 use crate::app::{App, Overlay};
-use crate::docs::{DocId, Op, token};
-use crate::theme::glyph;
+use crate::docs::{DocId, Op};
 
 /// Presets shown as tiles (Neon glass loads as Floating: its decoration is gone).
 pub(crate) const PRESETS: [(&str, &str); 9] = [
@@ -49,107 +47,12 @@ pub const DOCK_DESIGNS: [(&str, &str); 11] = [
     ("edge", "Full-width edge"),
 ];
 
-/// Modules, as Studio names them.
-const MODULES: [(&str, &str, Glyph); 15] = [
-    ("start", "Start", glyph::START),
-    ("search", "Search", glyph::SEARCH),
-    ("workspaces", "Desktops", glyph::LAYERS),
-    ("app", "App", glyph::APP),
-    ("clock", "Clock", glyph::CLOCK),
-    ("media", "Media", glyph::MUSIC),
-    ("tray", "Tray", glyph::CHEVRON_DOWN),
-    ("network", "Network", glyph::WIFI),
-    ("volume", "Volume", glyph::SOUND),
-    ("battery", "Battery", glyph::BATTERY),
-    ("quick", "Quick settings", glyph::TOGGLES),
-    ("power", "Power", glyph::POWER),
-    ("stats", "CPU and memory", glyph::CHIP),
-    ("language", "Keyboard language", glyph::KEYBOARD),
-    ("notifications", "Notifications", glyph::BELL),
-];
-
 fn config(app: &App) -> Option<BarsConfig> {
     BarsConfig::parse(&serde_json::to_string(&app.docs.doc(DocId::Bars).raw).ok()?).ok()
 }
 
-fn module_key(m: &ModuleRef) -> String {
-    serde_json::to_value(m)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
-/// Installed component plugins' bar modules (docs/plugins.md, "Bar modules"), as
-/// `(custom:<plugin>--<bar>, "Name · Plugin")`; read again each time the Add sheet opens.
-static PLUGIN_MODULES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-
-fn refresh_plugin_modules() {
-    use glaze_widgets::manifest::PluginManifest;
-    let mut found: Vec<(String, String)> = glaze_widgets::registry::plugin_roots()
-        .iter()
-        .filter_map(|root| std::fs::read_dir(root).ok())
-        .flatten()
-        .flatten()
-        .filter_map(|entry| PluginManifest::load(&entry.path()).ok())
-        .filter(|m| m.component.is_some() && !m.id.contains("--"))
-        .flat_map(|m| {
-            m.bars
-                .iter()
-                .map(|b| {
-                    (
-                        format!("custom:{}--{}", m.id, b.id),
-                        format!("{} · {}", b.name, m.name),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // A user install (listed first) shadows the bundled copy of the same plugin.
-    let mut seen = std::collections::BTreeSet::new();
-    found.retain(|(key, _)| seen.insert(key.clone()));
-    *PLUGIN_MODULES.lock().expect("plugin modules") = found;
-}
-
-fn plugin_module_name(key: &str) -> Option<String> {
-    if key.starts_with("custom:")
-        && key.contains("--")
-        && PLUGIN_MODULES.lock().expect("plugin modules").is_empty()
-    {
-        refresh_plugin_modules();
-    }
-    PLUGIN_MODULES
-        .lock()
-        .expect("plugin modules")
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, n)| n.clone())
-}
-
-pub fn module_name(m: &ModuleRef) -> String {
-    let k = module_key(m);
-    if let Some(name) = plugin_module_name(&k) {
-        return name;
-    }
-    if let Some(id) = k.strip_prefix("custom:") {
-        return format!("{id} (yours)");
-    }
-    if k == "|" {
-        return "Gap".into();
-    }
-    MODULES
-        .iter()
-        .find(|(id, ..)| *id == k)
-        .map_or(k.clone(), |(_, n, _)| (*n).to_owned())
-}
-
 pub fn run(app: &mut App, action: Action) {
     match action {
-        Action::SelectBar(bar) => {
-            app.go(Page::Bars);
-            app.nav.bar = bar;
-            app.nav.module = None;
-            app.nav.panel = None;
-        }
         Action::SelectModule(slot) => {
             app.go(Page::Bars);
             if let Some(s) = &slot {
@@ -190,26 +93,7 @@ pub fn run(app: &mut App, action: Action) {
             app.toast_undo(format!("Bars: {name}"));
         }
         Action::AddModule(bar) => {
-            refresh_plugin_modules();
             app.overlay = Some(Overlay::AddModule { bar });
-        }
-        Action::InsertModule(bar, list, module) => {
-            let Some(config) = config(app) else { return };
-            let mut items = list_of(&config, bar, list);
-            items.push(json!(module));
-            app.apply(
-                "Add module",
-                vec![Op {
-                    doc: DocId::Bars,
-                    path: format!("/{}/{list}", bar.key()),
-                    value: Some(Value::Array(items)),
-                }],
-            );
-            app.overlay = None;
-            app.toast_undo(format!(
-                "Added {}",
-                module_name(&serde_json::from_value(json!(module)).unwrap_or(ModuleRef::Break))
-            ));
         }
         Action::RemoveModule(slot) => {
             let Some(config) = config(app) else { return };
@@ -250,51 +134,6 @@ pub fn run(app: &mut App, action: Action) {
                 app.input.focus_visible = true;
             }
         }
-        Action::DeleteCustom(id) => {
-            let Some(config) = config(app) else { return };
-            let k = format!("custom:{id}");
-            let mut ops = vec![Op {
-                doc: DocId::Bars,
-                path: format!("/modules/{}", token(&k)),
-                value: None,
-            }];
-            for (bar, lists) in [
-                (Bar::Top, &["left", "center", "right"][..]),
-                (Bar::Dock, &["left", "right"][..]),
-            ] {
-                for list in lists {
-                    let items: Vec<Value> = list_of(&config, bar, list)
-                        .into_iter()
-                        .filter(|v| v.as_str() != Some(&k))
-                        .collect();
-                    ops.push(Op {
-                        doc: DocId::Bars,
-                        path: format!("/{}/{list}", bar.key()),
-                        value: Some(Value::Array(items)),
-                    });
-                }
-            }
-            app.apply("Delete module", ops);
-            app.nav.module = None;
-        }
-        Action::ResetBar(bar) => {
-            app.apply(
-                "Reset the bar",
-                vec![
-                    Op {
-                        doc: DocId::Bars,
-                        path: format!("/{}/look", bar.key()),
-                        value: None,
-                    },
-                    Op {
-                        doc: DocId::Bars,
-                        path: format!("/{}/animation", bar.key()),
-                        value: None,
-                    },
-                ],
-            );
-            app.toast_undo("Back to its design");
-        }
         Action::StartBars => app.run(Action::StartGlaze),
         Action::PinsOwn(which) => {
             let Some(config) = config(app) else { return };
@@ -326,23 +165,6 @@ pub fn run(app: &mut App, action: Action) {
                 let mut pins = pin_values(&config, which);
                 pins.push(json!({ "path": path.display().to_string() }));
                 set_pins(app, which, "Pin an app", pins);
-            }
-        }
-        Action::PinRemove(which, i) => {
-            let Some(config) = config(app) else { return };
-            let mut pins = pin_values(&config, which);
-            if i < pins.len() && app.docs.is_set(DocId::Bars, which.path()) {
-                pins.remove(i);
-                set_pins(app, which, "Unpin", pins);
-            }
-        }
-        Action::PinMove(which, i, delta) => {
-            let Some(config) = config(app) else { return };
-            let mut pins = pin_values(&config, which);
-            let to = i as i32 + delta;
-            if to >= 0 && (to as usize) < pins.len() {
-                pins.swap(i, to as usize);
-                set_pins(app, which, "Move pin", pins);
             }
         }
         _ => {}

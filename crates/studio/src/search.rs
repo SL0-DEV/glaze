@@ -76,6 +76,8 @@ fn all(app: &App) -> Vec<Entry> {
         ),
         ("Add a widget", glyph::ADD, Action::AddWidgetSheet),
         ("Add a wallpaper", glyph::ADD, Action::AddWallpaper),
+        ("Export setup to a file", glyph::FILE, Action::ExportSetup),
+        ("Import setup from a file", glyph::FOLDER, Action::ImportSetup),
         ("Restart the shell", glyph::RESET, Action::Restart("shell")),
         (
             "Restart the engine",

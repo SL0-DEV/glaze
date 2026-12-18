@@ -319,6 +319,9 @@ fn day_columns(c: &mut Ctx, r: Rect, n: usize) {
 /// Locating, failed or unavailable, with Retry and the location settings after a failure.
 fn status(c: &mut Ctx, r: Rect) {
     let failed = c.m.error.is_some();
+    if !failed && c.m.paused.is_some() {
+        return c.waiting(r, Icon::Location, "", None);
+    }
     let message = c.m.error.clone().unwrap_or_else(|| "Finding your local forecast…".into());
     let control = c.px(c.f.theme.metrics.control_small);
     let (body, buttons) = if failed && r.height() >= c.px(110.0) {
