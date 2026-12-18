@@ -616,6 +616,159 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
 }
 
 #[test]
+fn top_bar_spacing_rhythm_and_separator_collapse_hold_across_designs_styles_and_dpi() {
+    use glaze_bars::presets::TopDesign;
+    let mut ui = Ui::new().unwrap();
+    let system = providers::accent::read();
+    let mut model = model();
+    model.app_name = "Glaze Studio".into();
+    model.workspaces = providers::desktops::Workspaces { count: 1, current: 0 };
+    model.clock.wHour = 14;
+    model.clock.wMinute = 17;
+    model.clock.wSecond = 8;
+    model.stats = Some(providers::system::Stats {
+        cpu: 12.0,
+        memory: providers::system::Memory {
+            used: 20 * 1024 * 1024 * 1024,
+            total: 32 * 1024 * 1024 * 1024,
+        },
+    });
+    model.media = Some(providers::media::MediaInfo {
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        app: "Spotify".into(),
+        playing: true,
+    });
+    model.network = Some(providers::network::NetworkInfo {
+        kind: providers::network::Kind::Wifi,
+        name: Some("Studio 5G".into()),
+        signal: Some(88),
+    });
+    model.battery = Some(providers::system::Battery { percent: 82, charging: false });
+    model.notifications = Some(86);
+
+    // Separators next to hidden modules, consecutive separators, and zone edges all collapse.
+    let mut config = BarsConfig::parse(
+        r#"{
+            "preset": "macos",
+            "top": {
+                "left": ["|", "start", "search", "|", "workspaces", "|", "|", "app", "|"],
+                "center": ["|", "clock", "stats", "language", "|"],
+                "right": ["|", "media", "|", "tray", "|", "network", "volume", "battery", "notifications", "|", "quick", "power", "|"],
+                "clock": { "seconds": true }
+            }
+        }"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &system);
+    for scale in [1.0_f32, 1.5] {
+        let frame = view::top(
+            (1920.0 * scale) as u32,
+            &config,
+            &model,
+            &tokens,
+            scale,
+            &mut ui,
+            &mut Default::default(),
+            None,
+        );
+        // Expected surviving hairlines:
+        // left: 1 (search | app; workspaces is hidden and edges/doubles collapse)
+        // center: 0
+        // right: 3 (media | tray | network..notifications | quick..power)
+        // Total = 4 hairlines.
+        let sep_count = frame
+            .list
+            .ops
+            .iter()
+            .filter(|op| matches!(
+                op,
+                Op::Fill { rect, color, .. }
+                    if rect.width() <= 2.0 && rect.height() >= 9.0 && *color == tokens.theme.color.quaternary
+            ))
+            .count();
+        assert_eq!(sep_count, 4, "expected 4 collapsed hairlines at scale={scale}");
+
+        // Hit gap between search and app is a single modest separator slot (~9 DIP), not ~35 px.
+        let hit_of = |m: Module| {
+            let idx = frame
+                .targets
+                .iter()
+                .position(|t| matches!(t, Target::Module(ModuleRef::Builtin(x)) if *x == m))
+                .unwrap();
+            frame.list.hits.iter().find(|h| h.id == idx as u32 + 1).unwrap().rect
+        };
+        let search = hit_of(Module::Search);
+        let app = hit_of(Module::App);
+        let sep_gap = app.left - search.right;
+        assert!(
+            (sep_gap - (9.0 * scale).round()).abs() <= 1.0,
+            "separator slot between search and app should be ~9 DIP (got {sep_gap} at scale={scale})"
+        );
+        // Adjacent modules without a separator have equal hit spacing (config spacing = 0 on macOS)
+        // whether icon-icon (start->search, network->volume) or text-text (clock->stats->language).
+        let start = hit_of(Module::Start);
+        let network = hit_of(Module::Network);
+        let volume = hit_of(Module::Volume);
+        let battery = hit_of(Module::Battery);
+        let clock = hit_of(Module::Clock);
+        let stats = hit_of(Module::Stats);
+        let lang = hit_of(Module::Language);
+        for (pair, d) in [
+            ("start->search", search.left - start.right),
+            ("network->volume", volume.left - network.right),
+            ("volume->battery", battery.left - volume.right),
+            ("clock->stats", stats.left - clock.right),
+            ("stats->language", lang.left - stats.right),
+        ] {
+            assert!(d.abs() <= 0.5, "uneven module hit gap for {pair}: {d} at scale={scale}");
+        }
+    }
+
+    // Verify every top bar design x every kit style x dark/light x 100%/150% x few/many modules.
+    for design in TopDesign::ALL {
+        let design_name = serde_json::to_value(design).unwrap();
+        for style in NativeStyle::ALL {
+            let style_name = serde_json::to_value(style).unwrap();
+            for scheme in ["dark", "light"] {
+                for (few, layout_json) in [
+                    (true, r#""left":["start","|","app"],"center":["clock"],"right":["power"]"#),
+                    (false, r#""left":["start","search","|","workspaces","|","app"],"center":["clock","stats","language"],"right":["media","|","tray","|","network","volume","battery","notifications","|","quick","power"]"#),
+                ] {
+                    let mut cfg = BarsConfig::parse(&format!(
+                        r#"{{"top":{{"design":{design_name},{layout_json},"clock":{{"seconds":true}},"look":{{"style":{style_name},"scheme":"{scheme}"}}}}}}"#
+                    ))
+                    .unwrap();
+                    cfg.resolve(Vec::new);
+                    let tok = look::Tokens::resolve(&cfg.top.look, &Appearance::default(), &system);
+                    for scale in [1.0_f32, 1.5] {
+                        let w = (1440.0 * scale) as u32;
+                        let frame = view::top(w, &cfg, &model, &tok, scale, &mut ui, &mut Default::default(), None);
+                        let mut rects: Vec<_> = frame.list.hits.iter().map(|h| h.rect).collect();
+                        rects.sort_by(|a, b| a.left.total_cmp(&b.left));
+                        for pair in rects.windows(2) {
+                            assert!(
+                                pair[0].right <= pair[1].left + 0.5,
+                                "overlap in {design:?}/{style:?}/{scheme} few={few} @{scale}x: {:?} vs {:?}",
+                                pair[0],
+                                pair[1]
+                            );
+                        }
+                        for r in &rects {
+                            assert!(
+                                r.left >= -0.5 && r.right <= w as f32 + 0.5,
+                                "escaped in {design:?}/{style:?}/{scheme} few={few} @{scale}x: {r:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn clock_options_reach_rendered_text_with_primary_time_ink() {
     let mut ui = Ui::new().unwrap();
     let mut model = model();
