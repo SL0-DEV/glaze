@@ -363,6 +363,9 @@ pub enum Action {
     PinsOwn(Pins),
     // Settings
     ToggleAutostart(bool),
+    /// Save the wallpaper choice, look, bars and widgets to one file, or load such a file.
+    ExportSetup,
+    ImportSetup,
     MenuReset,
     MenuAdd(String),
     StartOver(DocId),

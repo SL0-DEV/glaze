@@ -286,22 +286,13 @@ mod tests {
             Action::Slider(edit) if edit.path.starts_with("/panel/wallpaper-material/"))));
         assert!(frame.targets.iter().any(|target| matches!(&target.action,
             Action::Choose(choices) if choices.edit.path.contains("/@both/appearance/text"))));
-        app.run(
-            frame
-                .targets
-                .iter()
-                .find(|target| matches!(target.action, Action::More(_)))
-                .unwrap()
-                .action
-                .clone(),
-        );
-        let frame = super::super::build(&app, &mut ui.text);
+        // Text and shape are on the page itself, not behind a disclosure.
         assert!(frame.targets.iter().any(|target| matches!(&target.action,
             Action::Slider(edit) if edit.path.contains("/@both/appearance/radius"))));
         assert_eq!(
             app.docs.undo_count(),
             0,
-            "opening or expanding the editor is read-only"
+            "opening the editor is read-only"
         );
     }
 

@@ -3,7 +3,7 @@ use glaze_ui::controls::Align;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::panel::controls::{more, setting};
+use crate::panel::controls::setting;
 use crate::panel::colors::HIGHLIGHTS as COLORS;
 
 pub(super) const STYLES: [(Style, &str, &str); 5] = [
@@ -24,16 +24,16 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     } else {
         "Your look".into()
     };
-    let reset = Rect::new(c.right() - b.px(28.0), c.y, b.px(28.0), b.px(28.0));
-    crate::panel::controls::icon_button(
+    // Reset says what it does, at the scope switch's height (or the title's, without one).
+    let reset_label = if app.nav.look_theme { "Reset to style defaults" } else { "Reset to wallpaper's look" };
+    let reset_w = b.measure(reset_label, &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
+    let reset_y = if wallpaper.is_some() { c.y + b.px(6.0) } else { c.y };
+    crate::panel::controls::button(
         b,
-        reset,
-        glyph::RESET,
-        if app.nav.look_theme {
-            "Return to this style's defaults"
-        } else {
-            "Return to the wallpaper's look"
-        },
+        Rect::new(c.right() - reset_w, reset_y, reset_w, b.px(30.0)),
+        reset_label,
+        Some(glyph::RESET),
+        false,
         !app.nav.look_theme || wallpaper.is_some_and(|wallpaper| wallpaper.editable()),
         if app.nav.look_theme {
             wallpaper.map_or(Action::None, |wallpaper| {
@@ -162,12 +162,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
             );
         });
     });
-    let more_hint = if b.t.text_scale > 1.0 {
-        ""
-    } else {
-        "Text and icons, Shape, Different for"
-    };
-    if more(app, b, c, more_hint) {
+    {
         group(b, c, "Text and icons", |b, c| {
             for id in [
                 "font",
@@ -401,7 +396,7 @@ fn wallpaper_scope(app: &App, b: &mut B, c: &mut Col) {
             );
         });
     });
-    if more(app, b, c, "Text and shape") {
+    {
         group(b, c, "Text", |b, c| {
             crate::panel::pickers::font(
                 app,
@@ -472,15 +467,6 @@ pub fn windows_summary(app: &App) -> &'static str {
         .map_or("Custom", |(name, _)| name)
 }
 pub fn windows(app: &App, b: &mut B, c: &mut Col) {
-    let reset = Rect::new(c.right() - b.px(28.0), c.y, b.px(28.0), b.px(28.0));
-    crate::panel::controls::icon_button(
-        b,
-        reset,
-        glyph::RESET,
-        "Reset to how Windows has it",
-        true,
-        Action::WindowsLook(0),
-    );
     page_title(app, b, c, "Windows", "Your Windows look");
     let layer = app
         .get(DocId::Config, "/look/windows")
@@ -563,7 +549,7 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
             Action::PickFile("cursors".into(), "/look/windows/cursors".into()),
         );
     });
-    if more(app, b, c, "Window edge, title bar and title text") {
+    {
         group(b, c, "Edges and title bars", |b, c| {
             for (key, label) in [
                 ("border", "Window edge"),

@@ -55,6 +55,8 @@ pub fn run(app: &mut App, action: Action) {
         | Action::PinAdd(_)
         | Action::PinsOwn(_) => bars::run(app, action),
         Action::ToggleAutostart(_)
+        | Action::ExportSetup
+        | Action::ImportSetup
         | Action::MenuReset
         | Action::MenuAdd(_)
         | Action::StartOver(_)

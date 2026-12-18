@@ -151,6 +151,16 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                     "A still while Windows starts",
                 );
             });
+            group(b, c, "Your setup", |b, c| {
+                notice(b, c, "Wallpaper, look, bars and widgets in one file, to keep or to move to another PC. Connections stay here.");
+                // Two actions of one kind, side by side.
+                let gap = b.px(8.0);
+                let w = (c.w - gap) / 2.0;
+                let y = c.y + b.px(4.0);
+                button(b, Rect::new(c.x, y, w, b.px(32.0)), "Export…", None, false, true, Action::ExportSetup);
+                button(b, Rect::new(c.x + w + gap, y, w, b.px(32.0)), "Import…", None, false, true, Action::ImportSetup);
+                c.y = y + b.px(32.0) + b.px(10.0);
+            });
             group(b, c, "Studio", |b, c| {
                 setting(app, b, c, "studio_appearance", "Appearance", "");
                 if !app.panel.as_ref().unwrap().windowed {

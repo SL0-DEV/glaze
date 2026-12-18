@@ -752,7 +752,8 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
     b.scroll(view, body, app.nav.scroll(view), Action::None, |b, top| {
         let mut c = crate::ui::Col { x, y: top + b.px(24.0), w, view };
         controls::save_banner(app, b, &mut c, page);
-        if !app.system.running() {
+        // Home's status card already says Glaze is off, with Start.
+        if !app.system.running() && page != Page::Root {
             controls::notice(b, &mut c, "Changes apply when Glaze starts.");
         }
         pages::view(app, b, &mut c, page);

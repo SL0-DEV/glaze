@@ -26,7 +26,8 @@ pub fn builder<'a>(
     b.kit.metrics.row_single = b.kit.metrics.row;
     b.kit.radius.surface = radius::CARD;
     b.kit.radius.card = radius::CARD;
-    b.kit.radius.control = Some(radius::CONTROL);
+    // Pills: buttons, segments, fields and dropdowns round to half their height.
+    b.kit.radius.control = None;
     b.kit.radius.small = radius::SMALL;
     // Kit icons use a 24-unit grid: 2.625 becomes 1.75 at 16 DIP.
     b.kit.icon_weight = 2.625;
