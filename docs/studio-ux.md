@@ -50,7 +50,8 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
   gets a white outline and its button becomes the fix (Resume, Start Glaze, Restart).
 - **Nothing that needs attention hides.** Paused, off or a stopped part also shows as a white
   pill in the page bar on every page but Home ("Paused · Resume"), and as Home's status card.
-  One function, `panel::pages::health`, decides the state for all three.
+  The docked panel has no page bar, so the same pill heads every page there instead
+  (`panel::pages::attention`). One function, `panel::pages::health`, decides the state for all.
 - **Page bar:** the title, one line of context, the save state, Undo and Redo, **Peek**, the
   page's main action, and the caption buttons. Studio draws its own title area; Windows' snap
   layouts work through `WM_NCHITTEST` (`crates/ui/src/app_window.rs`).
@@ -59,10 +60,16 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
   sections are the only second-level navigation (tabs under the page bar).
 - **Nothing folds open inline.** A page's settings sit under headings on the page; there is no
   "More" disclosure that pushes content down. Choices of three or more are dropdowns, actions
-  live in a "…" menu, resets are labelled pills ("Reset to wallpaper's look").
+  live in a "…" menu, resets are labelled pills ("Reset to wallpaper's look"). Picture choices
+  (a widget's face or style) show the current one with **Change**, which opens an anchored
+  popover over the page (`choosers::current`); a pick or Esc closes it.
+- **Reset, one affordance everywhere.** A setting whose own value differs from its default shows
+  ↺ right after its label (`controls::reset_mark`); it removes that value as one undo step, so
+  the wider setting or the default applies again. Rows built from the settings index
+  (`controls::setting`, the bars' `setting`) get it for free.
 - **Palette (Ctrl K):** one field over every setting, action, wallpaper, widget, integration and
-  place (`search.rs`). Enter goes there: the page opens, the owner is selected, the **More** around
-  the setting opens, and the row scrolls into view and flashes once. Space flips a switch right in
+  place (`search.rs`). Enter goes there: the page opens, the owner is selected, and the row
+  scrolls into view and flashes once. Space flips a switch right in
   the list.
 
 ## 3. One page shape: stage + inspector
@@ -114,6 +121,13 @@ Every change is written as you make it, through one document store (`docs.rs`):
   (`{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`). Import replaces those three
   documents in one undo step, each checked by its own parser first. Connections
   (`integrations.json`) stay out: they can hold tokens and belong to this PC's apps.
+- **Presets** (Settings › General, above Your setup) are bundled setup files
+  (`crates/studio/presets/*.json`, the same format plus `name` and `summary`). One choice sets
+  wallpaper, look, bars and widgets. Selecting a row previews it on the real desktop without
+  writing anything, and Esc or leaving the page ends the preview. **Use** applies it as one undo
+  step. A preset keeps what belongs to this PC: pinned apps, the taskbar, the launcher, desktop
+  icons, settings kept in bars.json, and the engine's own config. Its widgets go on the primary
+  display.
 
 ## 5. Previews (D3)
 
@@ -161,6 +175,15 @@ value. Core applies the result (`crates/core/src/styling.rs`). Styling Windows n
 copy of a built-in wallpaper. When Studio starts and your look has no Windows layer yet, it moves
 the `windows` section of your own active wallpaper into your look
 (`glaze_theme::migrate_windows`), so nothing on screen changes.
+
+### Bar background
+
+Each bar's first group on the Bars page leads with **Background**: Transparent, Glass or Solid,
+showing what the bar draws now. Until the bar has a choice of its own, a quiet line under it names
+the setting that decides it, in the shell's order: your look's tint, your look's Solid or Mono
+style, the shared appearance ("Set for both bars"), the wallpaper's look, then the design. A
+choice is one undo step (Glass and Solid also pick a style that can draw them), and ↺ hands it
+back. Code: `editors/bars.rs` (`body`, `body_ops`, `background`).
 
 ## 6a. Visual language
 
@@ -238,7 +261,7 @@ the remaining cost. These measurements cover the small canvas; larger canvases r
 | `app.rs` | State, events, keyboard, focus, text fields, applying edits |
 | `actions.rs` | Every `Action` a control can run, and the ids of settings and fields |
 | `view.rs`, `ui.rs` | The frame (sidebar, page bar, regions, toasts, sheets) and inspector building blocks |
-| `panel/` | The pages, shared by the window and the docked panel: `pages.rs` (Home, Widgets, Bars, health), `editors/*.rs` (one per place), `controls.rs` (rows, groups, buttons), `tokens.rs` (palette and radii), `first_run.rs` |
+| `panel/` | The pages, shared by the window and the docked panel: `pages.rs` (Home, Widgets, Bars, health), `editors/*.rs` (one per place), `controls.rs` (rows, groups, buttons, ↺), `choosers.rs` (picture choices and their popover), `presets.rs` (bundled presets, from `crates/studio/presets`), `history.rs` (whole-desktop snapshots, previews and thumbnails), `tokens.rs` (palette and radii), `first_run.rs` |
 | `settings.rs` | The settings index: every setting, its control, its place, its search words |
 | `search.rs` | The palette |
 | `docs.rs`, `watch.rs` | The document store (section 4) and the folder watcher |
