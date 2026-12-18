@@ -1,7 +1,8 @@
 ﻿//! The notification center: Windows' toasts from the shared integration lease,
 //! grouped by app with the newest group first. A group of several is a
-//! stack (its newest card, and the cards under it peeking out) until clicked open. Each card
-//! dismisses with its Ã—, a group with its own, everything with "Clear all". The bell switches
+//! stack (its newest card, a count badge, and the cards under it peeking out) until clicked open.
+//! Each card dismisses with its × or swipe, a group with its own clear button, everything with
+//! "Clear all", and noisy apps can be muted per-app (persisted locally). The bell switches
 //! do not disturb (`toggles::dnd`) and shows what Windows reads back. The month sits under the
 //! list, as Windows 11 puts it (the clock opens this center).
 //!
@@ -25,12 +26,12 @@ use glaze_ui::icons::Icon;
 use glaze_ui::interact::Interaction;
 use glaze_ui::kit::{ButtonKind, Frame};
 use glaze_ui::layout::{Align, Stack};
-use glaze_ui::{HitId, Image, Op, Rect, Role, Scroll, TextRole};
+use glaze_ui::{Entry, HitId, Image, Op, Rect, Role, Scroll, TextRole};
 
 use super::calendar::Calendar;
-use super::kit::Kit;
+use super::kit::{Kit, header_button};
 use super::toggles;
-use super::{Cx, Effect, LIST, Panel, Reply};
+use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply};
 
 const CLEAR_ALL: HitId = 10;
 const DND: HitId = 11;
@@ -38,11 +39,13 @@ const SETTINGS: HitId = 12;
 const REFRESH: HitId = 13;
 const GRANT: HitId = 14;
 const STUDIO: HitId = 15;
+const MUTED_MENU: HitId = 16;
 /// A group's clear button: `GROUP + index`.
 const GROUP: HitId = 500;
-/// A card: `CARD + 2 * index` (the card) and `+ 1` (its dismiss button), in flat list order.
-// The shared provider permits 512 app groups; reserve their full clear-button range.
-const CARD: HitId = LIST + 1_000;
+/// A group's mute button: `GROUP_MUTE + index`.
+const GROUP_MUTE: HitId = 1_100;
+/// A card: `CARD + 3 * index` (the card), `+ 1` (dismiss ×), `+ 2` (more / mute menu).
+const CARD: HitId = LIST + 2_000;
 const TOGGLE_GROUP: HitId = 20_000;
 
 /// How often the open center reads the list again.
@@ -126,6 +129,34 @@ pub struct Center {
     logos: HashMap<String, Option<String>>,
     error: Option<String>,
     availability: Availability,
+    /// App keys muted by the user (persisted in `%LOCALAPPDATA%\glaze\muted-notifications.json`).
+    muted_apps: BTreeSet<String>,
+    /// Anchored secondary-action menu entries (`Effect::Menu`).
+    menu_entries: Vec<Entry<PanelCommand>>,
+}
+
+/// Loads the persisted per-app notification mute list (additive local file).
+fn load_muted_apps() -> BTreeSet<String> {
+    if cfg!(test) {
+        return BTreeSet::new();
+    }
+    glaze_bars::files::local("muted-notifications.json")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<BTreeSet<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Persists the per-app notification mute list atomically.
+fn save_muted_apps(muted: &BTreeSet<String>) {
+    if cfg!(test) {
+        return;
+    }
+    if let Ok(path) = glaze_bars::files::local("muted-notifications.json")
+        && let Ok(json) = serde_json::to_string_pretty(muted)
+    {
+        let _ = glaze_bars::files::write_atomic(&path, json.as_bytes());
+    }
 }
 
 impl Center {
@@ -149,6 +180,8 @@ impl Center {
             logos: HashMap::new(),
             error,
             availability: Availability::Connecting,
+            muted_apps: load_muted_apps(),
+            menu_entries: Vec::new(),
         };
         // The shared lease already holds the list (the bar's badge reads it): the first frame
         // shows it, instead of "Loading…" and a resize a frame later.
@@ -175,6 +208,8 @@ impl Center {
             logos: HashMap::new(),
             error: None,
             availability: Availability::Live,
+            muted_apps: BTreeSet::new(),
+            menu_entries: Vec::new(),
         }
     }
 
@@ -226,11 +261,12 @@ impl Center {
         true
     }
 
-    /// The cards shown, in order: (group, item) indices.
+    /// The visible (unmuted) cards shown, in order: (group, item) indices.
     fn cards(&self) -> Vec<(usize, usize)> {
         self.groups
             .iter()
             .enumerate()
+            .filter(|(_, g)| !self.muted_apps.contains(&g.key))
             .flat_map(|(g, group)| {
                 let shown = if self.open.contains(&group.key) {
                     group.items.len()
@@ -240,6 +276,15 @@ impl Center {
                 (0..shown).map(move |i| (g, i))
             })
             .collect()
+    }
+
+    /// Count of retained notifications currently hidden by per-app mute.
+    fn muted_count(&self) -> usize {
+        self.groups
+            .iter()
+            .filter(|g| self.muted_apps.contains(&g.key))
+            .map(|g| g.items.len())
+            .sum()
     }
 
     fn dismiss(&mut self, ids: Vec<u32>, cx: &mut Cx) {
@@ -294,29 +339,58 @@ impl Panel for Center {
             f.px(8.0),
         );
 
-        // The header: the title, and its buttons at the right.
-        let head = column.next(f.px(32.0));
-        let has_any = !self.groups.is_empty();
-        let mut buttons = vec![(
-            DND,
-            if self.dnd == Some(true) {
-                Icon::BellOff
-            } else {
-                Icon::Bell
-            },
-            "Do not disturb",
-        )];
-        buttons.push((REFRESH, Icon::Refresh, "Refresh notifications"));
-        if has_any {
-            buttons.push((CLEAR_ALL, Icon::Close, "Clear all"));
-        }
+        // The header: the title, optional "Clear all", refresh, and DND state toggle.
+        let head = column.next(f.px(super::kit::HEADER_HEIGHT));
+        let cards = self.cards();
+        let has_visible = !cards.is_empty();
         let mut title = head;
-        for (id, icon, label) in buttons.iter().rev() {
-            let (button, rest) = title.take_right(f.px(30.0), f.px(2.0));
-            f.icon_button(*id, button, *icon, 30.0, label, false);
+        let dnd_on = self.dnd == Some(true);
+        let (dnd_btn, rest) = title.take_right(f.px(30.0), f.px(4.0));
+        header_button(
+            &mut f,
+            DND,
+            dnd_btn,
+            if dnd_on { Icon::BellOff } else { Icon::Bell },
+            28.0,
+            if dnd_on {
+                "Do not disturb (on)"
+            } else {
+                "Do not disturb"
+            },
+            dnd_on,
+            self.dnd.is_some(),
+        );
+        title = rest;
+        let (ref_btn, rest) = title.take_right(f.px(30.0), f.px(4.0));
+        header_button(
+            &mut f,
+            REFRESH,
+            ref_btn,
+            Icon::Refresh,
+            28.0,
+            "Refresh notifications",
+            false,
+            true,
+        );
+        title = rest;
+        if has_visible {
+            let (w, _) = f.button_size("Clear all", false);
+            let (clear_btn, rest) = title.take_right(w, f.px(4.0));
+            let clear_btn = clear_btn.place(w, f.px(26.0), Align::End, Align::Center);
+            f.button(CLEAR_ALL, clear_btn, "Clear all", None, ButtonKind::Plain, true);
             title = rest;
         }
         f.text_in(title, "Notifications", TextRole::Title2, c.label, Align::Start);
+        if !self.muted_apps.is_empty() {
+            let hidden = self.muted_count();
+            let label = if hidden > 0 {
+                format!("{} muted ({hidden} hidden)", self.muted_apps.len())
+            } else {
+                format!("{} muted", self.muted_apps.len())
+            };
+            let row = column.next(f.px(24.0));
+            f.section_header(row, &label, Some((MUTED_MENU, "Manage…")));
+        }
 
         // A notice in place of the list (access, errors, loading, empty).
         let notice = |f: &mut Frame, column: &mut Stack, title: &str, detail: Option<&str>| {
@@ -367,7 +441,7 @@ impl Panel for Center {
         }
         match &self.list {
             None if self.error.is_none() && self.availability == Availability::Connecting => {
-                notice(&mut f, &mut column, "Loading notificationsâ€¦", None)
+                notice(&mut f, &mut column, "Loading notifications…", None)
             }
             None => {}
             Some(NotificationList { error: Some(_), .. }) => {
@@ -379,12 +453,18 @@ impl Panel for Center {
                 );
                 buttons(&mut f, &mut column, &[(SETTINGS, "Notification settings")]);
             }
-            Some(_) if !has_any => notice(&mut f, &mut column, "No new notifications", None),
+            Some(_) if !has_visible => {
+                let detail = if self.muted_count() > 0 {
+                    Some("Muted apps are hidden above.")
+                } else {
+                    None
+                };
+                notice(&mut f, &mut column, "No new notifications", detail);
+            }
             Some(_) => {
                 // The viewport's height follows the cards (up to the room there is), never the
                 // scroll position: scrolling never resizes the flyout.
                 let width = column.rect.width();
-                let cards = self.cards();
                 let mut content = 0.0;
                 // Measured once: each wrap is a fresh DirectWrite layout.
                 let mut heights = Vec::with_capacity(cards.len());
@@ -485,12 +565,46 @@ impl Panel for Center {
                 let ids = self
                     .groups
                     .iter()
+                    .filter(|g| !self.muted_apps.contains(&g.key))
                     .flat_map(|g| g.items.iter().map(|n| n.id))
                     .collect();
                 self.dismiss(ids, cx);
                 Effect::Redraw
             }
-            id if (GROUP..CARD).contains(&id) => {
+            MUTED_MENU => {
+                self.menu_entries = self
+                    .muted_apps
+                    .iter()
+                    .map(|key| {
+                        let name = self
+                            .groups
+                            .iter()
+                            .find(|g| &g.key == key)
+                            .map(|g| g.app.as_str())
+                            .unwrap_or_else(|| {
+                                key.rsplit(':').next().unwrap_or(key.as_str())
+                            });
+                        Entry::action(
+                            &format!("Unmute {name}"),
+                            PanelCommand::UnmuteNotificationApp(key.clone()),
+                        )
+                    })
+                    .collect();
+                if self.menu_entries.is_empty() {
+                    Effect::None
+                } else {
+                    Effect::Menu
+                }
+            }
+            id if (GROUP_MUTE..CARD).contains(&id) => {
+                let Some(group) = self.groups.get((id - GROUP_MUTE) as usize) else {
+                    return Effect::None;
+                };
+                self.muted_apps.insert(group.key.clone());
+                save_muted_apps(&self.muted_apps);
+                Effect::Redraw
+            }
+            id if (GROUP..GROUP_MUTE).contains(&id) => {
                 let Some(group) = self.groups.get((id - GROUP) as usize) else {
                     return Effect::None;
                 };
@@ -500,14 +614,25 @@ impl Panel for Center {
             }
             id if id >= CARD => {
                 let cards = self.cards();
-                let Some(&(g, i)) = cards.get(((id - CARD) / 2) as usize) else {
+                let offset = id - CARD;
+                let Some(&(g, i)) = cards.get((offset / 3) as usize) else {
                     return Effect::None;
                 };
                 let group = &self.groups[g];
-                if (id - CARD) % 2 == 1 {
-                    let dismissed = vec![group.items[i].id];
-                    self.dismiss(dismissed, cx);
-                    return Effect::Redraw;
+                match offset % 3 {
+                    1 => {
+                        let dismissed = vec![group.items[i].id];
+                        self.dismiss(dismissed, cx);
+                        return Effect::Redraw;
+                    }
+                    2 => {
+                        self.menu_entries = vec![Entry::action(
+                            &format!("Mute {}", group.app),
+                            PanelCommand::MuteNotificationApp(group.key.clone()),
+                        )];
+                        return Effect::Menu;
+                    }
+                    _ => {}
                 }
                 if group.items.len() > 1 && !self.open.contains(&group.key) {
                     self.open.insert(group.key.clone());
@@ -537,9 +662,45 @@ impl Panel for Center {
         }
     }
 
+    fn context(&mut self, id: HitId, _: &mut Cx) -> Effect {
+        let Some(offset) = id.checked_sub(CARD) else {
+            return Effect::None;
+        };
+        let cards = self.cards();
+        let Some(&(g, _)) = cards.get((offset / 3) as usize) else {
+            return Effect::None;
+        };
+        let group = &self.groups[g];
+        self.menu_entries = vec![Entry::action(
+            &format!("Mute {}", group.app),
+            PanelCommand::MuteNotificationApp(group.key.clone()),
+        )];
+        Effect::Menu
+    }
+
+    fn menu(&mut self) -> Vec<Entry<PanelCommand>> {
+        std::mem::take(&mut self.menu_entries)
+    }
+
+    fn command(&mut self, command: PanelCommand, _: &mut Cx) -> Effect {
+        match command {
+            PanelCommand::MuteNotificationApp(key) => {
+                self.muted_apps.insert(key);
+                save_muted_apps(&self.muted_apps);
+                Effect::Redraw
+            }
+            PanelCommand::UnmuteNotificationApp(key) => {
+                self.muted_apps.remove(&key);
+                save_muted_apps(&self.muted_apps);
+                Effect::Redraw
+            }
+            _ => Effect::None,
+        }
+    }
+
     fn swipe(&mut self, id: HitId, _: f32, cx: &mut Cx) -> Effect {
         if let Some(index) = id.checked_sub(CARD)
-            && let Some(&(g, i)) = self.cards().get((index / 2) as usize)
+            && let Some(&(g, i)) = self.cards().get((index / 3) as usize)
         {
             self.dismiss(vec![self.groups[g].items[i].id], cx);
             return Effect::Redraw;
@@ -707,7 +868,7 @@ impl Center {
     fn card_height(&self, f: &mut Frame, g: usize, i: usize, width: f32) -> f32 {
         let group = &self.groups[g];
         let item = &group.items[i];
-        let pad = f.px(12.0);
+        let pad = f.px(f.theme.metrics.pad);
         let lines = if item.body.trim().is_empty() {
             0
         } else {
@@ -725,20 +886,33 @@ impl Center {
         h
     }
 
-    /// An opened stack's header: the app, "Show less", and its clear button.
+    /// An opened stack's header: the app, "Show less", mute and clear buttons.
     fn group_header(&self, f: &mut Frame, g: usize, group: &Group, rect: Rect) {
-        let (clear, rest) = rect.take_right(f.px(28.0), f.px(4.0));
-        f.icon_button(
+        let (clear, rest) = rect.take_right(f.px(26.0), f.px(4.0));
+        header_button(
+            f,
             GROUP + g as HitId,
             clear,
             Icon::Close,
             24.0,
             &format!("Clear {}", group.app),
+            false,
+            true,
+        );
+        let (mute, rest) = rest.take_right(f.px(26.0), f.px(4.0));
+        header_button(
+            f,
+            GROUP_MUTE + g as HitId,
+            mute,
+            Icon::BellOff,
+            24.0,
+            &format!("Mute {}", group.app),
+            false,
             true,
         );
         f.section_header(
             rest,
-            &group.app,
+            &format!("{} ({})", group.app, group.items.len()),
             Some((TOGGLE_GROUP + g as HitId, "Show less")),
         );
     }
@@ -754,7 +928,7 @@ impl Center {
     ) {
         let t = f.theme;
         let c = t.color;
-        let id = CARD + 2 * n as HitId;
+        let id = CARD + 3 * n as HitId;
         let radius = f.px(t.radius.card);
         let peek = if under.is_some() { f.px(8.0) } else { 0.0 };
         let body = Rect {
@@ -782,9 +956,9 @@ impl Center {
         }
         f.fill(body, radius, c.card);
         f.wash(id, body, radius, true);
-        let pad = f.px(12.0);
+        let pad = f.px(t.metrics.pad);
         let inner = body.inflate(-pad);
-        // The app line: icon, app, time, and the dismiss button.
+        // The app line: icon, app, stack count badge, time, more (mute), and dismiss ×.
         let (top, rest) = inner.take_top(f.line(TextRole::Footnote), f.px(4.0));
         let icon = f.px(16.0);
         let icon_rect = top.place(icon, icon, Align::Start, Align::Center);
@@ -797,15 +971,29 @@ impl Center {
             }),
             None => f.icon(icon_rect, Icon::Bell, 13.0, c.secondary),
         }
-        let (dismiss, top) = top.take_right(f.px(20.0), f.px(6.0));
-        let (when, app) = top.take_right(f.px(72.0), f.px(6.0));
+        let (dismiss, top) = top.take_right(f.px(20.0), f.px(4.0));
+        let (more, top) = top.take_right(f.px(20.0), f.px(4.0));
+        let ago_text = ago(item.at, self.now);
+        let ago_style = f.font(TextRole::Footnote);
+        let (ago_w, _) = f.text.measure(&ago_text, &ago_style);
+        let (when, mut app) = top.take_right((ago_w + f.px(4.0)).ceil(), f.px(6.0));
+        if let Some(more_count) = under {
+            let badge_text = format!("+{more_count}");
+            let badge_style = f.font(TextRole::Caption);
+            let (bw, _) = f.text.measure(&badge_text, &badge_style);
+            let badge_w = (bw + f.px(12.0)).max(f.px(18.0)).round();
+            let (badge_rect, left) = app.take_right(badge_w, f.px(6.0));
+            let mid_y = badge_rect.top + badge_rect.height() / 2.0;
+            f.badge(badge_rect.left, mid_y, &badge_text, None);
+            app = left;
+        }
         let app_rect = Rect {
             left: icon_rect.right + f.px(6.0),
             ..app
         };
         let group = &self.groups[g];
         f.text_in(app_rect, &group.app, TextRole::Footnote, c.secondary, Align::Start);
-        f.text_in(when, &ago(item.at, self.now), TextRole::Footnote, c.tertiary, Align::End);
+        f.text_in(when, &ago_text, TextRole::Footnote, c.tertiary, Align::End);
         let (title, rest) = rest.take_top(f.line(TextRole::Headline), 0.0);
         f.text_in(title, &item.title, TextRole::Headline, c.label, Align::Start);
         if !item.body.trim().is_empty() {
@@ -825,10 +1013,31 @@ impl Center {
             None => format!("{}: {}", item.title, item.body),
         };
         f.hit(id, body, Role::Button, &label, true, None);
-        // Over the card's hit, so it wins.
-        let d = f.px(22.0);
-        let button = Rect::new(dismiss.right - d, dismiss.top + (dismiss.height() - d) / 2.0, d, d);
-        f.icon_button(id + 1, button, Icon::Close, 22.0, "Dismiss", false);
+        // Secondary actions (mute app) and dismiss × sit above the card's hit.
+        let d = f.px(20.0);
+        let more_btn = Rect::new(
+            more.right - d,
+            more.top + (more.height() - d) / 2.0,
+            d,
+            d,
+        );
+        header_button(
+            f,
+            id + 2,
+            more_btn,
+            Icon::More,
+            20.0,
+            &format!("{} options", group.app),
+            false,
+            true,
+        );
+        let dismiss_btn = Rect::new(
+            dismiss.right - d,
+            dismiss.top + (dismiss.height() - d) / 2.0,
+            d,
+            d,
+        );
+        header_button(f, id + 1, dismiss_btn, Icon::Close, 20.0, "Dismiss", false, true);
     }
 }
 
