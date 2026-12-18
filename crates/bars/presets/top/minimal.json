@@ -15,8 +15,8 @@
     "items": {
       "radius": 8,
       "rest": { "color": "text" },
-      "hover": { "background": "#ffffff1f" },
-      "active": { "background": "#ffffff2e" }
+      "hover": { "background": "var(--fill-2)" },
+      "active": { "background": "var(--fill-3)" }
     }
   },
   "animation": { "duration": 260, "curve": "smooth", "bar": { "style": "fade" }, "open": { "style": "pop", "duration": 160 } }

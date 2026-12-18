@@ -13,12 +13,6 @@
     "noise": 0.02,
     "radius": 14,
     "corners": "squircle",
-    "border": {
-      "rest": {
-        "width": 1,
-        "color": "#ffffff1f"
-      }
-    },
     "shadow": {
       "rest": {
         "y": 2,
@@ -32,10 +26,10 @@
     "items": {
       "radius": 8,
       "hover": {
-        "background": "#ffffff1a"
+        "background": "var(--fill-2)"
       },
       "active": {
-        "background": "#ffffff29"
+        "background": "var(--fill-3)"
       }
     }
   },

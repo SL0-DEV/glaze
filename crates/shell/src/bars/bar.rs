@@ -894,7 +894,11 @@ impl Bar {
                 0.0,
             ));
             let crop = if self.kind == BarKind::Top {
-                body.inflate(self.tokens.shadow_outset(self.scale()).max(1.0))
+                body.inflate(
+                    self.tokens
+                        .shadow_outset(self.scale())
+                        .max((4.0 * self.scale()).ceil()),
+                )
             } else {
                 Rect::new(0.0, 0.0, self.frame.size.0 as f32, self.frame.size.1 as f32)
             };

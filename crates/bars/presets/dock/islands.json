@@ -14,10 +14,7 @@
     "border": {
       "rest": {
         "width": 1,
-        "color": "#ffffff14"
-      },
-      "hover": {
-        "color": "#ffffff29"
+        "color": "var(--edge)"
       }
     },
     "shadow": {
@@ -31,20 +28,11 @@
       "highlight": 0.2
     },
     "items": {
-      "radius": 8,
-      "hover": {
-        "background": "#ffffff14",
-        "color": "#ffffff"
-      },
-      "active": {
-        "background": "#ffffff24",
-        "color": "#ffffff"
-      }
+      "radius": 8
     },
     "indicator": {
-      "running": "#ffffff66",
-      "active": "accent",
-      "attention": "#ffcc4d"
+      "running": "var(--t2)",
+      "active": "accent"
     }
   },
   "animation": {

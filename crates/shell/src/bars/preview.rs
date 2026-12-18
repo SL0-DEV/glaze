@@ -102,10 +102,14 @@ fn corner(tokens: &Tokens, scale: f32) -> f32 {
 fn under(tokens: &Tokens, cell: &Cell) -> Rgba {
     use glaze_ui::theme::over;
     let c = tokens.theme.color;
-    let black = Rgba::new(0.0, 0.0, 0.0, 1.0);
+    let base = if tokens.theme.scheme == glaze_ui::Scheme::Light {
+        Rgba::rgb8([245, 245, 248], 1.0)
+    } else {
+        Rgba::rgb8([16, 16, 20], 1.0)
+    };
     let body = match tokens.material.filter(|_| glaze_ui::glass::available()) {
-        Some(m) => over(m.tint, over(c.surface, black)),
-        None => over(c.surface, black),
+        Some(m) => over(m.tint, over(c.surface, base)),
+        None => over(c.surface, base),
     };
     if cell.thumb.width() < cell.rect.width() {
         over(c.fill, body)
@@ -180,14 +184,6 @@ fn view(
     f.fill(body, radius, Rgba::HIT);
     let has_glass = glass(tokens, scale, size).is_some();
     f.surface_shaped(body, radius, has_glass);
-    if has_glass && let Some(color) = tokens.theme.border {
-        f.push(Op::Stroke {
-            rect: body.inflate(-0.5),
-            radius: (radius - 0.5).max(0.0),
-            width: 1.0,
-            color,
-        });
-    }
     let c = tokens.theme.color;
     let corner = corner(tokens, scale);
     for (k, cell) in cells.iter().enumerate() {
@@ -226,6 +222,18 @@ fn view(
             text = Rect::new(slot.right, rest.top, rest.right - slot.right, rest.height());
         }
         f.hit(id, cell.rect, Role::Button, &window.title, true, None);
+        if window.active {
+            // Quiet active-window indicator dot beside the title when this window is focused.
+            let dot = f.px(5.0);
+            let slot = Rect::new(
+                text.left + f.px(8.0),
+                (text.top + (text.height() - dot) / 2.0).round(),
+                dot,
+                dot,
+            );
+            f.fill(slot, dot / 2.0, c.accent);
+            text = Rect::new(slot.right, text.top, (text.right - slot.right).max(0.0), text.height());
+        }
         let ink = if hovered || window.active {
             c.label
         } else {
@@ -233,9 +241,9 @@ fn view(
         };
         f.text_in(
             Rect::new(
-                text.left + f.px(8.0),
+                text.left + f.px(6.0),
                 text.top,
-                (text.width() - f.px(8.0)).max(0.0),
+                (text.width() - f.px(6.0)).max(0.0),
                 text.height(),
             ),
             &window.title,

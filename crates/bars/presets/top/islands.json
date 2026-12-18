@@ -13,13 +13,13 @@
     "noise": 0.03,
     "radius": 12,
     "corners": "squircle",
-    "border": { "rest": { "width": 1, "color": "#ffffff14" }, "hover": { "color": "#ffffff29" } },
+    "border": { "rest": { "width": 1, "color": "var(--edge)" } },
     "shadow": { "rest": { "y": 2, "blur": 4, "color": "#00000073" } },
     "glass": { "highlight": 0.2 },
     "items": {
       "radius": 8,
-      "hover": { "background": "#ffffff14", "color": "#ffffff" },
-      "active": { "background": "#ffffff24", "color": "#ffffff" }
+      "hover": { "background": "var(--fill-2)" },
+      "active": { "background": "var(--fill-3)" }
     }
   },
   "animation": { "duration": 180, "curve": "snappy", "bar": { "style": "pop" }, "open": { "style": "pop" } }

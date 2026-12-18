@@ -110,9 +110,113 @@ pub fn panel_of(id: &str) -> Option<String> {
     with(|s| s.module_panels.get(id).cloned())
 }
 
+/// Structured presentation of a plugin bar module (`custom:<plugin>--<bar>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarView {
+    /// Leading vector icon from the face or plugin identity.
+    pub icon: Option<glaze_ui::icons::Icon>,
+    /// Concise single-line label for the bar.
+    pub text: String,
+    /// Full hover tooltip including plugin title and optional face footer.
+    pub tooltip: Option<String>,
+}
+
 /// What the bar shows for module `id`: its view's text, if the plugin drew one.
 pub fn label(id: &str) -> Option<String> {
     with(|s| s.views.get(id).map(|face| text(&face.body)))
+}
+
+/// Structured bar view for plugin module `id`: icon, single-line text and hover tooltip.
+pub fn bar_view(id: &str) -> Option<BarView> {
+    let (plugin, _) = parse(id)?;
+    with(|s| {
+        let face = s.views.get(id)?;
+        let line = text(&face.body);
+        if line.is_empty() {
+            return None;
+        }
+        let icon = first_icon(&face.body)
+            .and_then(named_icon)
+            .or_else(|| plugin_icon(plugin));
+        let title = plugin_title(plugin);
+        let tooltip = match face.footer.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+            Some(footer) if !footer.eq_ignore_ascii_case(&line) => {
+                Some(format!("{title} · {line} · {footer}"))
+            }
+            _ => Some(format!("{title} · {line}")),
+        };
+        Some(BarView {
+            icon,
+            text: line,
+            tooltip,
+        })
+    })
+}
+
+/// First icon name embedded in `view`, if any.
+fn first_icon(view: &View) -> Option<&str> {
+    match view {
+        View::Icon { icon, .. } | View::IconButton { icon, .. } => Some(icon.as_str()),
+        View::Empty { icon, .. } => icon.as_deref(),
+        View::Stack { children, .. }
+        | View::Row { children, .. }
+        | View::List { children, .. }
+        | View::Grid { children, .. } => children.iter().find_map(first_icon),
+        View::Card { child, .. } | View::Animated { child, .. } => first_icon(child),
+        _ => None,
+    }
+}
+
+/// Maps a plugin icon name to a built-in kit vector icon.
+fn named_icon(name: &str) -> Option<glaze_ui::icons::Icon> {
+    use glaze_ui::icons::Icon;
+    Some(match name.to_ascii_lowercase().as_str() {
+        "terminal" | "code" => Icon::Terminal,
+        "layers" | "box" | "docker" | "container" => Icon::Layers,
+        "camera" | "video" | "obs" => Icon::Camera,
+        "globe" | "network" | "tailscale" => Icon::Globe,
+        "message" | "chat" | "discord" => Icon::Message,
+        "bell" | "notifications" => Icon::Bell,
+        "clock" => Icon::Clock,
+        "calendar" => Icon::Calendar,
+        "cpu" | "activity" => Icon::Cpu,
+        "music" | "media" => Icon::Music,
+        "apps" | "sparkles" => Icon::Apps,
+        _ => return None,
+    })
+}
+
+/// Default calm vector icon for known bundled plugins when the bar face omits one.
+fn plugin_icon(plugin: &str) -> Option<glaze_ui::icons::Icon> {
+    use glaze_ui::icons::Icon;
+    Some(match plugin.to_ascii_lowercase().as_str() {
+        "t3" | "t3-code" => Icon::Terminal,
+        "docker" => Icon::Layers,
+        "obs" => Icon::Camera,
+        "tailscale" => Icon::Globe,
+        "discord" | "grok" => Icon::Message,
+        "calendar" => Icon::Calendar,
+        _ => Icon::Apps,
+    })
+}
+
+/// Readable plugin name for hover tooltips.
+fn plugin_title(plugin: &str) -> String {
+    match plugin.to_ascii_lowercase().as_str() {
+        "t3" | "t3-code" => "T3 Code".into(),
+        "obs" => "OBS Studio".into(),
+        "docker" => "Docker".into(),
+        "tailscale" => "Tailscale".into(),
+        "discord" => "Discord".into(),
+        "grok" => "Grok".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Plugin".into(),
+            }
+        }
+    }
 }
 
 /// The view's text nodes, joined: a bar module is one line.
