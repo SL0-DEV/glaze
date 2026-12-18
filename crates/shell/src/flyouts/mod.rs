@@ -14,8 +14,10 @@
 //! - **Providers** run on lanes (`glaze_bars::flyouts::Lane`) started on first use and
 //!   dropped a few seconds after the flyout closes; nothing polls while closed.
 
+mod calc;
 pub(crate) mod calendar;
 mod controls;
+mod filter;
 pub(crate) mod kit;
 mod language;
 mod launcher;
@@ -136,6 +138,18 @@ pub enum PanelCommand {
     PinLauncher(glaze_bars::config::Pinned),
     UnpinLauncher(String),
     PinDock(glaze_bars::config::Pinned),
+    OpenItem(String),
+    RunAsAdmin(String),
+    OpenLocation(String),
+    CopyText(String),
+    SelectAudioOutput(String),
+    OpenSoundSettings,
+    WifiDisconnect,
+    WifiConnect(String),
+    WifiPrompt,
+    WifiSettings,
+    MuteNotificationApp(String),
+    UnmuteNotificationApp(String),
 }
 
 /// A provider's answer, from a lane.
@@ -767,12 +781,28 @@ impl Flyouts {
                         self.menu = glaze_ui::Menu::new("App commands").ok();
                     }
                     if let Some(menu) = &mut self.menu {
-                        let source=((open.anchor.left+open.anchor.right) as i32/2,(open.anchor.top+open.anchor.bottom) as i32/2);
-                        if let Some(mut attachment)=bars.menu_attachment_at(source) {
-                            attachment.item=open.hit;
-                            let _=menu.open_attached(ui,entries,attachment,glaze_ui::screen_at(point.0,point.1),&glaze_ui::Tokens::default());
-                        }else{
-                            let _=menu.open(ui,entries,point,glaze_ui::screen_at(point.0,point.1),&glaze_ui::Tokens::default());
+                        let tokens = self.look.menu_tokens();
+                        let source = (
+                            (open.anchor.left + open.anchor.right) as i32 / 2,
+                            (open.anchor.top + open.anchor.bottom) as i32 / 2,
+                        );
+                        if let Some(mut attachment) = bars.menu_attachment_at(source) {
+                            attachment.item = open.hit;
+                            let _ = menu.open_attached(
+                                ui,
+                                entries,
+                                attachment,
+                                glaze_ui::screen_at(point.0, point.1),
+                                &tokens,
+                            );
+                        } else {
+                            let _ = menu.open(
+                                ui,
+                                entries,
+                                point,
+                                glaze_ui::screen_at(point.0, point.1),
+                                &tokens,
+                            );
                         }
                     }
                 }
