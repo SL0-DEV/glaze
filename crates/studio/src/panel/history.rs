@@ -106,7 +106,7 @@ impl Desktop {
         }
     }
 
-    fn ops(&self, app: &mut App) -> anyhow::Result<Vec<Op>> {
+    pub(super) fn ops(&self, app: &mut App) -> anyhow::Result<Vec<Op>> {
         // Keep today's Settings and Connections, and avoid projecting Look over saved bars.
         let mut config = app.docs.doc(DocId::Config).raw.clone();
         for (path, value) in &self.config {
@@ -171,6 +171,58 @@ impl Desktop {
             });
         }
         Ok(ops)
+    }
+
+    /// A setup file (`{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`) as a desktop
+    /// to preview or apply: its wallpaper and look, its bars and widgets. This PC's taskbar,
+    /// pinned apps and power settings stay; widgets land on the main display. `None` when its
+    /// wallpaper isn't installed or a part doesn't parse.
+    pub(super) fn from_setup(app: &App, file: &Value) -> Option<Self> {
+        let config = file.get("config")?;
+        let id = config.get("theme")?.as_str()?;
+        let wallpaper = wallpaper(app, Some(id)).filter(|w| w.error.is_none())?;
+        let mut bars = file.get("bars")?.clone();
+        let current = &app.docs.doc(DocId::Bars).raw;
+        for path in ["/taskbar", "/dock/pinned", "/launcher", "/icons"].into_iter().chain(SETTINGS_IN_BARS) {
+            let value = current.pointer(path).cloned();
+            apply_op(&mut bars, &Op { doc: DocId::Bars, path: path.into(), value });
+        }
+        glaze_bars::BarsConfig::parse(&bars.to_string()).ok()?;
+        let mut widgets = file.get("widgets")?.clone();
+        let main = app.monitors.iter().find(|m| m.primary).or(app.monitors.first()).map_or(String::new(), |m| m.device.clone());
+        for instance in widgets.get_mut("instances").and_then(Value::as_array_mut).into_iter().flatten() {
+            instance["monitor"] = Value::String(main.clone());
+        }
+        if let Some(overlay) = app.docs.doc(DocId::Widgets).raw.get("overlay") {
+            widgets["overlay"] = overlay.clone();
+        }
+        glaze_widgets::layout::Layout::parse(&widgets.to_string()).ok()?;
+        Some(Self {
+            config: vec![
+                ("/theme".into(), Some(Value::String(wallpaper.apply_as.clone()))),
+                ("/look".into(), config.get("look").cloned()),
+            ],
+            bars,
+            widgets,
+            theme: super::saving::theme_value(app, wallpaper).as_ref().clone(),
+            themes: Vec::new(),
+            dark: None,
+        })
+    }
+
+    /// Shows this desktop on every display without changing files; `end_preview` ends it.
+    pub(super) fn preview(&self, app: &App) -> bool {
+        let mut config = app.docs.doc(DocId::Config).raw.clone();
+        for (path, value) in &self.config {
+            apply_op(&mut config, &Op { doc: DocId::Config, path: path.clone(), value: value.clone() });
+        }
+        let mut bars = self.bars.clone();
+        for path in SETTINGS_IN_BARS {
+            let value = app.docs.doc(DocId::Bars).raw.pointer(path).cloned();
+            apply_op(&mut bars, &Op { doc: DocId::Bars, path: path.into(), value });
+        }
+        let dir = wallpaper(app, self.wallpaper()).map(|w| w.dir.as_path());
+        super::pick_client::preview_snapshot(app, &config, &bars, &self.widgets, &self.theme, dir)
     }
 
     fn restored_by(&self, current: &Self) -> bool {
@@ -713,37 +765,7 @@ pub fn preview_entry(app: &App, index: Option<usize>) -> bool {
         super::pick_client::end_preview();
         return false;
     };
-    let mut config = app.docs.doc(DocId::Config).raw.clone();
-    for (path, value) in &entry.desktop.config {
-        apply_op(
-            &mut config,
-            &Op {
-                doc: DocId::Config,
-                path: path.clone(),
-                value: value.clone(),
-            },
-        );
-    }
-    let mut bars = entry.desktop.bars.clone();
-    for path in SETTINGS_IN_BARS {
-        apply_op(
-            &mut bars,
-            &Op {
-                doc: DocId::Bars,
-                path: path.into(),
-                value: app.docs.doc(DocId::Bars).raw.pointer(path).cloned(),
-            },
-        );
-    }
-    let dir = wallpaper(app, entry.desktop.wallpaper()).map(|w| w.dir.as_path());
-    super::pick_client::preview_snapshot(
-        app,
-        &config,
-        &bars,
-        &entry.desktop.widgets,
-        &entry.desktop.theme,
-        dir,
-    )
+    entry.desktop.preview(app)
 }
 
 pub fn retry(app: &App) {
@@ -831,6 +853,16 @@ pub fn thumbnail(
     entry: &Entry,
     size: (u32, u32),
 ) -> Option<std::sync::Arc<glaze_ui::Image>> {
+    desktop_thumbnail(app, &entry.desktop, entry.at, size)
+}
+
+/// A whole desktop at `size`, its displays beside each other, as History and presets show it.
+pub(super) fn desktop_thumbnail(
+    app: &App,
+    desktop: &Desktop,
+    at: u64,
+    size: (u32, u32),
+) -> Option<std::sync::Arc<glaze_ui::Image>> {
     let count = app.monitors.len().max(1) as u32;
     let gap = if count > 1 { 2 } else { 0 };
     let slot = size.0.saturating_sub(gap * (count - 1)) / count;
@@ -846,7 +878,7 @@ pub fn thumbnail(
         let aspect = monitor.rect.width.max(1) as f32 / monitor.rect.height.max(1) as f32;
         let width = slot.min((size.1 as f32 * aspect).round() as u32).max(1);
         let height = size.1.min((width as f32 / aspect).round() as u32).max(1);
-        let picture = picture_region(app, &entry.desktop, (width, height), entry.at, index)?;
+        let picture = picture_region(app, desktop, (width, height), at, index)?;
         let left = index as u32 * (slot + gap) + (slot - width) / 2;
         let top = (size.1 - height) / 2;
         for row in 0..height {

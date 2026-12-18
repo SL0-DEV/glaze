@@ -1,0 +1,14 @@
+{
+  "glaze_setup": 1,
+  "name": "Quiet glass",
+  "summary": "Snow forest, liquid glass, a macOS-like bar and dock, clock and weather",
+  "config": { "theme": "snow-forest", "look": { "style": "liquid" } },
+  "bars": { "version": 1, "preset": "macos" },
+  "widgets": {
+    "version": 1,
+    "instances": [
+      { "instance": "clock-1", "widget": "clock", "monitor": "", "cell": [0, 0], "size": [3, 2] },
+      { "instance": "weather-1", "widget": "weather", "monitor": "", "cell": [0, 2], "size": [3, 2] }
+    ]
+  }
+}

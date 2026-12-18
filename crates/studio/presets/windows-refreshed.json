@@ -1,0 +1,8 @@
+{
+  "glaze_setup": 1,
+  "name": "Windows, refreshed",
+  "summary": "Spring forest, Fluent, a Windows 11 taskbar, no widgets",
+  "config": { "theme": "spring-forest", "look": { "style": "fluent" } },
+  "bars": { "version": 1, "preset": "windows11" },
+  "widgets": { "version": 1, "instances": [] }
+}

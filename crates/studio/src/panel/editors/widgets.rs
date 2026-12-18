@@ -62,6 +62,8 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
         .unwrap();
     let base = format!("/instances/{index}");
     let resolved = manifest.resolve_settings(&instance.settings);
+    // Choosers' open catalogues, drawn over the page once everything else is.
+    let mut later = crate::panel::choosers::Later::new();
     let mut groups = Vec::new();
     for setting in manifest.settings.iter().filter(|s| {
         !matches!(s, Setting::Font { .. })
@@ -100,7 +102,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                         && !matches!(s, Setting::Font { .. })
                         && crate::panel::options::visible(&instance.widget, s, &resolved)
                 }) {
-                    manifest_control(app, b, c, &base, &resolved, setting, instance, manifest);
+                    manifest_control(app, b, c, &mut later, &base, &resolved, setting, instance, manifest);
                 }
             },
         );
@@ -108,8 +110,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
     group(b, c, "Size", |b, c| {
         size_controls(b, c, instance);
         if !app.panel.as_ref().unwrap().windowed {
-            notice(b, c, "Drag to move \u{b7} arrows move one cell");
-            notice(b, c, "Drag the corner brackets on the desktop to resize.");
+            notice(b, c, "On the desktop, drag it to move it and its corner brackets to resize it.");
         }
     });
     group(b, c, "Look", |b, c| {
@@ -150,14 +151,16 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                     )
                 })
                 .collect();
+            let resolved = &resolved;
             crate::panel::choosers::current(
                 app,
                 b,
                 c,
+                &mut later,
                 key(("panel-widget-styles", &instance.instance)),
                 "Style",
                 &choices,
-                |b, index, rect| {
+                move |b, index, rect| {
                     let mut preview = instance.clone();
                     if let Some(index) =
                         index.filter(|index| selected != Some(super::look::STYLES[*index].0))
@@ -170,7 +173,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                             ))
                             .unwrap_or_default();
                     }
-                    let (setting, value) = crate::panel::options::face_choice(manifest, &resolved)
+                    let (setting, value) = crate::panel::options::face_choice(manifest, resolved)
                         .unwrap_or(("variant", ""));
                     face(app, b, &preview, manifest, setting, value, rect);
                 },
@@ -246,7 +249,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
             matches!(s, Setting::Font { .. })
                 && crate::panel::options::visible(&instance.widget, s, &resolved)
         }) {
-            manifest_control(app, b, c, &base, &resolved, setting, instance, manifest);
+            manifest_control(app, b, c, &mut later, &base, &resolved, setting, instance, manifest);
         }
     });
     let half = (c.w - b.px(8.0)) / 2.0;
@@ -260,7 +263,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                 c.x + n as f32 * (half + b.px(8.0)),
                 c.y + b.px(6.0),
                 half,
-                b.px(30.0),
+                height(b, 30.0),
             ),
             label,
             Some(icon),
@@ -269,7 +272,10 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
             action,
         );
     }
-    c.y += b.px(44.0);
+    c.y += height(b, 30.0) + b.px(14.0);
+    for draw in later {
+        draw(b, c);
+    }
 }
 
 /// Width and Height in grid cells: one row each, the value between its − and + buttons.
@@ -304,15 +310,17 @@ fn size_controls(b: &mut B, c: &mut Col, instance: &Instance) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn manifest_control(
-    app: &App,
+#[allow(clippy::too_many_arguments)]
+fn manifest_control<'a>(
+    app: &'a App,
     b: &mut B,
     c: &mut Col,
+    later: &mut crate::panel::choosers::Later<'a>,
     base: &str,
     resolved: &Map<String, Value>,
     setting: &Setting,
-    instance: &Instance,
-    manifest: &WidgetManifest,
+    instance: &'a Instance,
+    manifest: &'a WidgetManifest,
 ) {
     let placeholder = crate::panel::options::placeholder(&instance.widget, setting);
     let presentation = crate::panel::options::presentation(setting);
@@ -357,21 +365,25 @@ fn manifest_control(
                     )
                 })
                 .collect();
+            // The pictures outlive this function: the popover draws them after the page.
+            let (setting_name, shown) = (name.clone(), current.to_owned());
+            let values: Vec<String> = options.iter().map(|(value, _)| (*value).to_owned()).collect();
             crate::panel::choosers::current(
                 app,
                 b,
                 c,
+                later,
                 key(("panel-faces", &instance.instance, name)),
                 label,
                 &tiles,
-                |b, index, rect| {
+                move |b, index, rect| {
                     face(
                         app,
                         b,
                         instance,
                         manifest,
-                        name,
-                        index.map_or(current, |index| options[index].0),
+                        &setting_name,
+                        index.map_or(shown.as_str(), |index| values[index].as_str()),
                         rect,
                     )
                 },
@@ -1361,7 +1373,7 @@ mod gallery_tests {
     use super::*;
 
     #[test]
-    fn widget_faces_expand_and_a_pick_folds_the_catalog_in_one_step() {
+    fn widget_faces_open_over_the_page_and_a_pick_closes_them_in_one_step() {
         let mut ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
         app.panel = Some(crate::panel::State {
@@ -1372,20 +1384,40 @@ mod gallery_tests {
         app.size = (480, 1000);
         let frame = crate::panel::build(&app, &mut ui.text);
         let disclosure = key(("panel-faces", "clock-1", "variant"));
-        assert!(
-            frame
-                .targets
-                .iter()
-                .any(|target| target.action == Action::More(disclosure))
-        );
+        let change = frame
+            .targets
+            .iter()
+            .find_map(|target| match &target.action {
+                Action::Panel(Command::Chooser(id, _)) if *id == disclosure => Some(target.action.clone()),
+                _ => None,
+            })
+            .unwrap();
         assert!(
             !frame
                 .targets
                 .iter()
                 .any(|target| matches!(&target.action, Action::Panel(Command::ApplyChoice(_, _))))
         );
-        app.run(Action::More(disclosure));
+        let rows: Vec<_> = frame.targets.iter().map(|t| (t.key, t.rect)).collect();
+        app.run(change.clone());
+        // Opening moves nothing on the page and focuses the current face.
         let frame = crate::panel::build(&app, &mut ui.text);
+        for (key, rect) in &rows {
+            if let Some(target) = frame.targets.iter().find(|t| t.key == *key) {
+                assert_eq!(target.rect, *rect);
+            }
+        }
+        let focused = frame.targets.iter().find(|t| Some(t.key) == app.input.focus).unwrap();
+        assert!(matches!(&focused.action, Action::Panel(Command::ApplyChoice(id, _)) if *id == disclosure));
+        // The catalogue is drawn last, over the page, after a click-outside target that closes it.
+        let outside = frame.targets.iter().position(|t| t.action == Action::More(disclosure)).unwrap();
+        let first_card = frame
+            .targets
+            .iter()
+            .position(|t| matches!(&t.action, Action::Panel(Command::ApplyChoice(..))))
+            .unwrap();
+        assert!(outside < first_card);
+        assert!(frame.targets[..outside].iter().all(|t| !matches!(&t.action, Action::Panel(Command::ApplyChoice(..)))));
         let action = frame
             .targets
             .iter()
@@ -1407,6 +1439,12 @@ mod gallery_tests {
             layout.get("clock-1").unwrap().settings.get("variant"),
             Some(&json!("world"))
         );
+        // Esc closes it without a pick.
+        app.run(change.clone());
+        assert!(app.is_open(disclosure));
+        crate::panel::build(&app, &mut ui.text);
+        assert!(crate::panel::on_key(&mut app, 0x1B, (false, false, false)));
+        assert!(!app.is_open(disclosure));
     }
 
     #[test]

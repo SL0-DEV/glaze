@@ -735,10 +735,12 @@ fn row_content(
     let value_w = if value.is_empty() {
         0.0
     } else {
+        // The label keeps its own width (up to 140 DIP); the value gets the rest.
+        let label_room = b.measure(label, &font(b, 13.0, 500)).0.min(b.px(140.0)) + b.px(12.0);
         let style = font(b, 13.0, 400);
         b.measure(value, &style)
             .0
-            .min((end - x - b.px(140.0)).max(0.0))
+            .min((end - x - label_room).max(0.0))
     };
     if dropdown {
         let left = end - value_w - b.px(12.0);
@@ -824,9 +826,49 @@ fn row_content(
     c.y += h;
 }
 
+/// Whether `own` (a value stored for a setting) differs from the setting's default.
+pub fn differs(kind: Kind, own: Option<&serde_json::Value>) -> bool {
+    let Some(own) = own.filter(|v| !v.is_null()) else { return false };
+    match kind {
+        Kind::Switch { default } => own.as_bool() != Some(default),
+        Kind::Choice { default, .. } | Kind::Select { default, .. } => {
+            serde_json::from_str::<serde_json::Value>(default).ok().as_ref() != Some(own)
+        }
+        Kind::Slider { default, .. } => own.as_f64().is_none_or(|v| (v - default).abs() > f64::EPSILON),
+        Kind::Text { .. } => own.as_str().is_some_and(|t| !t.is_empty()),
+        Kind::Custom => false,
+    }
+}
+
+/// ↺ just after a row's label, for a setting with a value of its own: it hands the setting
+/// back to its default (or what the wallpaper's look or the bar's design says) in one undo
+/// step. Every page's settings rows use it, so a reset is always in the same place. Call it
+/// after the row is drawn (`top` is where the row began), so it sits over the row's own hit.
+pub fn reset_mark(b: &mut B, c: &Col, top: f32, label: &str, reset: Action) {
+    let line = row_height(b, "");
+    // A row whose control went under its label is taller than one line.
+    let center = if c.y - top > line + b.px(2.0) {
+        top + b.px(7.0) + height(b, 10.5)
+    } else {
+        top + line / 2.0
+    };
+    let size = b.px(24.0);
+    let x = (c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0)).min(c.x + c.w * 0.55);
+    let name = format!("Reset {}", label.to_lowercase());
+    let k = key(("panel-reset", c.view, label));
+    let r = Rect::new(x, center - size / 2.0, size, size);
+    b.wash(k, r, b.control_radius(r));
+    b.icon(r, glyph::RESET, 13.0, if b.hovered(k) { b.p.ink1 } else { b.p.ink3 });
+    b.hit(k, r, Role::Button, &name, reset, Behavior::Click);
+    b.focus_ring(k, r, b.control_radius(r));
+}
+
 pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = Setting::get(id).expect("panel uses known settings");
     crate::ui::anchor(app, id, c.view, c.y);
+    let top = c.y;
+    // The stored key, not the Studio-side alias Windows' fields edit through.
+    let own = differs(s.kind, app.docs.doc(s.doc).raw.pointer(s.path)).then(|| Edit::new(s.doc, s.path, format!("Reset {}", label.to_lowercase())));
     let value = app.value(s);
     if id == "font" {
         crate::panel::pickers::font(
@@ -984,6 +1026,9 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
         Kind::Custom => c.y += h,
     }
     b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+    if let Some(edit) = own {
+        reset_mark(b, c, top, label, Action::Unset(edit));
+    }
 }
 
 pub fn search(app: &App, b: &mut B, c: &mut Col) {
@@ -1063,7 +1108,19 @@ pub fn notice(b: &mut B, c: &mut Col, message: &str) {
 /// Give fields and toggles the panel's visible boundary; sliders and segments own their fills.
 /// Run inside the body's scroll clip, after its controls have registered their geometry.
 pub fn boundaries(b: &mut B) {
-    for target in b.targets.clone() {
+    // Surfaces drawn over the page (a chooser's popover) hide the controls registered before
+    // them, so those get no outline on top of the popover.
+    let over: Vec<(usize, Rect)> = b
+        .list
+        .hits
+        .iter()
+        .filter(|hit| hit.role == Role::Dialog && (hit.id as usize) <= b.targets.len())
+        .map(|hit| (hit.id as usize - 1, hit.rect))
+        .collect();
+    for (index, target) in b.targets.clone().into_iter().enumerate() {
+        if over.iter().any(|(at, rect)| *at > index && rect.intersects(&target.rect)) {
+            continue;
+        }
         match target.behavior {
             Behavior::Toggle => b.stroke(
                 target.rect.inflate(-b.px(4.0)),

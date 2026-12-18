@@ -250,8 +250,9 @@ pub fn select(
     let available = c.w - height(b, 16.0) - b.px(8.0);
     let value_width = b.measure(&shown, &style).0;
     let label_width = b.measure(label, &super::controls::font(b, 13.0, 500)).0;
-    // Keep the complete value readable, including a long choice at Windows' larger text size.
-    if label_width.max(b.px(140.0)) + value_width + b.px(12.0) > available {
+    // A row whenever the label and the whole value fit side by side (the row's own gaps and
+    // dropdown padding included); stacked only when they don't, as at larger text in a pane.
+    if label_width + value_width + b.px(36.0) > available {
         // No room beside the label: the label, then the same boxed dropdown under it, full width.
         // The whole value stays readable (it wraps inside the box at larger text sizes).
         let line = height(b, 21.0);

@@ -765,6 +765,8 @@ mod tests {
         use glaze_ui::Pointer;
         let mut ui = glaze_ui::Ui::new().unwrap();
         let mut app = fixture(&ui);
+        // Tall enough that the module rows sit below the bar's first settings, unscrolled.
+        app.size = (480, 1100);
         app.panel.as_mut().unwrap().page = super::super::Page::Top;
         app.nav.bar = Some(Bar::Top);
         let before = app.docs.doc(DocId::Bars).raw.clone();

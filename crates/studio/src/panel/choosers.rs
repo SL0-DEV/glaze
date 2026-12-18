@@ -34,6 +34,8 @@ pub struct State {
     pub(super) image_live: std::collections::HashSet<String>,
     drawing_page: Option<super::Page>,
     pub(super) plugin_faces: Option<serde_json::Value>,
+    /// The chooser whose popover the last frame drew (Esc closes it).
+    open: Option<Key>,
 }
 
 pub fn begin(app: &App) {
@@ -41,6 +43,7 @@ pub fn begin(app: &App) {
     let panel = app.panel.as_ref().unwrap();
     let mut state = panel.chooser.borrow_mut();
     state.requested = None;
+    state.open = None;
     state.groups.clear();
     state.drawing_live.clear();
     state.image_live.clear();
@@ -187,36 +190,27 @@ pub fn track_preview(app: &App, id: Key, action: Action) {
     state.suppressed = None;
 }
 
-fn cards(
-    app: &App,
-    b: &mut B,
-    c: &mut Col,
-    id: Key,
-    captions: Option<&[&str]>,
-    choices: &[(&str, bool, Action)],
-    mut picture: impl FnMut(&mut B, Option<usize>, Rect),
-) -> Option<usize> {
-    if choices.is_empty() {
-        return None;
-    }
-    let columns = if b.t.text_scale > 1.0 || c.w < b.px(252.0) {
+/// How a set of picture cards lays out in `w`: shared by the cards and the popover that sizes
+/// itself around them.
+struct Metrics {
+    columns: usize,
+    width: f32,
+    picture_height: f32,
+    label_height: f32,
+    /// One row of cards, its gap included.
+    row_height: f32,
+}
+
+fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option<&[&str]>) -> Metrics {
+    let columns = if b.t.text_scale > 1.0 || w < b.px(252.0) {
         1
-    } else if c.w >= b.px(500.0) {
+    } else if w >= b.px(500.0) {
         3
     } else {
         2
     };
-    app.panel
-        .as_ref()
-        .unwrap()
-        .chooser
-        .borrow_mut()
-        .groups
-        .insert(id, columns);
-    let selected = choices.iter().position(|(_, selected, _)| *selected);
-    let count = choices.len() + usize::from(selected.is_none());
     let gap = b.px(10.0);
-    let width = (c.w - (columns - 1) as f32 * gap) / columns as f32;
+    let width = (w - (columns - 1) as f32 * gap) / columns as f32;
     let picture_height = if captions.is_some() {
         (width * 10.0 / 16.0).max(b.px(72.0))
     } else {
@@ -234,11 +228,7 @@ fn cards(
     let caption_lines = captions.map_or(1, |captions| {
         captions
             .iter()
-            .map(|caption| {
-                b.text
-                    .lines(caption, &caption_font, width - b.px(16.0), 2)
-                    .len()
-            })
+            .map(|caption| b.text.lines(caption, &caption_font, width - b.px(16.0), 2).len())
             .max()
             .unwrap_or(1)
             .max(1)
@@ -250,6 +240,35 @@ fn cards(
         + height(b, 17.0 * caption_lines as f32)
         + b.px(8.0)
         + gap;
+    Metrics { columns, width, picture_height, label_height, row_height }
+}
+
+fn cards(
+    app: &App,
+    b: &mut B,
+    c: &mut Col,
+    id: Key,
+    captions: Option<&[&str]>,
+    choices: &[(&str, bool, Action)],
+    mut picture: impl FnMut(&mut B, Option<usize>, Rect),
+) -> Option<usize> {
+    if choices.is_empty() {
+        return None;
+    }
+    let Metrics { columns, width, picture_height, label_height, row_height } =
+        metrics(b, c.w, choices, captions);
+    app.panel
+        .as_ref()
+        .unwrap()
+        .chooser
+        .borrow_mut()
+        .groups
+        .insert(id, columns);
+    let selected = choices.iter().position(|(_, selected, _)| *selected);
+    let count = choices.len() + usize::from(selected.is_none());
+    let gap = b.px(10.0);
+    let title_font = super::controls::font(b, 13.0, 600);
+    let caption_font = super::controls::font(b, 11.0, 400);
     let top = c.y;
     let row_rect = |index: usize| {
         Rect::new(
@@ -393,21 +412,28 @@ fn cards(
     shown
 }
 
-/// A widget's current choice stays compact; its catalog expands in place and folds on pick.
-pub fn current(
-    app: &App,
+/// What a page draws after everything else, so it floats over the page: a chooser's open
+/// catalogue. Drawn last, it paints on top and takes the pointer before what's under it.
+pub type Later<'a> = Vec<Box<dyn FnOnce(&mut B, &mut Col) + 'a>>;
+
+/// A widget's current choice stays compact. Change opens its catalogue as a popover anchored
+/// under it (over it when there's no room below), which `later` draws once the page is done;
+/// picking, Esc or a click outside closes it. Nothing on the page moves.
+#[allow(clippy::too_many_arguments)]
+pub fn current<'a>(
+    app: &'a App,
     b: &mut B,
     c: &mut Col,
+    later: &mut Later<'a>,
     id: Key,
     label: &str,
     choices: &[(&str, bool, Action)],
-    mut picture: impl FnMut(&mut B, Option<usize>, Rect),
+    mut picture: impl FnMut(&mut B, Option<usize>, Rect) + 'a,
 ) {
     let selected = choices.iter().position(|(_, selected, _)| *selected);
     let name = selected.map_or("Custom", |index| choices[index].0);
-    let expanded = app.is_open(id);
     let h = height(b, 68.0);
-    let rect = Rect::new(c.x, c.y, c.w, h);
+    let anchor = Rect::new(c.x, c.y, c.w, h);
     let picture_width = (c.w * 0.37).min(b.px(140.0));
     picture(
         b,
@@ -425,34 +451,79 @@ pub fn current(
         Align::Start,
     );
     // The same trailing secondary button as other Change actions.
-    let label_w = b.measure(if expanded { "Done" } else { "Change" }, &super::controls::font(b, 13.0, 500)).0 + b.px(28.0);
+    let label_w = b.measure("Change", &super::controls::font(b, 13.0, 500)).0 + b.px(28.0);
     let change = Rect::new(c.right() - label_w, c.y + (h - height(b, 32.0)) / 2.0, label_w, height(b, 32.0));
-    super::controls::button(
-        b,
-        change,
-        if expanded { "Done" } else { "Change" },
-        None,
-        false,
-        true,
-        Action::More(id),
-    );
+    super::controls::button(b, change, "Change", None, false, true, Action::Panel(super::Command::Chooser(id, selected.unwrap_or(choices.len()))));
     // Read aloud (and found by search) as what it changes, not just "Change".
     if let Some(hit) = b.list.hits.last_mut() {
         hit.label = format!("Change {label}: {name}").into();
     }
-    c.y = rect.bottom + b.px(6.0);
-    if expanded {
-        let start = b.targets.len();
-        draw(app, b, c, id, b.px(112.0), choices, picture);
-        for target in &mut b.targets[start..] {
-            if target.action != Action::None {
-                target.action = Action::Panel(super::Command::ApplyChoice(
-                    id,
-                    Box::new(target.action.clone()),
-                ));
-            }
+    c.y = anchor.bottom + b.px(6.0);
+    if !app.is_open(id) {
+        return;
+    }
+    let label = label.to_owned();
+    let choices: Vec<(String, bool, Action)> = choices.iter().map(|(n, s, a)| ((*n).to_owned(), *s, a.clone())).collect();
+    later.push(Box::new(move |b: &mut B, c: &mut Col| {
+        let choices: Vec<(&str, bool, Action)> = choices.iter().map(|(n, s, a)| (n.as_str(), *s, a.clone())).collect();
+        popover(app, b, c, id, &label, anchor, &choices, picture);
+    }));
+}
+
+/// The catalogue's popover over the page, `anchor`'s width: a header with Close, then the cards.
+#[allow(clippy::too_many_arguments)]
+fn popover(
+    app: &App,
+    b: &mut B,
+    c: &mut Col,
+    id: Key,
+    label: &str,
+    anchor: Rect,
+    choices: &[(&str, bool, Action)],
+    picture: impl FnMut(&mut B, Option<usize>, Rect),
+) {
+    app.panel.as_ref().unwrap().chooser.borrow_mut().open = Some(id);
+    let viewport = b.clip_rect().unwrap_or(Rect::new(0.0, 0.0, app.size.0 as f32, app.size.1 as f32));
+    // Under everything the popover draws: a click anywhere else closes it.
+    b.hit(key((id, "outside")), viewport, Role::Pane, "", Action::More(id), Behavior::Click);
+    let pad = b.px(14.0);
+    let header = height(b, 36.0);
+    let inner_w = anchor.width() - pad * 2.0;
+    let metrics = metrics(b, inner_w, choices, None);
+    let count = choices.len() + usize::from(!choices.iter().any(|(_, selected, _)| *selected));
+    let cards_h = count.div_ceil(metrics.columns) as f32 * metrics.row_height + b.px(6.0);
+    // The last row's gap below the cards is the popover's bottom padding.
+    let h = pad + header + b.px(6.0) + cards_h + pad - b.px(10.0);
+    let below = anchor.bottom + b.px(6.0);
+    let above = anchor.top - b.px(6.0) - h;
+    let top = if below + h > viewport.bottom && above >= viewport.top { above } else { below };
+    let rect = Rect::new(anchor.left, top, anchor.width(), h);
+    b.elevated(rect, b.px(radius::CARD));
+    b.stroke(rect, b.px(radius::CARD), b.px(1.0), b.p.selected);
+    // Clicks on the popover's own padding don't reach the page or close it.
+    b.hit(key((id, "popover")), rect, Role::Dialog, &format!("Choose {label}"), Action::None, Behavior::Click);
+    text(
+        b,
+        Rect::new(rect.left + pad, rect.top + pad, inner_w - header, header),
+        &format!("Choose {}", label.to_lowercase()),
+        15.0,
+        600,
+        b.p.ink1,
+        Align::Start,
+    );
+    let close = Rect::new(rect.right - pad - header, rect.top + pad, header, header);
+    super::controls::icon_button(b, close, glaze_ui::icons::Icon::Close.into(), &format!("Close {label}"), true, Action::More(id));
+    let mut inner = Col { x: rect.left + pad, y: rect.top + pad + header + b.px(6.0), w: inner_w, view: c.view };
+    let start = b.targets.len();
+    draw(app, b, &mut inner, id, 0.0, choices, picture);
+    // A pick applies and closes the popover in one step.
+    for target in &mut b.targets[start..] {
+        if target.action != Action::None {
+            target.action = Action::Panel(super::Command::ApplyChoice(id, Box::new(target.action.clone())));
         }
     }
+    // The page scrolls to the popover's end when it opens past the page's own.
+    c.y = c.y.max(rect.bottom + b.px(16.0));
 }
 
 /// Starter desktops use a single column when larger type needs room for the contents line.
@@ -555,6 +626,27 @@ pub fn tiles(
         }
     });
     c.y += choices.len().div_ceil(columns) as f32 * row_height;
+}
+
+/// Opens or closes chooser `id`'s popover; opening focuses card `focus` (the current choice).
+pub fn toggle(app: &mut App, id: Key, focus: usize) {
+    if !app.nav.more.remove(&id) {
+        app.nav.more.insert(id);
+        app.input.focus = Some(key((id, focus)));
+    }
+    app.dirty = true;
+}
+
+/// Esc closes an open popover and returns focus to its Change button.
+pub fn close(app: &mut App) -> bool {
+    let Some(id) = app.panel.as_ref().and_then(|panel| panel.chooser.borrow().open) else {
+        return false;
+    };
+    app.nav.more.remove(&id);
+    app.input.focus = Some(key(("panel-button", "Change")));
+    end(app);
+    app.dirty = true;
+    true
 }
 
 /// Arrows browse a chooser; Enter/Space and clicks apply through the existing target action.

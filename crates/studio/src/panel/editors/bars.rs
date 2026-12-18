@@ -170,7 +170,6 @@ fn same_pair(app: &App) -> bool {
 }
 
 fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
-    use crate::settings::Kind;
     let s = crate::settings::Setting::get(id).expect("bar setting");
     if id == "dock_hide" {
         crate::ui::anchor(app, id, c.view, c.y);
@@ -216,8 +215,38 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
         return;
     }
     crate::ui::anchor(app, id, c.view, c.y);
+    let top = c.y;
     let value = bar_value(app, s.path).unwrap_or_else(|| app.value(s));
     let edit = Edit::new(DocId::Bars, bar_path(app, s.path), s.label);
+    // A value of the bar's own (this display's, with several) goes back to the design's.
+    // The file's own value: `App::get` would also see the design's.
+    let own = app
+        .docs
+        .doc(DocId::Bars)
+        .raw
+        .pointer(&edit.path)
+        .is_some_and(|v| !v.is_null())
+        .then(|| Edit::new(DocId::Bars, edit.path.clone(), format!("Reset {}", label.to_lowercase())));
+    bar_control(app, b, c, id, s, label, caption, value, edit);
+    if let Some(edit) = own {
+        crate::panel::controls::reset_mark(b, c, top, label, Action::Unset(edit));
+    }
+}
+
+/// One bar setting's control, at this display's path.
+#[allow(clippy::too_many_arguments)]
+fn bar_control(
+    app: &App,
+    b: &mut B,
+    c: &mut Col,
+    id: &'static str,
+    s: &crate::settings::Setting,
+    label: &str,
+    caption: &str,
+    value: Value,
+    edit: Edit,
+) {
+    use crate::settings::Kind;
     match s.kind {
         Kind::Switch { default } => toggle(
             b,
@@ -600,6 +629,22 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
     if edit.doc != DocId::Studio {
         return false;
     }
+    if let Some(key) = edit.path.strip_prefix("/panel/bar-body/") {
+        let bar = if key == "dock" { Bar::Dock } else { Bar::Top };
+        let ops = match value.as_str() {
+            Some("reset") => ["/transparent", "/background"]
+                .iter()
+                .map(|p| bar_path(app, &format!("/{}/look{p}", bar.key())))
+                .filter(|p| app.docs.doc(DocId::Bars).raw.pointer(p).is_some())
+                .map(|path| crate::docs::Op { doc: DocId::Bars, path, value: None })
+                .collect(),
+            value => value.and_then(Body::parse).map_or_else(Vec::new, |body| body_ops(app, bar, body)),
+        };
+        if !ops.is_empty() {
+            app.apply(&edit.label, ops);
+        }
+        return true;
+    }
     if edit.path.as_ref() == "/panel/dock-hide" {
         if let Ok(mode) = serde_json::from_value::<DockHide>(value.clone()) {
             let (autohide, hide_when_maximized) = mode.flags();
@@ -857,6 +902,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
                 "",
             );
         }
+        background(app, b, c, bar);
         let path = format!("/{}/look/shadow/rest", bar.key());
         let shadow = bar_value(app, &path).unwrap_or(Value::Null);
         let on = shadow.get("color").and_then(Value::as_str) != Some("transparent");
@@ -998,6 +1044,153 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
                 Value::Null,
             ),
         );
+    }
+}
+
+/// A bar's body: no plate (the items straight on the wallpaper), the style's glass, or a flat fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Transparent,
+    Glass,
+    Solid,
+}
+
+impl Body {
+    const ALL: [(Body, &'static str, &'static str); 3] =
+        [(Body::Transparent, "transparent", "Transparent"), (Body::Glass, "glass", "Glass"), (Body::Solid, "solid", "Solid")];
+
+    fn parse(value: &str) -> Option<Body> {
+        Body::ALL.iter().find(|(_, id, _)| *id == value).map(|(body, _, _)| *body)
+    }
+
+    fn id(self) -> &'static str {
+        Body::ALL.iter().find(|(body, _, _)| *body == self).unwrap().1
+    }
+}
+
+/// The bar's own `look` value at `path` (this display's, the bar's, or both bars'), if set.
+fn own_look(app: &App, bar: Bar, path: &str) -> Option<Value> {
+    let path = format!("/{}/look{path}", bar.key());
+    [bar_path(app, &path), path.clone(), path.replacen(&format!("/{}", bar.key()), "", 1)]
+        .iter()
+        .find_map(|p| app.docs.doc(DocId::Bars).raw.pointer(p).filter(|v| !v.is_null()).cloned())
+}
+
+/// Whether the bar's style draws a flat body instead of glass (Solid and Mono have no glass).
+fn flat_style(app: &App, bar: Bar) -> bool {
+    let look = |p: &str| app.docs.doc(DocId::Config).raw.pointer(p).and_then(Value::as_str).map(str::to_owned);
+    own_look(app, bar, "/style")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .or_else(|| look("/look/bars/style").or_else(|| look("/look/style")))
+        .or_else(|| bar_value(app, &format!("/{}/look/style", bar.key())).and_then(|v| v.as_str().map(str::to_owned)))
+        .is_some_and(|style| matches!(style.as_str(), "solid" | "mono"))
+}
+
+/// What the bar draws now, and, when the bar has no choice of its own, the wider setting that
+/// decides it. The order is the shell's (`look_settings::bar`, `bars::look::appearance_layer`):
+/// the bar's own choice, your look's tint, your look's flat style, the shared appearance, the
+/// wallpaper's look, then the bar's design.
+fn body(app: &App, bar: Bar) -> (Body, Option<String>) {
+    let flat = if flat_style(app, bar) { Body::Solid } else { Body::Glass };
+    let from_fill = |fill: &Value| match fill.get("type").and_then(Value::as_str) {
+        Some("none") => Body::Transparent,
+        Some("solid") => Body::Solid,
+        _ => flat,
+    };
+    if let Some(transparent) = own_look(app, bar, "/transparent").and_then(|v| v.as_bool()) {
+        let fill = own_look(app, bar, "/background");
+        return match (transparent, fill) {
+            (true, _) => (Body::Transparent, None),
+            (false, Some(fill)) if from_fill(&fill) == Body::Solid => (Body::Solid, None),
+            (false, _) => (flat, None),
+        };
+    }
+    if let Some(fill) = own_look(app, bar, "/background") {
+        return (from_fill(&fill), None);
+    }
+    let config = |p: &str| app.docs.doc(DocId::Config).raw.pointer(p).filter(|v| !v.is_null());
+    if config("/look/bars/material/tint").or_else(|| config("/look/material/tint")).is_some() {
+        return (flat, Some("Set by your look's tint".into()));
+    }
+    let look_style = config("/look/bars/style").or_else(|| config("/look/style")).and_then(Value::as_str);
+    if own_look(app, bar, "/style").is_none() && matches!(look_style, Some("solid" | "mono")) {
+        let name = if look_style == Some("solid") { "Solid" } else { "Mono" };
+        return (Body::Solid, Some(format!("Set by your look's {name} style")));
+    }
+    let surface = |v: Option<&Value>| match v.and_then(Value::as_str) {
+        Some("none") => Some(Body::Transparent),
+        Some("glass") => Some(flat),
+        Some("solid") => Some(Body::Solid),
+        _ => None,
+    };
+    if let Some(body) = surface(app.docs.doc(DocId::Bars).raw.pointer("/appearance/surface")) {
+        return (body, Some("Set for both bars".into()));
+    }
+    if let Some(i) = app.library.active() {
+        let wallpaper = &app.library.items[i];
+        let theme = crate::panel::saving::theme_value(app, wallpaper);
+        if let Some(body) = surface(theme.pointer("/bars/appearance/surface")) {
+            return (body, Some(format!("Set by {}'s look", wallpaper.name)));
+        }
+    }
+    let design = resolved(app);
+    let look = design.pointer(&format!("/{}/look", bar.key()));
+    let transparent = look.and_then(|l| l.get("transparent")).and_then(Value::as_bool).unwrap_or_else(|| {
+        look.and_then(|l| l.get("background")).is_some_and(|fill| from_fill(fill) == Body::Transparent)
+    });
+    let body = if transparent { Body::Transparent } else { look.and_then(|l| l.get("background")).map_or(flat, from_fill) };
+    (body, Some(format!("Set by the {} design", design_name(app, Some(bar)))))
+}
+
+/// The edits that give the bar `body` of its own, as one undo step. It wins over your look,
+/// the wallpaper's look and the design. Glass and Solid also pick a style that draws them,
+/// when the bar's current one can't (Solid and Mono have no glass).
+fn body_ops(app: &App, bar: Bar, body: Body) -> Vec<crate::docs::Op> {
+    let op = |path: &str, value: Option<Value>| crate::docs::Op {
+        doc: DocId::Bars,
+        path: bar_path(app, &format!("/{}/look{path}", bar.key())),
+        value,
+    };
+    let mut ops = vec![op("/transparent", Some(json!(body == Body::Transparent)))];
+    if body != Body::Transparent {
+        // The style's own body: a colour of its own would hide what the choice means.
+        if app.docs.doc(DocId::Bars).raw.pointer(&bar_path(app, &format!("/{}/look/background", bar.key()))).is_some() {
+            ops.push(op("/background", None));
+        }
+        match (body, flat_style(app, bar)) {
+            (Body::Glass, true) => ops.push(op("/style", Some(json!("liquid")))),
+            (Body::Solid, false) => ops.push(op("/style", Some(json!("solid")))),
+            _ => {}
+        }
+    }
+    ops
+}
+
+/// Background, first in the bar's settings: Transparent, Glass or Solid, showing what the bar
+/// draws now. A quiet line under it names the wider setting deciding it until the bar has a
+/// choice of its own; ↺ hands that choice back.
+fn background(app: &App, b: &mut B, c: &mut Col, bar: Bar) {
+    crate::ui::anchor(app, if bar == Bar::Top { "top_background" } else { "dock_background" }, c.view, c.y);
+    let top = c.y;
+    let (body, decided) = body(app, bar);
+    select(
+        b,
+        c,
+        "Background",
+        json!(body.id()),
+        Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Bar background"),
+        Body::ALL.iter().map(|(_, id, label)| (json!(id), (*label).to_owned())).collect(),
+    );
+    match decided {
+        Some(line) => notice(b, c, &line),
+        // One undo step takes the bar's own choice away: the wider settings decide again.
+        None => crate::panel::controls::reset_mark(
+            b,
+            c,
+            top,
+            "Background",
+            Action::Set(Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Reset background"), json!("reset")),
+        ),
     }
 }
 
@@ -1931,6 +2124,31 @@ mod tests {
                 assert_eq!(bar_value(&app, "/dock/hide_when_maximized"), Some(json!(flags.1)));
             }
         }
+    }
+
+    #[test]
+    fn bar_background_is_one_undo_step_each_and_reset_hands_it_back() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = fixture(&ui, json!({"top":{"look":{"style":"solid"}}}));
+        let choose = |app: &mut App, value: &str| {
+            app.set(&Edit::new(DocId::Studio, "/panel/bar-body/top", "Bar background"), json!(value))
+        };
+        assert!(body(&app, Bar::Top).1.is_some(), "a wider setting decides it at first");
+        let before = app.docs.doc(DocId::Bars).raw.clone();
+        for (value, expected) in [("transparent", Body::Transparent), ("glass", Body::Glass), ("solid", Body::Solid)] {
+            choose(&mut app, value);
+            assert_eq!(body(&app, Bar::Top), (expected, None), "{value}");
+        }
+        // Glass on a solid style picked a glass style; Solid kept it so.
+        assert_eq!(bar_value(&app, "/top/look/style"), Some(json!("solid")));
+        app.run(Action::Undo);
+        assert_eq!(body(&app, Bar::Top), (Body::Glass, None));
+        choose(&mut app, "reset");
+        assert!(body(&app, Bar::Top).1.is_some(), "reset hands the choice back");
+        app.run(Action::Undo);
+        app.run(Action::Undo);
+        app.run(Action::Undo);
+        assert_eq!(app.docs.doc(DocId::Bars).raw, before);
     }
 
     fn fixture(ui: &glaze_ui::Ui, bars: Value) -> App {

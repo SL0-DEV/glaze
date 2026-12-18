@@ -151,15 +151,18 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                     "A still while Windows starts",
                 );
             });
+            crate::ui::anchor(app, "presets", c.view, c.y);
+            crate::panel::presets::view(app, b, c);
             group(b, c, "Your setup", |b, c| {
                 notice(b, c, "Wallpaper, look, bars and widgets in one file, to keep or to move to another PC. Connections stay here.");
                 // Two actions of one kind, side by side.
                 let gap = b.px(8.0);
                 let w = (c.w - gap) / 2.0;
-                let y = c.y + b.px(4.0);
-                button(b, Rect::new(c.x, y, w, b.px(32.0)), "Export…", None, false, true, Action::ExportSetup);
-                button(b, Rect::new(c.x + w + gap, y, w, b.px(32.0)), "Import…", None, false, true, Action::ImportSetup);
-                c.y = y + b.px(32.0) + b.px(10.0);
+                // They grow with Windows' text size, like every other control.
+                let (y, h) = (c.y + b.px(4.0), height(b, 32.0));
+                button(b, Rect::new(c.x, y, w, h), "Export…", None, false, true, Action::ExportSetup);
+                button(b, Rect::new(c.x + w + gap, y, w, h), "Import…", None, false, true, Action::ImportSetup);
+                c.y = y + h + b.px(10.0);
             });
             group(b, c, "Studio", |b, c| {
                 setting(app, b, c, "studio_appearance", "Appearance", "");

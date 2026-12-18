@@ -468,6 +468,20 @@ pub fn health(app: &App) -> Health {
     Health { state, detail, action, label, attention }
 }
 
+/// Paused, off or a stopped part, as the window's page-bar pill: "Paused · Resume" runs the fix.
+/// Draws nothing while all is well.
+pub fn attention(app: &App, b: &mut B, c: &mut Col) {
+    let health = health(app);
+    if !health.attention {
+        return;
+    }
+    let label = format!("{} · {}", health.state, health.label);
+    let h = height(b, 32.0);
+    let w = (b.measure(&label, &ui::font(b, 13.0, 500)).0 + b.px(44.0)).min(c.w);
+    button(b, Rect::new(c.x, c.y, w, h), &label, Some(glyph::ALERT), true, true, health.action);
+    c.y += h + b.px(12.0);
+}
+
 /// Home's first card: the wallpaper on screen, how Glaze is doing, and the one action that
 /// matters right now (Resume, Start, Restart, or Pause when all is well).
 fn status_card(app: &App, b: &mut B, c: &mut Col) {
