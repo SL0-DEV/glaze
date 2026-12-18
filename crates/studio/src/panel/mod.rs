@@ -18,6 +18,7 @@ mod headless_review;
 pub(crate) use measure::{optimize_heap, prepare_frame};
 mod options;
 pub(crate) mod pages;
+pub(crate) mod presets;
 mod peek;
 mod pickers;
 mod saving;
@@ -185,6 +186,10 @@ pub struct State {
     pub theme_errors: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, saving::Failure>>,
     reset_version: std::cell::Cell<Option<(crate::docs::DocId, u64)>>,
     auto_left: std::cell::Cell<Option<bool>>,
+    /// The preset whose row offers Use (Settings › General › Presets).
+    pub preset: std::cell::Cell<Option<usize>>,
+    /// Presets' desktop pictures while their rows are visible, by preset and size.
+    pub preset_pictures: std::cell::RefCell<std::collections::HashMap<(usize, (u32, u32)), std::sync::Arc<glaze_ui::Image>>>,
 }
 
 /// Release temporary page allocations after the previous display list has been replaced.
@@ -212,6 +217,9 @@ pub enum Command {
     Category(Option<String>),
     Search(usize),
     History(usize),
+    /// Selects and previews a preset; `UsePreset` applies it.
+    Preset(usize),
+    UsePreset(usize),
     Restore,
     CancelRestore,
     ClearHistory,
@@ -245,6 +253,8 @@ pub enum Command {
     SameBars,
     FirstRunBack,
     ApplyChoice(u64, Box<Action>),
+    /// Opens or closes a chooser's popover, focusing the given card when it opens.
+    Chooser(u64, usize),
 }
 
 pub fn run(app: &mut App, command: Command) {
@@ -260,6 +270,8 @@ pub fn run(app: &mut App, command: Command) {
             | Command::PickModule(_)
             | Command::SortRow(_, _)
             | Command::SortHandle(_, _)
+            | Command::Chooser(..)
+            | Command::Preset(_)
     );
     match command {
         Command::Builder(command) => crate::builder::run(app, command),
@@ -273,6 +285,7 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::SameBars => editors::same_bars(app),
         Command::FirstRunBack => first_run::back(app),
+        Command::Chooser(id, focus) => choosers::toggle(app, id, focus),
         Command::ApplyChoice(disclosure, action) => {
             app.nav.more.remove(&disclosure);
             choosers::end(app);
@@ -489,6 +502,8 @@ pub fn run(app: &mut App, command: Command) {
         Command::Category(category) => app.panel.as_mut().unwrap().category = category,
         Command::Search(i) => editors::run_search(app, i),
         Command::History(i) => history::select(app, i),
+        Command::Preset(i) => presets::select(app, i),
+        Command::UsePreset(i) => presets::apply(app, i),
         Command::Restore => history::restore(app),
         Command::CancelRestore => history::cancel(app),
         Command::ClearHistory => history::clear(app),
@@ -513,6 +528,9 @@ pub fn run(app: &mut App, command: Command) {
 
 /// Panel shortcuts are resolved before the legacy app's page shortcuts.
 pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) -> bool {
+    // An open chooser popover is the innermost thing Esc can close.
+    if vk == 0x1B && !ctrl && !alt && app.field.is_none() && choosers::close(app) { return true; }
+    if vk == 0x1B && !ctrl && !alt && app.field.is_none() && presets::cancel(app) { app.dirty = true; return true; }
     if colors::on_key(app, vk, ctrl, shift, alt) { return true; }
     if editors::widgets::on_key(app, vk, ctrl, shift, alt) { return true; }
     if choosers::on_key(app, vk, ctrl, shift, alt) { return true; }
@@ -700,7 +718,7 @@ fn edit_bar(b: &mut crate::ui::B, r: Rect, page: Page) -> f32 {
     });
     let hint = Rect::new(tabs.left, tabs.bottom + b.px(6.0), tabs.width(), b.px(20.0));
     let ink = b.p.ink3;
-    controls::text(b, hint, "Alt+Tab and the Windows key are off while you edit · Esc or Done to leave", 11.0, 400, ink, glaze_ui::controls::Align::Start);
+    controls::text(b, hint, "Alt+Tab and the Windows key are off while you edit", 11.0, 400, ink, glaze_ui::controls::Align::Start);
     r.bottom
 }
 
@@ -752,6 +770,10 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
     b.scroll(view, body, app.nav.scroll(view), Action::None, |b, top| {
         let mut c = crate::ui::Col { x, y: top + b.px(24.0), w, view };
         controls::save_banner(app, b, &mut c, page);
+        // The window says it in its page bar; the docked panel has no room there.
+        if !app.panel.as_ref().is_some_and(|state| state.windowed) && page != Page::Root {
+            pages::attention(app, b, &mut c);
+        }
         // Home's status card already says Glaze is off, with Start.
         if !app.system.running() && page != Page::Root {
             controls::notice(b, &mut c, "Changes apply when Glaze starts.");
@@ -912,6 +934,12 @@ pub fn before_action(app: &mut App, action: &Action) {
     {
         let name = crate::library::suggested_name(app.text(&FieldId::AddUrl));
         app.texts.insert(FieldId::AddName, name);
+    }
+    // Leaving the page drops a selected preset (its preview already ended above).
+    if matches!(action, Action::Panel(Command::Open(_) | Command::Back) | Action::Section(_) | Action::Nav(_))
+        && let Some(state) = &app.panel
+    {
+        state.preset.set(None);
     }
     if matches!(
         action,

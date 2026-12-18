@@ -1,0 +1,15 @@
+{
+  "glaze_setup": 1,
+  "name": "Night desk",
+  "summary": "Rain City at midnight, mono and dark, island bars, clock, calendar and system",
+  "config": { "theme": "rain-city-midnight", "look": { "style": "mono", "appearance": "dark" } },
+  "bars": { "version": 1, "preset": "islands" },
+  "widgets": {
+    "version": 1,
+    "instances": [
+      { "instance": "clock-1", "widget": "clock", "monitor": "", "cell": [0, 0], "size": [3, 2] },
+      { "instance": "calendar-1", "widget": "calendar", "monitor": "", "cell": [0, 2], "size": [3, 3] },
+      { "instance": "system-monitor-1", "widget": "system-monitor", "monitor": "", "cell": [0, 5], "size": [3, 2] }
+    ]
+  }
+}

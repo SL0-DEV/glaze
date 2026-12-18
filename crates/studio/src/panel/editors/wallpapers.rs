@@ -382,16 +382,14 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
                 }
             });
         }
-        group(b, c, "Look", |b, c| {
-            notice(
-                b,
-                c,
-                if w.brings_look {
-                    "Brings a look. Your own choices still win."
-                } else {
-                    "Uses your look."
-                },
-            );
+        // A row like every other page's: what decides the look, one click from where it's edited.
+        group(b, c, "", |b, c| {
+            let (value, caption, action) = match (w.brings_look, w.editable()) {
+                (true, true) => ("Its own", "Your own choices still win", Action::Panel(Command::WallpaperLook(i))),
+                (true, false) => ("Its own", "Your own choices still win", open(Page::Look)),
+                (false, _) => ("Yours", "", open(Page::Look)),
+            };
+            row(b, c, None, "Look", value, caption, None, action);
         });
         if w.kind == Some(Kind::App) && w.editable() {
             group(b, c, "App", |b, c| {
