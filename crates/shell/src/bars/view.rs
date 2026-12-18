@@ -785,11 +785,10 @@ fn contents(
             }
         }
         Module::Tray => {
-            for item in model
-                .tray
-                .iter()
-                .filter(|i| i.pinned && i.id != glaze_bars::tray::OVERFLOW)
-            {
+            for item in model.tray.iter().filter(|i| {
+                i.id != glaze_bars::tray::OVERFLOW
+                    && glaze_bars::tray_data::is_pinned(i, &config.tray.pinned)
+            }) {
                 let glyph = item
                     .icon
                     .as_deref()

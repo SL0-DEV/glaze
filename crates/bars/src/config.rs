@@ -1228,7 +1228,7 @@ impl BarsConfig {
         if pinned.clone().any(|p| p.path.trim().is_empty()) {
             bail!("dock.pinned: every item needs a path");
         }
-        crate::flyout_config::validate(&self.launcher, &self.calendar)?;
+        crate::flyout_config::validate(&self.launcher, &self.tray, &self.calendar)?;
         for (name, options) in &self.modules {
             options.validate(name)?;
         }

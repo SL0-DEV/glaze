@@ -171,8 +171,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
     let tray = |id: &str, name: &str| TrayItem {
         id: id.into(),
         name: name.into(),
-        icon: None,
-        pinned: false,
+        ..Default::default()
     };
     let s = 1.0;
     let field = TextField::new(

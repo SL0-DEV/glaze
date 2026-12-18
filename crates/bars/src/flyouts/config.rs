@@ -59,13 +59,17 @@ impl LauncherLayout {
     }
 }
 
-/// `tray`: where the notification-area icons come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// `tray`: where the notification-area icons come from and which ones stay on the bar.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TrayConfig {
     /// Be the tray host (our own `Shell_TrayWnd`) even while the native taskbar is kept. It
     /// always is with `taskbar.mode: hide`, while a tray module is on screen.
     pub host: bool,
+    /// Stable identifiers of tray icons kept directly on the bar (`g<32-hex-guid>`, `<exe>:<uid>`,
+    /// `{GUID}`, or `<exe>`). Empty by default: every tray icon stays in the overflow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
 }
 
 /// `calendar`: the calendar flyout.
@@ -108,11 +112,18 @@ pub struct AudioConfig {
 }
 
 /// Checks the flyout sections of a parsed config.
-pub fn validate(launcher: &LauncherConfig, calendar: &CalendarConfig) -> Result<()> {
+pub fn validate(
+    launcher: &LauncherConfig,
+    tray: &TrayConfig,
+    calendar: &CalendarConfig,
+) -> Result<()> {
     if let Some(pins) = &launcher.pinned
         && pins.iter().any(|p| p.path.trim().is_empty())
     {
         bail!("launcher.pinned: every item needs a path");
+    }
+    if tray.pinned.iter().any(|p| p.trim().is_empty()) {
+        bail!("tray.pinned: every item needs an identifier");
     }
     if calendar.zones.len() > 4 {
         bail!("calendar.zones: at most 4");
@@ -135,11 +146,17 @@ mod tests {
         assert_eq!(config.launcher.layout, LauncherLayout::Win11);
         assert_eq!(config.launcher.pinned, None);
         assert!(!config.tray.host);
+        assert!(config.tray.pinned.is_empty());
         assert!(!config.audio.switch_output);
+        let default_json = serde_json::to_value(&config).unwrap();
+        assert!(
+            default_json["tray"].get("pinned").is_none(),
+            "empty tray.pinned is omitted for backwards compatibility"
+        );
 
         let config = BarsConfig::parse(
             r#"{ "launcher": { "winKey": false, "layout": "dashboard", "pinned": [ { "path": "a.exe" } ] },
-                 "tray": { "host": true },
+                 "tray": { "host": true, "pinned": ["g6da68f0600f14e6e81587f1ffd4f9db9", "steam.exe:1"] },
                  "calendar": { "zones": [ { "zone": "Asia/Tokyo", "label": "Studio" } ], "firstDay": "sunday" },
                  "audio": { "switchOutput": true } }"#,
         )
@@ -147,6 +164,10 @@ mod tests {
         assert!(!config.launcher.win_key);
         assert_eq!(config.launcher.layout, LauncherLayout::Dashboard);
         assert!(config.tray.host);
+        assert_eq!(
+            config.tray.pinned,
+            ["g6da68f0600f14e6e81587f1ffd4f9db9", "steam.exe:1"]
+        );
         assert_eq!(config.calendar.first_day, Some(Weekday::Sunday));
         assert_eq!(config.calendar.zones[0].label.as_deref(), Some("Studio"));
         assert!(config.audio.switch_output);
@@ -163,6 +184,7 @@ mod tests {
             r#"{ "launcher": { "pinned": [ { "path": "" } ] } }"#,
             r#"{ "launcher": { "winkey": true } }"#,
             r#"{ "tray": { "host": "yes" } }"#,
+            r#"{ "tray": { "pinned": [""] } }"#,
             r#"{ "calendar": { "zones": [ { "zone": "" } ] } }"#,
             r#"{ "calendar": { "zones": [ {"zone":"a"}, {"zone":"b"}, {"zone":"c"}, {"zone":"d"}, {"zone":"e"} ] } }"#,
             r#"{ "audio": { "policyConfig": true } }"#,

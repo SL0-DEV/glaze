@@ -1421,6 +1421,99 @@ fn readme_apps(dir: &std::path::Path) -> Vec<Item> {
     items
 }
 
+/// Tray icons stay hidden behind the overflow chevron by default; only icons listed in
+/// `tray.pinned` are drawn on the bar.
+#[test]
+fn tray_hides_icons_by_default_and_shows_only_user_pinned_icons() {
+    let mut ui = Ui::new().unwrap();
+    let mut model = model();
+    let security = providers::tray_data::TrayItem {
+        id: "gba82e2dcf40547adb032cf0faa0e3933".into(),
+        name: "Windows Security".into(),
+        icon: None,
+        pinned: true, // Even a stale pinned flag must not auto-promote onto the bar.
+        guid: Some(0xba82_e2dc_f405_47ad_b032_cf0f_aa0e_3933),
+        exe: Some(r"C:\Windows\System32\SecurityHealthSystray.exe".into()),
+        uid: Some(1),
+    };
+    let bluetooth = providers::tray_data::TrayItem {
+        id: "g6da68f0600f14e6e81587f1ffd4f9db9".into(),
+        name: "Bluetooth Devices".into(),
+        icon: None,
+        pinned: true,
+        guid: Some(0x6da6_8f06_00f1_4e6e_8158_7f1f_fd4f_9db9),
+        exe: Some(r"C:\Windows\explorer.exe".into()),
+        uid: Some(2),
+    };
+    let discord = providers::tray_data::TrayItem {
+        id: "12345:1".into(),
+        name: "Discord".into(),
+        icon: None,
+        pinned: false,
+        guid: None,
+        exe: Some(r"C:\Users\me\AppData\Local\Discord\Discord.exe".into()),
+        uid: Some(1),
+    };
+    model.tray = vec![security.clone(), bluetooth.clone(), discord.clone()];
+
+    // Default config: no tray.pinned -> only the overflow chevron appears on the bar.
+    let mut config = BarsConfig::parse(
+        r#"{"preset":"macos","top":{"left":["start"],"center":[],"right":["tray"]}}"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.top.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    let tray_ids = |cfg: &BarsConfig, ui: &mut Ui| -> Vec<String> {
+        let frame = view::top(1280, cfg, &model, &tokens, 1.0, ui, &mut Default::default(), None);
+        frame
+            .targets
+            .into_iter()
+            .filter_map(|t| match t {
+                Target::Tray(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        tray_ids(&config, &mut ui),
+        vec![providers::tray::OVERFLOW.to_string()],
+        "default tray must show only the overflow chevron"
+    );
+    assert!(
+        model
+            .tray
+            .iter()
+            .all(|i| !providers::tray_data::is_pinned(i, &config.tray.pinned)),
+        "all icons must be unpinned by default"
+    );
+
+    // Pin Bluetooth via toggle_pin and Discord via exe name in config.
+    assert!(providers::tray_data::toggle_pin(&mut config.tray.pinned, &bluetooth));
+    assert!(providers::tray_data::toggle_pin(&mut config.tray.pinned, &discord));
+    assert_eq!(
+        tray_ids(&config, &mut ui),
+        vec![
+            bluetooth.id.clone(),
+            discord.id.clone(),
+            providers::tray::OVERFLOW.to_string(),
+        ]
+    );
+    assert!(!providers::tray_data::is_pinned(&security, &config.tray.pinned));
+
+    // Unpinning returns the bar to chevron-only.
+    assert!(!providers::tray_data::toggle_pin(&mut config.tray.pinned, &bluetooth));
+    assert!(!providers::tray_data::toggle_pin(&mut config.tray.pinned, &discord));
+    assert!(config.tray.pinned.is_empty());
+    assert_eq!(
+        tray_ids(&config, &mut ui),
+        vec![providers::tray::OVERFLOW.to_string()]
+    );
+}
+
 /// Renders the owner's exact top bar layout at 100% and 150% into `GLAZE_OWNER_SHOTS=<dir>`.
 #[test]
 #[ignore = "writes images: GLAZE_OWNER_SHOTS=<dir>"]
@@ -1496,13 +1589,17 @@ fn owner_layout_renders() {
             id: "gba82e2dcf40547adb032cf0faa0e3933".into(),
             name: "Windows Security".into(),
             icon: Some(sec_png),
-            pinned: true,
+            guid: Some(0xba82_e2dc_f405_47ad_b032_cf0f_aa0e_3933),
+            exe: Some(r"C:\Windows\System32\SecurityHealthSystray.exe".into()),
+            ..Default::default()
         },
         providers::tray_data::TrayItem {
             id: "g6da68f0600f14e6e81587f1ffd4f9db9".into(),
             name: "Bluetooth Devices".into(),
             icon: Some(bt_png),
-            pinned: true,
+            guid: Some(0x6da6_8f06_00f1_4e6e_8158_7f1f_fd4f_9db9),
+            exe: Some(r"C:\Windows\explorer.exe".into()),
+            ..Default::default()
         },
     ];
     let mut config = BarsConfig::parse(

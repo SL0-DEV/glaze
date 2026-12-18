@@ -199,8 +199,7 @@ fn live_menu_glass() {
         .map(|i| glaze_bars::tray_data::TrayItem {
             id: i.to_string(),
             name: format!("Tray app {i}"),
-            icon: None,
-            pinned: false,
+            ..Default::default()
         })
         .collect();
     let panel = super::tray::Overflow::with(items);

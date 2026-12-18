@@ -35,9 +35,9 @@ impl Overflow {
     }
 
     /// The overflowing icons: unpinned ones, without the chevron itself.
-    pub fn of(tray: &[TrayItem]) -> Vec<TrayItem> {
+    pub fn of(tray: &[TrayItem], pinned: &[String]) -> Vec<TrayItem> {
         tray.iter()
-            .filter(|i| !i.pinned && i.id != OVERFLOW)
+            .filter(|i| i.id != OVERFLOW && !glaze_bars::tray_data::is_pinned(i, pinned))
             .cloned()
             .collect()
     }
@@ -152,7 +152,7 @@ impl Panel for Overflow {
     }
 
     fn refresh(&mut self, cx: &mut Cx) -> bool {
-        let items = Self::of(cx.bars.tray());
+        let items = Self::of(cx.bars.tray(), &cx.bars.config().tray.pinned);
         if items == self.items {
             return false;
         }

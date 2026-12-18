@@ -81,6 +81,7 @@ enum Command {
     Launch(String),
     Pin(Pinned),
     Unpin(String),
+    UnpinTray(providers::tray_data::TrayItem),
     EmptyTrash,
 }
 struct JumpPending {
@@ -1019,6 +1020,40 @@ impl Bars {
         &self.services.model.tray
     }
 
+    /// Toggles whether `item` is kept on the bar (`tray.pinned` in `bars.json`) and returns its
+    /// new pinned state. Applies immediately to live bars and persists atomically.
+    pub fn toggle_tray_pin(&mut self, item: &providers::tray_data::TrayItem) -> bool {
+        let pinned = providers::tray_data::toggle_pin(&mut self.config.tray.pinned, item);
+        for bar in &mut self.bars {
+            bar.config.tray.pinned = self.config.tray.pinned.clone();
+            bar.dirty = true;
+        }
+        let pins = self.config.tray.pinned.clone();
+        let edited = config::path().and_then(|p| {
+            config::edit(&p, |root| {
+                if pins.is_empty() {
+                    if let Some(tray) = root.get_mut("tray").and_then(|v| v.as_object_mut()) {
+                        tray.remove("pinned");
+                        if tray.is_empty() {
+                            root.remove("tray");
+                        }
+                    }
+                } else {
+                    root.entry("tray")
+                        .or_insert_with(|| serde_json::json!({}))
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("pinned".into(), serde_json::to_value(&pins).unwrap());
+                }
+            })
+        });
+        if let Err(e) = edited {
+            log::warn!("saving tray pins: {e:#}");
+        }
+        self.config_changed();
+        pinned
+    }
+
     /// Clicks tray icon `id` from outside a bar (the overflow flyout) as a bar click would;
     /// `anchor` is the icon's screen rectangle.
     pub fn click_tray(&self, id: &str, button: Button, point: (i32, i32), anchor: Rect) {
@@ -1810,6 +1845,25 @@ impl Bars {
                     if input == Trigger::Left {
                         flyouts::open(flyouts::Kind::TrayOverflow, anchor, &monitor);
                     }
+                } else if input == Trigger::Right && shift_held() {
+                    if let Some(item) = self
+                        .services
+                        .model
+                        .tray
+                        .iter()
+                        .find(|t| t.id == id)
+                        .cloned()
+                    {
+                        self.open_menu(
+                            ui,
+                            vec![
+                                Entry::action("Move to hidden icons", Command::UnpinTray(item))
+                                    .with_icon(glaze_ui::MenuIcon::Glyph('\u{E718}')),
+                            ],
+                            point,
+                            &self.bars[index].tokens.menu(&ui.text),
+                        );
+                    }
                 } else if self.services.tray_host.active() {
                     self.services.tray_host.click(
                         id,
@@ -2096,6 +2150,11 @@ impl Bars {
             }),
             Command::Unpin(path) => {
                 self.edit_pins(|pins| pins.retain(|p| !p.path.eq_ignore_ascii_case(&path)))
+            }
+            Command::UnpinTray(item) => {
+                if providers::tray_data::is_pinned(&item, &self.config.tray.pinned) {
+                    self.toggle_tray_pin(&item);
+                }
             }
         }
     }
@@ -2513,6 +2572,13 @@ impl Drop for Bars {
             log::error!("restoring native taskbar: {e:#}");
         }
     }
+}
+
+/// Whether Shift was held when the current input message was generated.
+pub(crate) fn shift_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+    // SAFETY: read-only query of the thread's message-queue keyboard state.
+    unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
 }
 
 fn trigger(button: Button) -> Trigger {
