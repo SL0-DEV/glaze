@@ -16,7 +16,7 @@
     "family": "mono",
     "radius": 0,
     "items": { "radius": 6 },
-    "indicator": { "running": "#ffffff66", "active": "accent", "attention": "#ffcc4d" }
+    "indicator": { "running": "var(--t2)", "active": "accent" }
   },
   "animation": { "duration": 160, "curve": "snappy", "bar": { "style": "slide" }, "open": { "style": "pop", "duration": 140 } }
 }

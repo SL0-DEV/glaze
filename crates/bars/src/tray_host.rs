@@ -103,6 +103,9 @@ const NOTIFY_CLASS: PCWSTR = w!("TrayNotifyWnd");
 const WM_HOST_COMMAND: u32 = WM_APP + 40;
 /// How long a forward to Explorer may take (a hung Explorer must not hang the apps, or us).
 const FORWARD_TIMEOUT_MS: u32 = 10;
+/// App-bar reservations (`ABM_NEW`, `ABM_REMOVE`, `ABM_QUERYPOS`, `ABM_SETPOS`) trigger Explorer
+/// work-area recalculations and `SPI_SETWORKAREA` broadcasts, which routinely exceed 10 ms.
+const APPBAR_FORWARD_TIMEOUT_MS: u32 = 250;
 /// ABORTIFHUNG alone still dispatches incoming sent messages while waiting. A callback can
 /// recursively relay to Explorer, extending a 10 ms wait across the entire nested chain.
 const FORWARD_FLAGS: SEND_MESSAGE_TIMEOUT_FLAGS =
@@ -1272,7 +1275,17 @@ fn on_appbar(wparam: WPARAM, mut bytes: Vec<u8>) -> LRESULT {
             rehomed_appbar(wparam, &mut bytes, message, explorer)
         }
         _ => {
-            let result = forward_copydata(wparam, COPYDATA_APPBAR, &bytes);
+            let result = explorer()
+                .and_then(|explorer| {
+                    copydata_to(
+                        explorer,
+                        wparam,
+                        COPYDATA_APPBAR,
+                        &bytes,
+                        APPBAR_FORWARD_TIMEOUT_MS,
+                    )
+                })
+                .unwrap_or(LRESULT(0));
             // State changes, registrations and removals may replace an auto-hide owner.
             if matches!(message.message, ABM_SETSTATE | 1 | 8 | 12) {
                 invalidate_explorer_queries();
@@ -1303,9 +1316,13 @@ fn rehomed_appbar(
             return LRESULT(0);
         }
         tray_data::retarget_appbar(bytes, ours.0 as usize as u64, explorer.pid);
-        let Some(result) =
-            copydata_to(explorer, wparam, COPYDATA_APPBAR, bytes, FORWARD_TIMEOUT_MS)
-        else {
+        let Some(result) = copydata_to(
+            explorer,
+            wparam,
+            COPYDATA_APPBAR,
+            bytes,
+            APPBAR_FORWARD_TIMEOUT_MS,
+        ) else {
             // Explorer may still open the block once it gets to the message: it stays (a leak of
             // one small block beats Explorer reading freed memory).
             let _ = SHUnlockShared(theirs);

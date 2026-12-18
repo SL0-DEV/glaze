@@ -31,6 +31,24 @@ impl Edge {
     }
 }
 
+/// Resolves a bar's screen band from its monitor rectangle (never `monitor.work`, which may
+/// already exclude this bar's own reservation). Keeps Explorer's `granted` band when available,
+/// otherwise falls back to `monitor`'s edge so failed registrations or auto-hide never double-offset.
+pub fn resolve_band(monitor: Rect, edge: Edge, thickness: i32, granted: Option<Rect>) -> Rect {
+    granted.unwrap_or_else(|| settle(monitor, edge, thickness))
+}
+
+/// Registers an app bar with `add`; if Explorer refuses (for example because a timed-out prior
+/// forward left this HWND registered), clears the stale entry with `remove` and retries once so
+/// re-registration converges instead of failing permanently.
+fn register_converging(mut add: impl FnMut() -> bool, mut remove: impl FnMut()) -> bool {
+    if add() {
+        return true;
+    }
+    remove();
+    add()
+}
+
 /// Keeps `thickness` px of `rect` on its `edge` side. Proposes a band from a monitor's rect, and
 /// settles what `ABM_QUERYPOS` returns: the system moves the outer side past other app bars (the
 /// taskbar, our other bars), and we keep our thickness from there.
@@ -113,14 +131,7 @@ pub struct AppBar {
 impl AppBar {
     /// Registers `hwnd`; Explorer sends it `callback` with an `ABN_*` code in `wParam`.
     pub fn register(hwnd: HWND, edge: Edge, callback: u32) -> Option<Self> {
-        let mut data = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: hwnd,
-            uCallbackMessage: callback,
-            ..Default::default()
-        };
-        // SAFETY: `data` is a valid APPBARDATA for our own window.
-        let ok = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
+        let ok = register_hwnd(hwnd, callback);
         if !ok {
             log::warn!("couldn't register an app bar (is Explorer running?)");
         }
@@ -173,14 +184,7 @@ impl AppBar {
             self.band = None;
         }
         if !self.registered {
-            let mut data = APPBARDATA {
-                cbSize: size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                uCallbackMessage: self.callback,
-                ..Default::default()
-            };
-            // SAFETY: re-registers our live window, including retries after Explorer refused it.
-            self.registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
+            self.registered = register_hwnd(self.hwnd, self.callback);
             if !self.registered {
                 return None;
             }
@@ -221,6 +225,30 @@ impl AppBar {
         self.band
             .is_some_and(|band| !work_excludes_band(work, band, self.edge))
     }
+}
+
+/// Registers `hwnd` with Explorer, removing any stale registration for `hwnd` and retrying once
+/// if `ABM_NEW` initially fails.
+fn register_hwnd(hwnd: HWND, callback: u32) -> bool {
+    let mut add_data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        uCallbackMessage: callback,
+        ..Default::default()
+    };
+    let mut remove_data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        ..Default::default()
+    };
+    register_converging(
+        // SAFETY: `add_data` is a valid APPBARDATA for our own live window.
+        || unsafe { SHAppBarMessage(ABM_NEW, &mut add_data) } != 0,
+        // SAFETY: removes only our own HWND's stale registration; the window stays alive.
+        || unsafe {
+            SHAppBarMessage(ABM_REMOVE, &mut remove_data);
+        },
+    )
 }
 
 /// Other bars may shrink the work area further. Only intrusion into our band is a loss.
@@ -329,6 +357,70 @@ mod tests {
         let queried = rect(0, 32, 2560, 1408);
         assert_eq!(settle(queried, Edge::Left, 64), rect(0, 32, 64, 1408));
         assert_eq!(settle(queried, Edge::Top, -5), rect(0, 32, 2560, 0));
+    }
+
+    #[test]
+    fn resolve_band_anchors_to_monitor_rect_never_work_area() {
+        // Two 2560x1440 monitors where Windows' work area already excludes a 40 px top bar.
+        for monitor in [SCREEN, LEFT_SCREEN] {
+            let work_with_top_reserved = rect(
+                monitor.x,
+                monitor.y + 40,
+                monitor.width,
+                monitor.height - 40,
+            );
+            // Fallback must come from monitor.rect (not work_with_top_reserved, which would place
+            // the top bar at monitor.y + 40 and leave a strip of wallpaper above it).
+            assert_eq!(
+                resolve_band(monitor, Edge::Top, 40, None),
+                rect(monitor.x, monitor.y, monitor.width, 40)
+            );
+            assert_ne!(
+                resolve_band(monitor, Edge::Top, 40, None),
+                settle(work_with_top_reserved, Edge::Top, 40)
+            );
+            let granted = rect(monitor.x, monitor.y, monitor.width, 40);
+            assert_eq!(resolve_band(monitor, Edge::Top, 40, Some(granted)), granted);
+        }
+    }
+
+    #[test]
+    fn reregistration_clears_a_stale_hwnd_entry_and_converges() {
+        use std::cell::Cell;
+        // Simulate Explorer refusing ABM_NEW because this HWND is already registered.
+        let explorer_registered = Cell::new(true);
+        let mut adds = 0;
+        let mut removes = 0;
+        let ok = register_converging(
+            || {
+                adds += 1;
+                if explorer_registered.get() {
+                    false
+                } else {
+                    explorer_registered.set(true);
+                    true
+                }
+            },
+            || {
+                removes += 1;
+                explorer_registered.set(false);
+            },
+        );
+        assert!(ok);
+        assert_eq!((adds, removes), (2, 1));
+        assert!(explorer_registered.get());
+
+        // When Explorer truly refuses (e.g. down), it fails after one cleanup attempt.
+        let mut down_adds = 0;
+        let mut down_removes = 0;
+        assert!(!register_converging(
+            || {
+                down_adds += 1;
+                false
+            },
+            || down_removes += 1,
+        ));
+        assert_eq!((down_adds, down_removes), (2, 1));
     }
 
     #[test]

@@ -31,12 +31,6 @@
     "noise": 0.012,
     "radius": 20,
     "corners": "round",
-    "border": {
-      "rest": {
-        "width": 1,
-        "color": "#ffffff2e"
-      }
-    },
     "shadow": {
       "rest": {
         "y": 1,
@@ -54,11 +48,6 @@
     },
     "items": {
       "radius": 10
-    },
-    "indicator": {
-      "running": "text",
-      "active": "text",
-      "attention": "#ff9f0a"
     }
   },
   "animation": {

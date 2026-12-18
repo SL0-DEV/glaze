@@ -250,15 +250,7 @@ impl Bar {
         }) as f32
             * bar.scale())
         .round() as i32;
-        bar.band = appbar::settle(
-            if autohide {
-                bar.monitor.work
-            } else {
-                bar.monitor.rect
-            },
-            edge(kind, &bar.config),
-            thickness,
-        );
+        bar.band = appbar::settle(bar.monitor.rect, edge(kind, &bar.config), thickness);
         Ok(bar)
     }
 
@@ -515,11 +507,12 @@ impl Bar {
             .as_mut()
             .and_then(|r| r.try_reserve(self.monitor.rect, thickness));
         self.reserved = granted.is_some() || self.auto_hides();
-        self.band = if let Some(band) = granted {
-            band
-        } else {
-            appbar::settle(self.monitor.work, edge(self.kind, &self.config), thickness)
-        };
+        self.band = appbar::resolve_band(
+            self.monitor.rect,
+            edge(self.kind, &self.config),
+            thickness,
+            granted,
+        );
         self.dirty = true;
     }
     pub fn reveal(&mut self, now: Instant) {
@@ -901,7 +894,11 @@ impl Bar {
                 0.0,
             ));
             let crop = if self.kind == BarKind::Top {
-                body.inflate(self.tokens.shadow_outset(self.scale()).max(1.0))
+                body.inflate(
+                    self.tokens
+                        .shadow_outset(self.scale())
+                        .max((4.0 * self.scale()).ceil()),
+                )
             } else {
                 Rect::new(0.0, 0.0, self.frame.size.0 as f32, self.frame.size.1 as f32)
             };
@@ -1199,6 +1196,49 @@ mod tests {
     use glaze_ui::glass::{Backdrop, Shape};
     use windows::Win32::Foundation::HWND;
     struct Available;
+
+    #[test]
+    fn top_bar_stays_at_monitor_edge_even_when_work_area_already_reserves_its_band() {
+        let mut config = BarsConfig::parse(
+            r#"{"top":{"enabled":true,"layout":"floating","height":32,"margin":4,"hide_when_maximized":true}}"#,
+        )
+        .unwrap();
+        config.resolve(Vec::new);
+        let tokens = Tokens::resolve(
+            &config.top.look,
+            &Default::default(),
+            &glaze_bars::accent::read(),
+        );
+        // Two 2560x1440 monitors whose work area already excludes the 40 px top band.
+        for x in [0, -2560] {
+            let monitor = Monitor {
+                device: format!("DISPLAY_{x}"),
+                dpi: 96,
+                primary: x == 0,
+                rect: DesktopRect {
+                    x,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                },
+                work: DesktopRect {
+                    x,
+                    y: 40,
+                    width: 2560,
+                    height: 1400,
+                },
+            };
+            let mut bar = Bar::new(BarKind::Top, config.clone(), monitor, tokens.clone(), false).unwrap();
+            assert_eq!(bar.band, DesktopRect { x, y: 0, width: 2560, height: 40 });
+            // Auto-hide (maximized) drops the reservation and falls back without SHAppBarMessage;
+            // band must remain anchored to monitor.rect.y (0), never monitor.work.y (40).
+            bar.maximized.active = true;
+            bar.reserve();
+            assert_eq!(bar.band, DesktopRect { x, y: 0, width: 2560, height: 40 });
+            bar.frame.size = (2560, 40);
+            assert_eq!(bar.origin(), (x, 0));
+        }
+    }
 
     #[test]
     fn always_hidden_dock_reveals_over_filled_windows_and_hides_one_second_after_leaving() {

@@ -39,12 +39,6 @@
     "saturation": 1.9,
     "noise": 0.01,
     "radius": 18,
-    "border": {
-      "rest": {
-        "width": 1,
-        "color": "#ffffff2e"
-      }
-    },
     "shadow": {
       "rest": {
         "y": 1,

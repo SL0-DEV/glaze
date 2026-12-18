@@ -10,14 +10,8 @@
     "tint": 0.48,
     "saturation": 1.45,
     "noise": 0.02,
-    "radius": 14,
+    "radius": 18,
     "corners": "squircle",
-    "border": {
-      "rest": {
-        "width": 1,
-        "color": "#ffffff1f"
-      }
-    },
     "shadow": {
       "rest": {
         "y": 2,
@@ -29,13 +23,7 @@
       "highlight": 0.3
     },
     "items": {
-      "radius": 8,
-      "hover": {
-        "background": "#ffffff1a"
-      },
-      "active": {
-        "background": "#ffffff29"
-      }
+      "radius": 10
     }
   },
   "animation": {

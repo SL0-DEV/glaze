@@ -487,6 +487,16 @@ pub fn explorer_tray() -> Option<HWND> {
         })
 }
 
+/// Explorer's primary taskbar identity `(hwnd, pid)`, used to distinguish a real Explorer restart
+/// or taskbar rebuild from a self-sent or third-party `TaskbarCreated` broadcast.
+pub fn explorer_identity() -> Option<(isize, u32)> {
+    let hwnd = explorer_tray()?;
+    let mut pid = 0;
+    // SAFETY: read-only query on the Explorer taskbar window found just now.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some((hwnd.0 as isize, pid))
+}
+
 /// Every top-level window of `class` that `explorer.exe` owns.
 fn explorer_windows(class: PCWSTR) -> Vec<HWND> {
     let mut found = Vec::new();

@@ -8,8 +8,7 @@
   "counter": false,
   "look": {
     "family": "mono",
-    "background": { "type": "none" },
-    "indicator": { "running": "#ffffff8c", "active": "#ffffff", "attention": "#ffcc4d" }
+    "background": { "type": "none" }
   },
   "animation": { "duration": 200, "curve": "smooth", "bar": { "style": "fade" }, "open": { "style": "pop", "duration": 150 } }
 }
