@@ -47,7 +47,8 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
             ModuleRef::Builtin(module) => match module {
                 Module::Start => "Launcher",
                 Module::Search => "Search",
-                Module::Clock | Module::Notifications => "Notifications",
+                Module::Clock => "Calendar",
+                Module::Notifications => "Notifications",
                 Module::Quick => "Quick settings",
                 Module::Network | Module::NetworkSpeed if fluent => "Quick settings",
                 Module::Network | Module::NetworkSpeed => "Wi-Fi",

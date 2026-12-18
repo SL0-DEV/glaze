@@ -1856,7 +1856,8 @@ fn default_click(app: &App, id: &str, bar: Bar) -> &'static str {
     match id {
         "start" => "Start menu",
         "search" => "Search",
-        "clock" | "notifications" => "Notifications",
+        "clock" => "Calendar",
+        "notifications" => "Notifications",
         "quick" => "Quick settings",
         "network" | "volume" | "battery" if grouped => "Quick settings",
         "network" => "Wi-Fi",

@@ -508,6 +508,65 @@ fn monitor() -> Monitor {
     }
 }
 
+/// One click on a bar module, as the live path sees it: at the button press a shown flyout
+/// loses the foreground to the bar and closes; the bar arms the click on a press (Windows reports
+/// a quick second press as a double click); the release requests the flyout. The loop settles
+/// after each pass, first with the button down, then up.
+fn click(toggle: &mut super::Toggle, open: &mut Option<Kind>, kind: Kind, double: bool) {
+    if let Some(shown) = open.take() {
+        toggle.deactivated(shown);
+    }
+    let p = glaze_ui::Pointer {
+        at: Point::new(4.0, 4.0),
+        screen: (4, 4),
+    };
+    let down = if double {
+        crate::bars::double_click(p, glaze_ui::Button::Left, false)
+    } else {
+        glaze_ui::Event::Press(p, glaze_ui::Button::Left)
+    };
+    let armed = matches!(down, glaze_ui::Event::Press(..));
+    toggle.settle(|| true);
+    if armed {
+        match toggle.request(*open, kind) {
+            super::Step::Show => *open = Some(kind),
+            super::Step::Close => *open = None,
+            super::Step::Nothing => {}
+        }
+    }
+    toggle.settle(|| false);
+}
+
+#[test]
+fn every_click_on_a_module_toggles_its_flyout() {
+    let mut toggle = super::Toggle::default();
+    let mut open = None;
+    // The reported sequence: open, close, then a quick third click (a double click to Windows)
+    // that did nothing; and quick pairs after it.
+    for (n, double) in [false, false, true, false, true, false, true].into_iter().enumerate() {
+        click(&mut toggle, &mut open, Kind::Notifications, double);
+        let expected = (n % 2 == 0).then_some(Kind::Notifications);
+        assert_eq!(open, expected, "click {}", n + 1);
+    }
+    // A click elsewhere closes it (no request follows); the next click on the module opens it
+    // at once, however soon.
+    click(&mut toggle, &mut open, Kind::Calendar, false);
+    toggle.deactivated(Kind::Calendar);
+    open = None;
+    toggle.settle(|| false);
+    click(&mut toggle, &mut open, Kind::Calendar, false);
+    assert_eq!(open, Some(Kind::Calendar));
+    // A click on another module switches in one click.
+    click(&mut toggle, &mut open, Kind::Quick, false);
+    assert_eq!(open, Some(Kind::Quick));
+    // Win+N toggles with no deactivation in between.
+    assert_eq!(toggle.request(None, Kind::Notifications), super::Step::Show);
+    assert_eq!(
+        toggle.request(Some(Kind::Notifications), Kind::Notifications),
+        super::Step::Close
+    );
+}
+
 #[test]
 fn flyouts_open_under_their_module_and_stay_in_the_work_area() {
     let m = monitor();
@@ -523,9 +582,16 @@ fn flyouts_open_under_their_module_and_stay_in_the_work_area() {
         place(Kind::Quick, (340, 500), quick, &m, 1.0, true),
         (-8 - 340, 48)
     );
-    // Notifications hug the right edge; the launcher is centred high on the screen.
+    // Notifications open under the bell like the rest; Win+N's corner anchor keeps them at the
+    // right edge. The launcher is centred high on the screen.
+    let bell = glaze_ui::Rect::new(-1000.0, 8.0, 40.0, 32.0);
     assert_eq!(
-        place(Kind::Notifications, (380, 900), clock, &m, 1.0, true).0,
+        place(Kind::Notifications, (380, 900), bell, &m, 1.0, true),
+        (-980 - 190, 48)
+    );
+    let corner = glaze_ui::Rect::new(-1.0, 47.0, 1.0, 1.0);
+    assert_eq!(
+        place(Kind::Notifications, (380, 900), corner, &m, 1.0, true).0,
         -8 - 380
     );
     assert_eq!(

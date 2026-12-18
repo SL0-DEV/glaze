@@ -1338,7 +1338,14 @@ impl Bars {
             Event::Move(p) => Event::Move(map(p)),
             Event::Press(p, b) => Event::Press(map(p), b),
             Event::Release(p, b) => Event::Release(map(p), b),
-            Event::DoubleClick(p, b) => Event::DoubleClick(map(p), b),
+            Event::DoubleClick(p, b) => {
+                let p = map(p);
+                let tray_icon = matches!(
+                    self.bars[index].frame.target(p.at),
+                    Some((_, Target::Tray(tray))) if tray != providers::tray::OVERFLOW
+                );
+                double_click(p, b, tray_icon)
+            }
             Event::Wheel(p, d) => Event::Wheel(map(p), d),
             e => e,
         };
@@ -1528,6 +1535,7 @@ impl Bars {
                     }
                 }
             }
+            // Only a tray icon's: every other double click arrives as a press.
             Event::DoubleClick(p, Button::Left) => {
                 if let Some((_, Target::Tray(tray))) = self.bars[index].frame.target(p.at)
                     && tray != providers::tray::OVERFLOW
@@ -1735,10 +1743,10 @@ impl Bars {
                 }
                 let flyout = match (module, input) {
                     (Module::Start, Trigger::Left) => Some(flyouts::Kind::Launcher),
-                    (Module::Clock | Module::Notifications, Trigger::Left) => {
+                    (Module::Clock, Trigger::Left) => Some(flyouts::Kind::Calendar),
+                    (Module::Clock, Trigger::Middle) | (Module::Notifications, Trigger::Left) => {
                         Some(flyouts::Kind::Notifications)
                     }
-                    (Module::Clock, Trigger::Middle) => Some(flyouts::Kind::Calendar),
                     (Module::Quick, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Network | Module::NetworkSpeed, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
@@ -2530,6 +2538,17 @@ fn load_config() -> Result<BarsConfig> {
     }
     config.resolve(services::default_pins);
     Ok(config)
+}
+
+/// A double click as the bars take it. Windows reports a quick second press as a double click,
+/// with no press before it: a left one is a press like any other, so every click on a module
+/// toggles its flyout, except on a tray icon (`tray_icon`), which takes the double click itself.
+pub(crate) fn double_click(p: glaze_ui::Pointer, button: Button, tray_icon: bool) -> Event {
+    if button == Button::Left && !tray_icon {
+        Event::Press(p, button)
+    } else {
+        Event::DoubleClick(p, button)
+    }
 }
 
 /// Only flyout modules speculate a capture, never ordinary app/volume-wheel clicks.
