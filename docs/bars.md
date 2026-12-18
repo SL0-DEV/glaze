@@ -337,9 +337,14 @@ warning per process. Image app icons are retained. There is no CSS renderer or D
 
 ## Geometry and input
 
-Top layouts are strip, floating and islands (`|` separates groups). Width accepts full, auto, DIPs
-or a percentage. The bar may sit on the top or bottom edge. Dock layouts are floating (icons) and
-taskbar (full edge, left/right modules and optional window titles), on any of the four edges.
+Top layouts are strip, floating and islands (`|` separates groups). On strip and floating bars,
+every module shares one horizontal padding rhythm (whether icon or text), and each `|` group break
+draws a modest centered hairline divider; on islands, each group becomes its own island pill.
+Separators next to hidden or empty modules (such as a single virtual desktop, empty window title,
+or empty language), adjacent separators, and zone-edge separators collapse automatically. Width
+accepts full, auto, DIPs or a percentage. The bar may sit on the top or bottom edge. Dock layouts
+are floating (icons) and taskbar (full edge, left/right modules and optional window titles), on any
+of the four edges.
 
 The visible bars **float over the wallpaper**. Each non-auto-hiding bar keeps a separate app-bar
 reservation (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`); its full band includes margins, so maximized
@@ -375,7 +380,7 @@ serialized command envelope.
 | window | Focused window title (WinEvent-driven, hidden on bare desktop); ellipsizes cleanly on narrow bars |
 | clock | Minute-aligned date/time; click opens notifications (including calendar), middle-click opens calendar |
 | media | SMTC title/artist; click play/pause, middle-click next, wheel previous/next |
-| tray | Promoted icons and overflow; callbacks retain the icon's screen anchor |
+| tray | Overflow chevron by default plus any icons listed in `tray.pinned`; callbacks retain the icon's screen anchor |
 | network | Wi-Fi / ethernet / offline; click opens Wi-Fi (or quick settings for Fluent), middle-click opens network settings |
 | network-speed | Download/upload rates via `GetIfTable2`, sampled on the service tick every two seconds only while shown; click opens Wi-Fi/quick settings, middle-click opens network settings |
 | volume | Level/mute; click mixer, middle mute, wheel +/-4% |
@@ -384,15 +389,17 @@ serialized command envelope.
 | power | Windows power menu |
 | stats | CPU/RAM with icon and semantic load tints, sampled every two seconds while shown; click Task Manager |
 | language | Current keyboard language/layout; opens Windows' layout switcher |
-| notifications | Retained Windows toast count in a compact monochrome pill; opens the notification center |
+| notifications | Kit bell icon with retained Windows toast count in a compact monochrome pill; opens the notification center |
 | t3, obs, docker, tailscale | Optional shared native integration providers; [settings and qualification gates](integrations.md) |
 | custom:<id> | Bounded command output, with configured click actions |
 
 Clock tokens: `dddd ddd d dd MMMM MMM MM M yyyy yy HH H hh h mm ss tt`; `'literal'` and doubled
 quotes work. Windows NLS supplies localized names/periods. A missing top format gets the existing
 `ddd d MMM  HH:mm` default; a missing dock format follows Windows' regional short time/date.
-Seconds are opt-in and change the deadline to the next second. There is no sub-minute timer for a
-minute clock.
+Seconds are opt-in: setting `clock.seconds: true` augments any minute-only format (including a
+preset's `HH:mm`) by inserting `:ss` after `mm` (leaving date-only formats unchanged) and moves the
+timer deadline to the next second. There is no sub-minute timer for a minute clock. Time always
+renders in bold primary ink; an accompanying date segment renders in secondary ink.
 
 `modules.<name>.click` binds left, middle, right, wheelUp or wheelDown to an action. `default` uses
 the module's behavior; `none` consumes the input. Supported built-ins remain start, search,
@@ -434,11 +441,32 @@ when none exist. Shortcut identity, app names and icons are resolved on the exis
 ## Tray and Windows providers
 
 With `taskbar.mode: hide` or `tray.host`, the existing native tray host receives real
-`Shell_NotifyIcon` messages, preserves Windows' promotion/order settings, forwards Explorer's app-bar
-traffic and dispatches each icon's versioned callbacks. Otherwise the existing UI Automation provider
-reads Explorer's tray. Icon lists follow native notifications and UI Automation events. The
+`Shell_NotifyIcon` messages, preserves Windows' icon ordering (`UIOrderList`), forwards Explorer's
+app-bar traffic and dispatches each icon's versioned callbacks. Otherwise the existing UI Automation
+provider reads Explorer's tray. Icon lists follow native notifications and UI Automation events. The
 existing tray host retains its three-second z-order/rejoin check (one window lookup); it runs only
 while a tray module is shown. Explorer restart reattaches it and reapplies reservations/taskbar settings after settling.
+
+All tray icons start hidden behind the overflow chevron by default — Windows' own `IsPromoted`
+setting does not promote icons onto Glaze's bar. Users opt icons onto the bar with the additive,
+default-empty `tray.pinned` list in `bars.json` (omitted when empty so existing files stay
+compatible with older readers). Each entry matches case-insensitively by canonical key
+(`g<32-hex>` for GUID icons, `<exe>:<uid>` for non-GUID icons), `{GUID}` / dashed GUID / `guid:...`,
+or bare executable filename (`onedrive.exe`). Icons can be pinned and unpinned directly from the
+overflow panel via its header pin toggle or Shift+left-click, and pinned bar icons can be returned
+to overflow via Shift+right-click -> "Move to hidden icons".
+
+Well-known Windows system tray icons (Bluetooth, Windows Security, Safely Remove Hardware, OneDrive,
+Location, Voice Access / microphone, Windows Update, Touch Keyboard, Volume, Network, Battery,
+Notifications, Accessibility keys, Task Manager and Print Queue) render using Glaze's monochrome kit
+icons on both the bar and the overflow, identified strictly by notify-icon GUID, owning executable
+name or Explorer icon ID (never localized tooltip text). State-bearing icons (Windows Security,
+OneDrive and Windows Update) inspect their original bitmap for amber warning or red error badges and
+tint with the theme's `warning` or `destructive` semantic tokens. Unidentified third-party apps keep
+their own bitmaps. This monochrome replacement for known Windows system icons always applies — just
+like built-in status modules (`network`, `volume`, `battery`, `notifications`) — regardless of
+whether `"icons": "mono"` is set; `"icons": "mono"` selects the bundled monochrome pack and does
+not force arbitrary third-party tray bitmaps through an alpha mask.
 
 `glaze_bars` publicly exposes: appbar, apps, hooks, icons, tray/tray_host/tray_data, media, audio,
 network, system (battery/stats/window actions), clock, desktops, custom, trash, accent and taskbar.
