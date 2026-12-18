@@ -494,8 +494,9 @@ fn contents(
         .and_then(|o| o.style.color.as_ref())
         .map_or(theme.color.label, |c| tokens.color(c));
     let icon_px = px(icon_size(module, config, kind, theme)) as u32;
-    let text_pad = px(options.and_then(|o| o.style.padding).unwrap_or(8.0));
-    let icon_pad = px(options.and_then(|o| o.style.padding).unwrap_or(6.0));
+    // One horizontal inner padding for icons and text alike so visual gaps between any pair of
+    // neighbouring modules match at every bar height and DPI.
+    let item_pad = px(options.and_then(|o| o.style.padding).unwrap_or(6.0));
     let min_hit = if kind == BarKind::Top {
         px((config.top.height as f32).clamp(24.0, theme.metrics.hit))
     } else {
@@ -523,11 +524,10 @@ fn contents(
             _ if text.is_empty() => icon_px as f32,
             _ => icon_px as f32 + px(theme.metrics.item),
         };
-        let pad = if text.is_empty() { icon_pad } else { text_pad };
         let width = if fluent_search {
             px(200.0)
         } else {
-            (text_w + lead + 2.0 * pad).max(min_hit)
+            (text_w + lead + 2.0 * item_pad).max(min_hit)
         };
         output.push(Content {
             text,
@@ -603,7 +603,7 @@ fn contents(
                     } else {
                         c.icon + px(theme.metrics.item)
                     };
-                    c.width = (sw.min(px(240.0)).ceil() + lead + 2.0 * text_pad).max(min_hit);
+                    c.width = (sw.min(px(240.0)).ceil() + lead + 2.0 * item_pad).max(min_hit);
                 }
                 c.tooltip = bv.tooltip;
                 c.flexible = true;
@@ -612,14 +612,15 @@ fn contents(
         }
         return output;
     };
-    if let Some((label, glyph)) = crate::integrations::bar_content(module) {
+    // Notifications renders its kit bell and compact count badge directly below, using the
+    // integration provider's live count when enabled instead of falling back to plain font text.
+    if *builtin != Module::Notifications
+        && let Some((label, glyph)) = crate::integrations::bar_content(module)
+    {
         if !label.is_empty() {
             add(label, Glyph::Font(glyph), target, ui, images);
             if let Some(c) = output.last_mut() {
-                c.tooltip = Some(match builtin {
-                    Module::Notifications => format!("{} · Notifications (Win+N)", c.text),
-                    _ => c.text.clone(),
-                });
+                c.tooltip = Some(c.text.clone());
             }
         }
         return output;
@@ -725,23 +726,25 @@ fn contents(
                 &config.dock.clock
             };
             let formatted = glaze_bars::clock::format(cfg, &model.clock);
-            let spans = if !explicit_color && !explicit_weight {
-                if let Some((date, time)) = formatted.split_once("  ") {
-                    vec![
-                        Span::text(
-                            date,
-                            theme.color.secondary,
-                            Some(theme.font.font(TextRole::Body).weight),
-                        ),
-                        Span::text("  ", theme.color.tertiary, None),
-                        Span::text(
-                            time,
-                            color,
-                            Some(theme.font.font(TextRole::Headline).weight),
-                        ),
-                    ]
+            let headline = (!explicit_weight).then_some(theme.font.font(TextRole::Headline).weight);
+            let body = (!explicit_weight).then_some(theme.font.font(TextRole::Body).weight);
+            let spans = if !explicit_color {
+                if let Some((first, second)) = formatted.split_once("  ") {
+                    if first.contains(':') && !second.contains(':') {
+                        vec![
+                            Span::text(first, color, headline),
+                            Span::text("  ", theme.color.tertiary, None),
+                            Span::text(second, theme.color.secondary, body),
+                        ]
+                    } else {
+                        vec![
+                            Span::text(first, theme.color.secondary, body),
+                            Span::text("  ", theme.color.tertiary, None),
+                            Span::text(second, color, headline),
+                        ]
+                    }
                 } else {
-                    vec![]
+                    vec![Span::text(formatted.clone(), color, headline)]
                 }
             } else {
                 vec![]
@@ -782,16 +785,23 @@ fn contents(
             }
         }
         Module::Tray => {
-            for item in model
-                .tray
-                .iter()
-                .filter(|i| i.pinned && i.id != glaze_bars::tray::OVERFLOW)
-            {
-                let glyph = item
+            let mut tints = Vec::new();
+            for item in model.tray.iter().filter(|i| {
+                i.id != glaze_bars::tray::OVERFLOW
+                    && glaze_bars::tray_data::is_pinned(i, &config.tray.pinned)
+            }) {
+                let bitmap = item
                     .icon
                     .as_deref()
-                    .and_then(|source| images.sized(ui, source, None, icon_px))
-                    .map_or(Glyph::None, Glyph::Image);
+                    .and_then(|source| images.sized(ui, source, None, icon_px));
+                let (glyph, tint) = if let Some(resolved) =
+                    super::tray_icons::resolve(item, bitmap.as_deref())
+                {
+                    let tint = super::tray_icons::color(resolved.state, theme, color);
+                    (Glyph::Icon(resolved.icon), Some(tint))
+                } else {
+                    (bitmap.map_or(Glyph::Icon(Icon::Apps), Glyph::Image), None)
+                };
                 add(
                     String::new(),
                     glyph,
@@ -799,6 +809,7 @@ fn contents(
                     ui,
                     images,
                 );
+                tints.push(tint);
             }
             // The overflow opens toward the screen: down from a top bar.
             let up = kind == BarKind::Dock || config.top.position == TopPosition::Bottom;
@@ -815,6 +826,11 @@ fn contents(
                 ui,
                 images,
             );
+            for (c, tint) in output.iter_mut().zip(tints) {
+                if let Some(tint) = tint {
+                    c.glyph_color = Some(tint);
+                }
+            }
         }
         Module::Network => {
             let glyph = icon(ui, images);
@@ -923,18 +939,22 @@ fn contents(
         }
         // Windows' indicator is two lines ("ENG\nUS"); a bar shows the language only.
         Module::Language => {
-            let short = model.language.lines().next().unwrap_or_default();
-            add(short.into(), Glyph::None, target, ui, images);
-            if let Some(c) = output.last_mut()
-                && !explicit_weight
-            {
-                c.font.weight = 500;
+            let short = model.language.lines().next().unwrap_or_default().trim();
+            if !short.is_empty() {
+                add(short.into(), Glyph::None, target, ui, images);
+                if let Some(c) = output.last_mut()
+                    && !explicit_weight
+                {
+                    c.font.weight = 500;
+                }
             }
         }
         Module::Notifications => {
             let glyph = icon(ui, images);
-            let count = model
-                .notifications
+            let notif_count = crate::integrations::bar_content(module)
+                .and_then(|(label, _)| label.parse::<usize>().ok())
+                .or(model.notifications);
+            let count = notif_count
                 .filter(|&n| n > 0)
                 .map_or_else(String::new, |n| {
                     if n > 99 { "99+".into() } else { n.to_string() }
@@ -962,7 +982,7 @@ fn contents(
             } else {
                 px(240.0)
             };
-            c.width = (sw.min(max_text).ceil() + lead + 2.0 * text_pad).max(min_hit);
+            c.width = (sw.min(max_text).ceil() + lead + 2.0 * item_pad).max(min_hit);
             if !c.flexible {
                 c.min_width = c.width;
             } else {
@@ -1073,13 +1093,18 @@ fn contents(
                     _ => format!("Keyboard layout: {lang}"),
                 })
             }
-            Module::Notifications => Some(match model.notifications {
-                Some(n) if n > 0 => format!(
-                    "{n} notification{} (Win+N)",
-                    if n == 1 { "" } else { "s" }
-                ),
-                _ => "Notifications (Win+N)".into(),
-            }),
+            Module::Notifications => {
+                let notif_count = crate::integrations::bar_content(module)
+                    .and_then(|(label, _)| label.parse::<usize>().ok())
+                    .or(model.notifications);
+                Some(match notif_count {
+                    Some(n) if n > 0 => format!(
+                        "{n} notification{} (Win+N)",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    _ => "Notifications (Win+N)".into(),
+                })
+            }
             Module::Tray => match &c.target {
                 Target::Tray(id) if id == glaze_bars::tray::OVERFLOW => {
                     Some("Hidden icons".into())
@@ -1479,6 +1504,11 @@ pub fn top(
     };
     let pad = px(t.padding.unwrap_or(5.0) as f32).max(corner);
     let gap = px(t.spacing.unwrap_or(2.0) as f32);
+    let islands = t.layout == TopLayout::Islands;
+    let sep_line = 1.0_f32.max(scale.floor());
+    // On strip/floating bars, a `|` separator is a compact hairline slot between groups instead of
+    // doubling the bar's outer padding.
+    let sep_slot = px(9.0).max(sep_line + 2.0 * px(3.0));
     let mut groups = zones(
         &[&t.left, &t.center, &t.right],
         model,
@@ -1489,16 +1519,31 @@ pub fn top(
         tokens,
         scale,
     );
-    let group_width = |g: &Vec<Content>| {
-        g.iter().map(|c| c.width).sum::<f32>() + gap * g.len().saturating_sub(1) as f32 + pad * 2.0
+    let items_width = |g: &Vec<Content>| {
+        g.iter().map(|c| c.width).sum::<f32>() + gap * g.len().saturating_sub(1) as f32
     };
-    let zone_width = |z: &Vec<Vec<Content>>| {
-        z.iter().map(group_width).sum::<f32>() + m * z.len().saturating_sub(1) as f32
+    let group_width = |g: &Vec<Content>| items_width(g) + if islands { pad * 2.0 } else { 0.0 };
+    let zone_width = |z_idx: usize, z: &Vec<Vec<Content>>| {
+        if z.is_empty() {
+            return 0.0;
+        }
+        if islands {
+            z.iter().map(group_width).sum::<f32>() + m * z.len().saturating_sub(1) as f32
+        } else {
+            let edge_pad = if z_idx == 1 { 0.0 } else { pad };
+            z.iter().map(items_width).sum::<f32>()
+                + sep_slot * z.len().saturating_sub(1) as f32
+                + edge_pad
+        }
     };
     let available = (width as f32 - 2.0 * m).max(1.0);
     // Room between the zones, so a hugging bar never packs them into one clump.
     let zone_gap = px(24.0);
-    let initial_widths: Vec<_> = groups.iter().map(zone_width).collect();
+    let initial_widths: Vec<_> = groups
+        .iter()
+        .enumerate()
+        .map(|(z, g)| zone_width(z, g))
+        .collect();
     let w = match t.width.unwrap_or(Dimension::Full) {
         Dimension::Full => available,
         // Hugging its content with the centre zone still centred: as wide as the wider side
@@ -1543,14 +1588,18 @@ pub fn top(
             }
         }
     }
-    let widths: Vec<_> = groups.iter().map(zone_width).collect();
+    let widths: Vec<_> = groups
+        .iter()
+        .enumerate()
+        .map(|(z, g)| zone_width(z, g))
+        .collect();
     let left = ((width as f32 - w) / 2.0).round();
     let right_edge = left + w;
     let input = hot.cloned().unwrap_or_default();
     let mut out = Out::default();
     let mut f = kit::Frame::new(&mut ui.text, &tokens.theme, scale, &input);
     let radius = px(tokens.radius);
-    if t.layout != TopLayout::Islands && !minimal {
+    if !islands && !minimal {
         let r = if t.layout == TopLayout::Strip && !tokens.explicit_radius {
             0.0
         } else {
@@ -1594,52 +1643,133 @@ pub fn top(
         (center_start, center_limit),
         (right_start, right_edge),
     ];
+    let sep_h = (h * 0.5).round().clamp(px(10.0), px(16.0));
+    let sep_top = (m + (h - sep_h) / 2.0).round();
     for (z, groups) in groups.iter().enumerate() {
         let (start_x, limit_x) = zone_bounds[z];
         let mut x = start_x;
-        for group in groups {
-            let gw = group_width(group);
-            if x >= limit_x {
-                break;
-            }
-            let drawn_gw = gw.min(limit_x - x);
-            if t.layout == TopLayout::Islands && drawn_gw > pad * 2.0 {
-                panel(&mut f, &mut out, Rect::new(x, m, drawn_gw, h), radius, tokens);
-            }
-            let item_limit = (x + drawn_gw - pad).max(x);
-            x += pad;
-            for c in group {
-                let remaining = (item_limit - x).max(0.0);
-                let drawn_w = if c.width <= remaining + 0.5 {
-                    c.width
-                } else if c.flexible && remaining >= px(44.0) {
-                    remaining.floor()
-                } else {
-                    0.0
-                };
-                if drawn_w > 0.0 {
-                    let rect = Rect::new(x, m, drawn_w, h);
-                    if rect.left >= left && rect.right <= right_edge + 0.5 {
-                        if minimal {
-                            let r = f.control_radius(h);
-                            f.fill(rect, r, Rgba::HIT);
-                        }
-                        item(
-                            &mut f,
-                            &mut out,
-                            c,
-                            rect,
-                            config,
-                            tokens,
-                            tokens.text_shadow,
-                        );
-                    }
-                    x += drawn_w + gap;
-                } else {
-                    x += c.width + gap;
+        if islands {
+            for group in groups {
+                let gw = group_width(group);
+                if x >= limit_x {
+                    break;
                 }
+                let drawn_gw = gw.min(limit_x - x);
+                if drawn_gw > pad * 2.0 {
+                    panel(&mut f, &mut out, Rect::new(x, m, drawn_gw, h), radius, tokens);
+                }
+                let item_limit = (x + drawn_gw - pad).max(x);
+                x += pad;
+                for c in group {
+                    let remaining = (item_limit - x).max(0.0);
+                    let drawn_w = if c.width <= remaining + 0.5 {
+                        c.width
+                    } else if c.flexible && remaining >= px(44.0) {
+                        remaining.floor()
+                    } else {
+                        0.0
+                    };
+                    if drawn_w > 0.0 {
+                        let rect = Rect::new(x, m, drawn_w, h);
+                        if rect.left >= left && rect.right <= right_edge + 0.5 {
+                            item(
+                                &mut f,
+                                &mut out,
+                                c,
+                                rect,
+                                config,
+                                tokens,
+                                tokens.text_shadow,
+                            );
+                        }
+                        x += drawn_w + gap;
+                    } else {
+                        x += c.width + gap;
+                    }
+                }
+                x += pad - gap + m;
             }
-            x += pad - gap + m;
+        } else {
+            if z == 0 {
+                x += pad;
+            }
+            let item_limit = if z == 2 {
+                (limit_x - pad).max(start_x)
+            } else {
+                limit_x
+            };
+            let mut drew_group = false;
+            for (gi, group) in groups.iter().enumerate() {
+                if x >= item_limit {
+                    break;
+                }
+                if gi > 0 && drew_group {
+                    // Only draw the hairline if the next group has room to show at least one item.
+                    let next_fits = group.first().is_some_and(|first| {
+                        let rem = (item_limit - (x + sep_slot)).max(0.0);
+                        first.width <= rem + 0.5 || (first.flexible && rem >= px(44.0))
+                    });
+                    if !next_fits {
+                        break;
+                    }
+                    let sep_x = (x + (sep_slot - sep_line) / 2.0).round();
+                    if minimal {
+                        if tokens.text_shadow {
+                            let drop = px(1.0).max(1.0);
+                            f.fill(
+                                Rect::new(sep_x, sep_top + drop, sep_line, sep_h),
+                                0.0,
+                                tokens.theme.color.shadow,
+                            );
+                        }
+                        f.fill(
+                            Rect::new(sep_x, sep_top, sep_line, sep_h),
+                            0.0,
+                            tokens.theme.color.quaternary,
+                        );
+                    } else {
+                        f.separator_v(sep_top, sep_top + sep_h, sep_x);
+                    }
+                    x += sep_slot;
+                }
+                let mut drew_any = false;
+                for (ci, c) in group.iter().enumerate() {
+                    let remaining = (item_limit - x).max(0.0);
+                    let drawn_w = if c.width <= remaining + 0.5 {
+                        c.width
+                    } else if c.flexible && remaining >= px(44.0) {
+                        remaining.floor()
+                    } else {
+                        0.0
+                    };
+                    if drawn_w > 0.0 {
+                        let rect = Rect::new(x, m, drawn_w, h);
+                        if rect.left >= left && rect.right <= right_edge + 0.5 {
+                            if minimal {
+                                let r = f.control_radius(h);
+                                f.fill(rect, r, Rgba::HIT);
+                            }
+                            item(
+                                &mut f,
+                                &mut out,
+                                c,
+                                rect,
+                                config,
+                                tokens,
+                                tokens.text_shadow,
+                            );
+                            drew_any = true;
+                        }
+                        x += drawn_w;
+                    } else {
+                        x += c.width;
+                    }
+                    if ci + 1 < group.len() {
+                        x += gap;
+                    }
+                }
+                drew_group |= drew_any;
+            }
         }
     }
     let list = f.list;

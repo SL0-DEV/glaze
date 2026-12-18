@@ -1170,8 +1170,12 @@ impl BarsConfig {
         let mut config = Self::merged(&raw)?;
         config.overrides.clear();
         config.dock.pinned.clone_from(&self.dock.pinned);
-        config.top.clock.format.clone_from(&self.top.clock.format);
-        config.dock.clock.format.clone_from(&self.dock.clock.format);
+        if config.top.clock.format.is_none() {
+            config.top.clock.format.clone_from(&self.top.clock.format);
+        }
+        if config.dock.clock.format.is_none() {
+            config.dock.clock.format.clone_from(&self.dock.clock.format);
+        }
         config.fill_defaults();
         Ok(config)
     }
@@ -1224,7 +1228,7 @@ impl BarsConfig {
         if pinned.clone().any(|p| p.path.trim().is_empty()) {
             bail!("dock.pinned: every item needs a path");
         }
-        crate::flyout_config::validate(&self.launcher, &self.calendar)?;
+        crate::flyout_config::validate(&self.launcher, &self.tray, &self.calendar)?;
         for (name, options) in &self.modules {
             options.validate(name)?;
         }

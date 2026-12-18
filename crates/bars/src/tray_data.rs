@@ -460,19 +460,95 @@ pub fn setting_of<'a>(icon: &Icon, settings: &'a [Setting]) -> Option<&'a Settin
 }
 
 /// What the page gets for one icon (also the shape the UI Automation fallback sends).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TrayItem {
     pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Shown in the bar; the rest are in the overflow.
+    /// Legacy promotion bit; Glaze bars read `tray.pinned` via [`is_pinned`] so icons stay hidden
+    /// in the overflow by default unless the user pins them.
     pub pinned: bool,
+    /// Notify icon GUID (`NIF_GUID`), when supplied by the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<u128>,
+    /// Owning executable path (lowercase), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    /// App-assigned notify icon uID, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
 }
 
-/// The visible icons for the page: hidden ones left out, in the user's order (`UIOrderList`;
-/// icons it doesn't know keep their arrival order after the known ones), pinned as the user
-/// promoted them. `name` names an icon whose tooltip is empty (its exe's description).
+impl TrayItem {
+    /// Owning executable filename in lowercase (e.g. `"onedrive.exe"`), without its folder path.
+    pub fn exe_name(&self) -> Option<&str> {
+        let exe = self.exe.as_deref()?.trim();
+        let file = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+        (!file.is_empty()).then_some(file)
+    }
+
+    /// Stable identifier persisted in `bars.json`'s `tray.pinned` so pins survive app restarts:
+    /// `"g<32-hex>"` when the icon carries a GUID, else `"<exe>:<uid>"` (or `"<exe>"`), else `id`.
+    pub fn pin_key(&self) -> String {
+        if let Some(guid) = self.guid {
+            return format!("g{guid:032x}");
+        }
+        if let Some(exe) = self.exe_name() {
+            let exe = exe.to_ascii_lowercase();
+            return match self.uid {
+                Some(uid) => format!("{exe}:{uid}"),
+                None => exe,
+            };
+        }
+        self.id.clone()
+    }
+
+    /// Whether a `tray.pinned` entry identifies this icon (by canonical pin key, live id, GUID in
+    /// `{...}` or dashed form, or bare executable filename).
+    pub fn matches_pin(&self, entry: &str) -> bool {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return false;
+        }
+        if entry.eq_ignore_ascii_case(&self.pin_key()) || entry.eq_ignore_ascii_case(&self.id) {
+            return true;
+        }
+        if let Some(guid) = self.guid {
+            let stripped = entry
+                .strip_prefix("guid:")
+                .or_else(|| entry.strip_prefix("GUID:"))
+                .unwrap_or(entry);
+            if parse_guid(stripped) == Some(guid) {
+                return true;
+            }
+        }
+        self.exe_name()
+            .is_some_and(|exe| entry.eq_ignore_ascii_case(exe))
+    }
+}
+
+/// Whether `item` is pinned onto the bar under `bars.json`'s `tray.pinned`.
+pub fn is_pinned(item: &TrayItem, pinned: &[String]) -> bool {
+    pinned.iter().any(|entry| item.matches_pin(entry))
+}
+
+/// Toggles `item` in `pinned`, returning `true` if it is now pinned on the bar and `false` if it
+/// was unpinned back to the overflow.
+pub fn toggle_pin(pinned: &mut Vec<String>, item: &TrayItem) -> bool {
+    if is_pinned(item, pinned) {
+        pinned.retain(|entry| !item.matches_pin(entry));
+        false
+    } else {
+        pinned.push(item.pin_key());
+        true
+    }
+}
+
+/// The visible icons for the bar and overflow: hidden ones left out, in the user's order
+/// (`UIOrderList`; icons it doesn't know keep their arrival order after the known ones). Icons
+/// start unpinned (`pinned: false`); `bars.json`'s `tray.pinned` decides what sits on the bar.
+/// `name` names an icon whose tooltip is empty (its exe's description).
 pub fn items(
     icons: &[Icon],
     settings: &[Setting],
@@ -496,7 +572,10 @@ pub fn items(
                     tip.to_owned()
                 },
                 icon: icon.image.clone(),
-                pinned: setting.is_some_and(|s| s.promoted),
+                pinned: false,
+                guid: icon.guid,
+                exe: (!icon.exe.is_empty()).then(|| icon.exe.clone()),
+                uid: Some(icon.uid),
             };
             (rank, item)
         })
@@ -989,9 +1068,23 @@ mod tests {
         let summary: Vec<(&str, bool)> = got.iter().map(|i| (i.name.as_str(), i.pinned)).collect();
         assert_eq!(
             summary,
-            [(r"(c:\b.exe)", true), ("A", false), ("C", false)],
-            "B first and pinned (by GUID), A by uID, C unknown at the end, the hidden one left out"
+            [(r"(c:\b.exe)", false), ("A", false), ("C", false)],
+            "B first by UIOrderList, A by uID, C unknown at the end, hidden left out, all unpinned by default"
         );
+        // Pinning uses stable GUID or exe:uid keys and survives HWND changes.
+        let mut pinned = Vec::new();
+        assert!(!is_pinned(&got[0], &pinned));
+        assert!(toggle_pin(&mut pinned, &got[0]));
+        assert!(is_pinned(&got[0], &pinned));
+        assert!(toggle_pin(&mut pinned, &got[1]));
+        assert_eq!(pinned, [format!("g{:032x}", 9), "a.exe:1".into()]);
+        assert!(is_pinned(&got[1], &pinned));
+        // Bare exe name and braced GUID entries also match.
+        assert!(got[1].matches_pin("A.EXE"));
+        assert!(got[0].matches_pin("{00000000-0000-0000-0000-000000000009}"));
+        assert!(!toggle_pin(&mut pinned, &got[0]));
+        assert!(!is_pinned(&got[0], &pinned));
+        assert_eq!(pinned, ["a.exe:1"]);
     }
 
     #[test]

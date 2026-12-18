@@ -316,6 +316,7 @@ fn fallback() -> TrayItem {
         name: "Show hidden icons".to_owned(),
         icon: None,
         pinned: true,
+        ..Default::default()
     }
 }
 
@@ -360,16 +361,21 @@ fn items(
                     name: label,
                     icon: None,
                     pinned: true,
+                    ..Default::default()
                 };
             }
-            let icon = match_icon(name, &known)
+            let matched = match_icon(name, &known);
+            let icon = matched
                 .and_then(|k| k.png.as_deref())
                 .and_then(|png| crate::icons::store_png(icons, png));
             TrayItem {
                 id,
                 name: name.clone(),
                 icon,
-                pinned: true,
+                pinned: false,
+                guid: matched.and_then(|k| k.guid),
+                exe: matched.and_then(|k| (!k.exe.is_empty()).then(|| k.exe.clone())),
+                uid: matched.and_then(|k| k.uid),
             }
         })
         .collect()
@@ -441,10 +447,14 @@ fn keys(chord: &[VIRTUAL_KEY]) {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Known {
     tooltip: String,
+    /// Resolved executable path in lowercase.
+    exe: String,
     /// The exe's file name without `.exe`.
     stem: String,
     /// The exe's `FileDescription`, when readable.
     description: Option<String>,
+    guid: Option<u128>,
+    uid: Option<u32>,
     promoted: bool,
     png: Option<Vec<u8>>,
 }
@@ -510,8 +520,12 @@ fn known_icons(descriptions: &mut HashMap<String, Option<String>>) -> Vec<Known>
                 .clone();
             out.push(Known {
                 tooltip: reg_string(key, &sub, w!("InitialTooltip")).unwrap_or_default(),
+                exe: path.to_lowercase(),
                 stem: crate::apps::file_stem(&exe),
                 description,
+                guid: reg_string(key, &sub, w!("IconGuid"))
+                    .and_then(|g| crate::tray_data::parse_guid(&g)),
+                uid: reg_dword(key, &sub, w!("UID")),
                 promoted: reg_dword(key, &sub, w!("IsPromoted")) == Some(1),
                 png: reg_binary(key, &sub, w!("IconSnapshot")),
             });
@@ -622,8 +636,11 @@ mod tests {
     fn known(tooltip: &str, stem: &str, description: Option<&str>, promoted: bool) -> Known {
         Known {
             tooltip: tooltip.into(),
+            exe: String::new(),
             stem: stem.into(),
             description: description.map(Into::into),
+            guid: None,
+            uid: None,
             promoted,
             png: Some(vec![1]),
         }
