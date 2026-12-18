@@ -6,7 +6,7 @@ use glaze_bars::icon_pack::{self, IconPack};
 use glaze_config::look::Style;
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Edit, Page};
+use crate::actions::{Action, Edit};
 use crate::app::App;
 use crate::docs::{DocId, Op};
 
@@ -50,14 +50,6 @@ pub fn summary(app: &App) -> String {
         Some(_) => "your accent",
     };
     format!("{} · {appearance} · {accent}", style_name(style(app)))
-}
-
-/// The active wallpaper, when it's one of yours (its look can be edited in place).
-fn own_wallpaper(app: &App) -> Option<&crate::library::Wallpaper> {
-    app.library
-        .active()
-        .map(|i| &app.library.items[i])
-        .filter(|w| w.editable())
 }
 
 /// Where your icon packs are (`%APPDATA%\glaze\icons`).
@@ -110,10 +102,6 @@ const WINDOWS_LOOKS: [(&str, &str); 4] = [
 
 pub fn run(app: &mut App, action: Action) {
     match action {
-        Action::LookTab(windows) => {
-            app.go(Page::Look);
-            app.nav.look_windows = windows;
-        }
         Action::IconPackNew => {
             let Some(root) = packs_dir() else { return };
             let Some(name) = (1..100)
@@ -195,14 +183,6 @@ pub fn run(app: &mut App, action: Action) {
                 save_pack(app, &dir, &pack);
             }
         }
-        Action::LookScope(theme) => {
-            app.go(Page::Look);
-            app.nav.look_theme = theme && own_wallpaper(app).is_some();
-            if theme && own_wallpaper(app).is_none() {
-                app.nav.look_theme = true;
-            }
-        }
-        Action::StageReal(real) => app.nav.stage_real = real,
         Action::SetStyle(style) => {
             app.apply(
                 &format!("{} style", style.map_or("Default", style_name)),

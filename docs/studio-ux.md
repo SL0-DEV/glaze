@@ -46,14 +46,20 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
 ## 2. Navigation
 
 - **Sidebar:** the mark, a search field that opens the palette, the six places, then Settings, then
-  the **status block** (what's playing, Pause). It turns into a warning row when a part of Glaze
-  has stopped ("Shell stopped · Restart").
+  the **status block** (what's playing, Pause). When Glaze is paused, off or a part has stopped it
+  gets a white outline and its button becomes the fix (Resume, Start Glaze, Restart).
+- **Nothing that needs attention hides.** Paused, off or a stopped part also shows as a white
+  pill in the page bar on every page but Home ("Paused · Resume"), and as Home's status card.
+  One function, `panel::pages::health`, decides the state for all three.
 - **Page bar:** the title, one line of context, the save state, Undo and Redo, **Peek**, the
   page's main action, and the caption buttons. Studio draws its own title area; Windows' snap
   layouts work through `WM_NCHITTEST` (`crates/ui/src/app_window.rs`).
 - **Inside a page: selection, not tabs.** The inspector shows what's selected, with a back link to
   its parent ("‹ Bars"). Esc goes up one level. Look's Desktop | Windows switch and the Settings
-  sections are the only second-level navigation.
+  sections are the only second-level navigation (tabs under the page bar).
+- **Nothing folds open inline.** A page's settings sit under headings on the page; there is no
+  "More" disclosure that pushes content down. Choices of three or more are dropdowns, actions
+  live in a "…" menu, resets are labelled pills ("Reset to wallpaper's look").
 - **Palette (Ctrl K):** one field over every setting, action, wallpaper, widget, integration and
   place (`search.rs`). Enter goes there: the page opens, the owner is selected, the **More** around
   the setting opens, and the row scrolls into view and flashes once. Space flips a switch right in
@@ -68,7 +74,7 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
 │   Stage: the real thing, live              │  header (‹ back, reset) │
 │   (click to select, drag to move)          │  presets                │
 │                                            │  the common few         │
-│   display chips                            │  ▸ More                 │
+│   display chips                            │  the rest, by heading   │
 └────────────────────────────────────────────┴─────────────────────────┘
 ```
 
@@ -77,7 +83,7 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
   goes back to the page's default selection. Widgets drag on the real grid and snap to cells; a
   drop that would overlap is refused. With several displays, chips under the stage switch them.
 - **Inspector.** Header, then **presets** as visual tiles, then the **common few** settings, then
-  **More** (closed by default, grouped). A setting that doesn't apply in the current mode is not
+  the rest, grouped under headings. A setting that doesn't apply in the current mode is not
   drawn. A label, a control, at most one short line.
 - **Layers, from the bottom:** the style, the wallpaper's look, your look, then a bar's or a
   widget's own. Your choice always wins. A value from below shows a quiet chip ("From Rain City",
@@ -103,6 +109,11 @@ Every change is written as you make it, through one document store (`docs.rs`):
   wallpapers are read-only: **Duplicate** makes an editable copy in place.
 - Studio's own state (window placement, last page, recent wallpapers, first run, its light or
   dark) is `%APPDATA%\glaze\studio.json`, outside the undo history.
+- **Your setup** (Settings › General, or "Export setup" / "Import setup" in the palette) writes
+  `config.json`, `bars.json` and `widgets.json` into one file
+  (`{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`). Import replaces those three
+  documents in one undo step, each checked by its own parser first. Connections
+  (`integrations.json`) stay out: they can hold tokens and belong to this PC's apps.
 
 ## 5. Previews (D3)
 
@@ -151,6 +162,15 @@ copy of a built-in wallpaper. When Studio starts and your look has no Windows la
 the `windows` section of your own active wallpaper into your look
 (`glaze_theme::migrate_windows`), so nothing on screen changes.
 
+## 6a. Visual language
+
+`panel/tokens.rs` holds Studio's palette and radii; `ui::builder` applies them to the kit.
+Dark is a near-black window (`#000` sidebar, `#080808` page) with cards at `#171717`, controls
+at `#2a2a2a` and hover, selection and lines on distinct grey steps; light keeps white cards on
+`#e9e9e9`. Cards round at 24 DIP, rows are 52 DIP, and buttons, segments, fields and dropdowns
+are pills (the kit's `radius.control` is unset). No accent hue in the chrome: what's active or
+needs attention gets a white fill or outline. Wallpaper pictures keep their own colours.
+
 ## 7. Keyboard and accessibility
 
 | Keys | Does |
@@ -166,7 +186,7 @@ the `windows` section of your own active wallpaper into your look
 | Home / End | A slider's ends |
 | Enter / Space | Activate; Space flips a switch |
 | Esc | Leave a field, close an overlay, then go up one level |
-| Alt ↑ / Alt ↓ | Move the focused row in a sortable list (modules, pinned apps, menu items) |
+| Alt ↑ / Alt ↓ | Move the focused row in a sortable list (modules, menu items) |
 | Canvas: arrows / Shift arrows | Move the selected widget a cell / resize it |
 | Delete | Remove the selected widget or module (undoable) |
 | Ctrl Shift D | Duplicate the selected widget |
@@ -218,7 +238,7 @@ the remaining cost. These measurements cover the small canvas; larger canvases r
 | `app.rs` | State, events, keyboard, focus, text fields, applying edits |
 | `actions.rs` | Every `Action` a control can run, and the ids of settings and fields |
 | `view.rs`, `ui.rs` | The frame (sidebar, page bar, regions, toasts, sheets) and inspector building blocks |
-| `pages/*.rs` | One file per place, plus first run: its view, its actions, its keys |
+| `panel/` | The pages, shared by the window and the docked panel: `pages.rs` (Home, Widgets, Bars, health), `editors/*.rs` (one per place), `controls.rs` (rows, groups, buttons), `tokens.rs` (palette and radii), `first_run.rs` |
 | `settings.rs` | The settings index: every setting, its control, its place, its search words |
 | `search.rs` | The palette |
 | `docs.rs`, `watch.rs` | The document store (section 4) and the folder watcher |
@@ -237,7 +257,8 @@ Golden images: `cargo test -p glaze-studio` compares every main screen with
 ## Rules for new settings
 
 1. Put it where the thing is on screen. If it changes something visible, the stage must show it.
-2. Common few up front, the rest under More. If it only applies in one mode, draw it only then.
+2. Common few up front, the rest under a heading below them; never behind an inline disclosure.
+   If it only applies in one mode, draw it only then.
 3. One label, one control, at most one short line. No internals, no file names, no keyboard
    instructions; "As is" for leaving Windows' own setting alone.
 4. Use the building blocks in `ui.rs` and `crates/ui/src/controls.rs`, never a one-off control.

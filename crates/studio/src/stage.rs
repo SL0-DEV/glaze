@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use glaze_ui::{Image, Op, Point, Rect};
+use glaze_ui::{Image, Op, Rect};
 use glaze_widgets::layout::{self, Grid, Layout, RectF};
 
 use crate::app::App;

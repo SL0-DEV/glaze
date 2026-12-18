@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::actions::{Bar, Panel, Pins, Slot};
-use crate::panel::controls::more;
 
 const MODULES: [(&str, &str); 15] = [
     ("start", "Start"),
@@ -357,17 +356,20 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
                 open(page),
             );
         }
-        let mut taskbar = Col { x: c.x + b.px(28.0), w: c.w - b.px(28.0), ..*c };
-        b.icon(Rect::new(c.x, c.y, b.px(18.0), height(b, 30.0)), glyph::MONITOR, 16.0, b.p.ink3);
-        crate::panel::controls::setting(
-            app,
+        row(
             b,
-            &mut taskbar,
-            "taskbar_mode",
-            "Windows' taskbar",
-            "All displays",
+            c,
+            Some(glyph::TOGGLES),
+            "Panels",
+            "",
+            "Start, sound, calendar, tray and notifications",
+            None,
+            open(Page::Panels),
         );
-        c.y = taskbar.y;
+    });
+    group(b, c, "Windows' taskbar", |b, c| {
+        crate::panel::controls::setting(app, b, c, "taskbar_mode", "Taskbar", "All displays");
+        crate::panel::controls::setting(app, b, c, "taskbar_alignment", "Icons", "All displays");
     });
     group(b, c, "Design", |b, c| {
         row(
@@ -382,23 +384,6 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
         );
     });
     display_differences(app, b, c);
-    if more(app, b, c, "Panels and taskbar icons") {
-        group(b, c, "", |b, c| {
-            row(
-                b,
-                c,
-                Some(glyph::TOGGLES),
-                "Panels",
-                "",
-                "Start, sound, calendar, tray and notifications · All displays",
-                None,
-                open(Page::Panels),
-            )
-        });
-        group(b, c, "Windows' taskbar", |b, c| {
-            crate::panel::controls::setting(app, b, c, "taskbar_alignment", "Icons", "All displays")
-        });
-    }
 }
 
 fn display_differences(app: &App, b: &mut B, c: &mut Col) {
@@ -956,7 +941,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
             }
         },
     );
-    if more(app, b, c, "Layout, look, motion, displays") {
+    {
         if bar == Bar::Top {
             number(
                 app,
@@ -1266,7 +1251,7 @@ pub fn module(app: &App, b: &mut B, c: &mut Col) {
             );
         });
     }
-    if more(app, b, c, "Icon, colors and room") {
+    {
         group(b, c, "Look", |b, c| {
             let path = format!("{base}/icon");
             field(

@@ -107,9 +107,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
     }
     group(b, c, "Size", |b, c| {
         size_controls(b, c, instance);
-        if app.panel.as_ref().unwrap().windowed {
-            notice(b, c, "Arrow keys move one cell; Shift + arrows resize.");
-        } else {
+        if !app.panel.as_ref().unwrap().windowed {
             notice(b, c, "Drag to move \u{b7} arrows move one cell");
             notice(b, c, "Drag the corner brackets on the desktop to resize.");
         }

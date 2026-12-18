@@ -68,10 +68,6 @@ impl Page {
             Page::Settings => "settings",
         }
     }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.key() == key)
-    }
 }
 
 /// Settings' sub-list.
@@ -321,7 +317,6 @@ pub enum Action {
     Menu(Vec<MenuItem>),
     Field(FieldId),
     // Wallpapers
-    SelectWallpaper(usize),
     UseWallpaper(usize),
     WallpaperFilter(u8),
     AddWallpaper,
@@ -332,11 +327,7 @@ pub enum Action {
     CopyWallpaper(usize),
     RemoveWallpaper(usize),
     Reveal(std::path::PathBuf),
-    /// Home's strip "All wallpapers ›", or Performance's "have their own ›".
-    WallpapersOwn,
     // Look
-    LookTab(bool),
-    LookScope(bool),
     /// Make a new, empty icon pack of your own and use it.
     IconPackNew,
     /// Give an app its own icon in the current pack (asks for the app, then the picture).
@@ -345,10 +336,7 @@ pub enum Action {
     SetStyle(Option<Style>),
     WindowsLook(usize),
     LookReset,
-    /// Specimen (false) or the display's own layout (true) under the Look stage.
-    StageReal(bool),
     // Widgets and stages
-    Display(usize),
     SelectWidget(Option<String>),
     AddWidgetSheet,
     AddWidget(String),
@@ -363,38 +351,30 @@ pub enum Action {
     PlaceAuto,
     PickFile(String, String),
     // Bars
-    SelectBar(Option<Bar>),
     SelectModule(Option<Slot>),
     SelectPanel(Option<Panel>),
     Preset(&'static str),
     AddModule(Bar),
-    InsertModule(Bar, &'static str, String),
     RemoveModule(Slot),
     MoveModule(Slot, i32),
-    DeleteCustom(String),
-    ResetBar(Bar),
     StartBars,
     PinAdd(Pins),
-    PinRemove(Pins, usize),
-    PinMove(Pins, usize, i32),
     /// Start an own list from what the list follows now.
     PinsOwn(Pins),
     // Settings
     ToggleAutostart(bool),
+    /// Save the wallpaper choice, look, bars and widgets to one file, or load such a file.
+    ExportSetup,
+    ImportSetup,
     MenuReset,
     MenuAdd(String),
-    MenuRemove(usize),
-    MenuMove(usize, i32),
     StartOver(DocId),
     ShowFile(DocId),
-    /// Quit and start Studio again (a file was saved by a newer Glaze).
-    RestartStudio,
     // Integrations
     SelectIntegration(usize),
     // Overlays
     Dismiss,
     PaletteRun(usize),
-    ToastButton,
     FirstRunPick(usize),
     FirstRunTaskbar(usize),
     FirstRunNext,

@@ -45,6 +45,37 @@ pub fn pick(hwnd: Option<HWND>, title: &str, folder: bool, filters: &[(&str, &st
     }
 }
 
+/// Windows' own save dialog, modal on Studio's window: where to write a file named `name` by
+/// default. `None` when cancelled.
+pub fn save(hwnd: Option<HWND>, title: &str, name: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog};
+    // SAFETY: as in `pick`: a COM dialog shown modally and released here.
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT).ok()?;
+        let _ = dialog.SetTitle(&HSTRING::from(title));
+        let _ = dialog.SetFileName(&HSTRING::from(name));
+        let _ = dialog.SetDefaultExtension(&HSTRING::from("json"));
+        let names: Vec<HSTRING> = filters.iter().map(|(n, _)| HSTRING::from(*n)).collect();
+        let specs: Vec<HSTRING> = filters.iter().map(|(_, s)| HSTRING::from(*s)).collect();
+        let spec: Vec<COMDLG_FILTERSPEC> = names
+            .iter()
+            .zip(&specs)
+            .map(|(n, s)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) })
+            .collect();
+        let _ = dialog.SetFileTypes(&spec);
+        dialog.Show(hwnd).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _));
+        text.map(PathBuf::from)
+    }
+}
+
+/// A whole desktop setup (Settings › General › Your setup).
+pub const SETUP: &[(&str, &str)] = &[("Glaze setup", "*.json")];
+
 /// The wallpaper sources a file can be.
 pub const WALLPAPER_FILES: &[(&str, &str)] = &[
     ("Wallpapers", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.heic;*.mp4;*.mkv;*.webm;*.mov;*.m4v;*.wgsl;*.glb;*.gltf"),

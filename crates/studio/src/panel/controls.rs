@@ -504,10 +504,6 @@ pub fn group(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce(&mut B,
     group_heading(b, c, heading, None, content);
 }
 
-pub fn icon_group(b: &mut B, c: &mut Col, heading: &str, icon: Glyph, content: impl FnOnce(&mut B, &mut Col)) {
-    group_heading(b, c, heading, Some(icon), content);
-}
-
 /// A section's heading with no plate under it, for picture cards that sit on the page.
 pub fn section(b: &mut B, c: &mut Col, heading: &str) {
     c.y += b.px(20.0);
@@ -666,11 +662,11 @@ pub fn dropdown(b: &mut B, k: glaze_ui::controls::Key, x: f32, y: f32, label: &s
     let style = font(b, 13.0, 500);
     let w = b.measure(value, &style).0 + b.px(42.0);
     let r = Rect::new(x, y, w, height(b, 32.0));
-    b.fill(r, b.px(radius::CONTROL), if b.hovered(k) { b.p.hover } else { b.p.fill });
-    text(b, Rect::new(r.left + b.px(12.0), r.top, w - b.px(36.0), r.height()), value, 13.0, 500, b.p.ink1, Align::Start);
+    b.fill(r, b.control_radius(r), if b.hovered(k) { b.p.hover } else { b.p.fill });
+    text(b, Rect::new(r.left + b.px(14.0), r.top, w - b.px(38.0), r.height()), value, 13.0, 500, b.p.ink1, Align::Start);
     b.icon(Rect::new(r.right - b.px(26.0), r.top, b.px(16.0), r.height()), glyph::CHEVRON_DOWN, 14.0, b.p.ink3);
     b.hit(k, r, Role::ComboBox, &format!("{label} {value}"), action, Behavior::Click);
-    b.focus_ring(k, r, b.px(radius::CONTROL));
+    b.focus_ring(k, r, b.control_radius(r));
     w
 }
 
@@ -1057,51 +1053,6 @@ pub fn search(app: &App, b: &mut B, c: &mut Col) {
     b.semantics(k, glaze_ui::Semantics::Text(value.into()));
     b.focus_ring(k, r, b.px(radius::CONTROL));
     c.y += r.height();
-}
-
-pub fn more(app: &App, b: &mut B, c: &mut Col, hint: &str) -> bool {
-    c.y += b.px(8.0);
-    let r = Rect::new(c.x, c.y, c.w, height(b, 36.0));
-    let k = key(("panel-more", c.view));
-    let open = app.is_open(k);
-    let label_width = b.measure("More", &font(b, 13.0, 500)).0 + b.px(12.0);
-    text(b, r, "More", 13.0, 500, b.p.ink2, Align::Start);
-    text(
-        b,
-        Rect::new(
-            r.left + label_width,
-            r.top,
-            r.width() - label_width - b.px(28.0),
-            r.height(),
-        ),
-        hint,
-        12.0,
-        400,
-        b.p.ink3,
-        Align::Start,
-    );
-    b.icon(
-        Rect::new(r.right - b.px(16.0), r.top, b.px(16.0), r.height()),
-        if open {
-            glaze_ui::icons::Icon::ChevronUp.into()
-        } else {
-            glyph::CHEVRON_DOWN
-        },
-        15.0,
-        b.p.ink3,
-    );
-    b.hit_checked(
-        k,
-        r,
-        Role::Button,
-        "More",
-        Some(open),
-        Action::More(k),
-        Behavior::Click,
-    );
-    b.focus_ring(k, r, b.px(radius::CONTROL));
-    c.y += r.height();
-    open
 }
 
 pub fn notice(b: &mut B, c: &mut Col, message: &str) {

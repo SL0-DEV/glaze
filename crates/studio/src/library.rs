@@ -102,8 +102,6 @@ pub struct Wallpaper {
     /// It brings a look: Windows styling, or a widget or bar skin.
     pub brings_look: bool,
     pub credit: Option<Credit>,
-    /// The engine options the theme itself sets (fps, gpu).
-    pub engine: glaze_config::RenderOptions,
     pub interactive: Option<bool>,
     pub hidden: bool,
 }
@@ -314,7 +312,6 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
             source: r.source.clone(),
             noncommercial: r.noncommercial,
         }),
-        engine: ok.map(|t| t.theme.engine).unwrap_or_default(),
         interactive: ok.and_then(|t| match &t.theme.wallpaper {
             Source::Web(w) => Some(w.interactive),
             Source::Scene(s) => Some(s.interactive),
@@ -335,33 +332,6 @@ fn preview(dir: &Path, loaded: Option<&LoadedTheme>) -> Option<PathBuf> {
             Source::Slideshow(s) => first_image_in(&loaded?.asset(&s.folder)),
             _ => None,
         })
-}
-
-/// Changes one value of your own wallpaper's `theme.json` (`@both` writes it for both the
-/// widgets' and the bars' look; `glass/clarity` is stored as the glass's tint, 1 - clarity),
-/// checked by the theme's own parser before it's written.
-pub fn edit_theme(dir: &Path, pointer: &str, value: Option<serde_json::Value>) -> Result<()> {
-    let user = glaze_config::user_themes_dir()?;
-    if canonical(dir).parent() != Some(canonical(&user).as_path()) {
-        bail!("a built-in wallpaper can't be changed: make a copy first");
-    }
-    let file = dir.join(MANIFEST);
-    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let mut root: serde_json::Value = serde_json::from_str(&text)?;
-    let (pointer, value) = match pointer.strip_suffix("/glass/clarity") {
-        Some(base) => (format!("{base}/glass/tint"), value.and_then(|v| v.as_f64()).map(|c| json!(((1.0 - c) * 1000.0).round() / 1000.0))),
-        None => (pointer.to_owned(), value),
-    };
-    let targets: Vec<String> = match pointer.strip_prefix("/@both") {
-        Some(rest) => vec![format!("/widgets{rest}"), format!("/bars{rest}")],
-        None => vec![pointer],
-    };
-    for path in targets {
-        crate::docs::apply_op(&mut root, &crate::docs::Op { doc: crate::docs::DocId::Studio, path, value: value.clone() });
-    }
-    let new = serde_json::to_string_pretty(&root)? + "\n";
-    LoadedTheme::parse(dir.to_path_buf(), &new).context("that change isn't valid")?;
-    crate::docs::write_atomic(&file, new.as_bytes())
 }
 
 // --- Adding your own ----------------------------------------------------------------------------

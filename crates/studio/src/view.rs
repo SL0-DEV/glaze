@@ -15,7 +15,6 @@ use crate::ui::B;
 
 // Placement replaces /window on close; frame preferences also survive older placement writers.
 const SIDEBAR_SETTING: &str = "/frame/sidebar_collapsed";
-const SETTINGS_SECTION: &str = "/frame/settings_collapsed";
 pub const INSPECTOR_SETTING: &str = "/frame/inspector_width";
 /// The tab strip's height under the page bar, in DIPs.
 const TAB_STRIP: f32 = 44.0;
@@ -98,21 +97,6 @@ pub fn tick(app: &mut App) {
         }
         app.dirty = true;
     }
-}
-
-pub fn toggle_settings(app: &mut App) {
-    let collapse = app
-        .get(DocId::Studio, SETTINGS_SECTION)
-        .and_then(Value::as_bool)
-        != Some(true);
-    app.apply(
-        "Settings section",
-        vec![crate::docs::Op {
-            doc: DocId::Studio,
-            path: SETTINGS_SECTION.into(),
-            value: Some(serde_json::json!(collapse)),
-        }],
-    );
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -643,55 +627,18 @@ fn sidebar_tooltip(app: &App, b: &mut B, r: Regions) {
     b.text_in(rect, &label, &font, b.p.ink1, Align::Center);
 }
 
+/// The sidebar's foot: what's playing, or what needs attention, with its one action.
 fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
     let p = *b.p;
-    let paused = app
-        .get(DocId::Config, "/paused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let running = app.system.running();
-    let stopped_part = crate::system::PARTS
-        .iter()
-        .zip(app.system.parts)
-        .skip(1)
-        .find(|(_, part)| running && !part.running)
-        .map(|((name, _), _)| *name);
+    let health = crate::panel::pages::health(app);
     let wallpaper = app
         .library
         .active()
         .map_or("No wallpaper", |i| app.library.items[i].name.as_str());
-    let (title, detail, action, button) = if !running {
-        (
-            "Glaze is off",
-            "Windows' own desktop",
-            Action::StartGlaze,
-            glyph::PLAY,
-        )
-    } else if let Some(part) = stopped_part {
-        (
-            if part == "shell" {
-                "Shell stopped"
-            } else {
-                "Engine stopped"
-            },
-            "Restart it in Troubleshoot",
-            Action::Restart(part),
-            glyph::RESET,
-        )
-    } else if paused {
-        ("Paused", wallpaper, Action::Pause, glyph::PLAY)
-    } else {
-        ("Playing", wallpaper, Action::Pause, glyph::PAUSE)
-    };
-    b.fill(
-        rect,
-        b.px(radius::MEDIUM),
-        if stopped_part.is_some() {
-            p.selected
-        } else {
-            p.fill
-        },
-    );
+    b.fill(rect, b.px(radius::MEDIUM), if health.attention { p.selected } else { p.fill });
+    if health.attention {
+        b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), p.ink1);
+    }
     let button_rect = Rect::new(
         rect.right - b.px(34.0),
         rect.top + (rect.height() - b.px(28.0)) / 2.0,
@@ -700,27 +647,18 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
     );
     if !rail {
         let mark = Rect::new(rect.left + b.px(12.0), rect.top, b.px(10.0), rect.height());
-        if !running {
-            b.dot(
-                Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0),
-                false,
-            );
-        } else if stopped_part.is_some() {
-            b.icon(mark, glyph::ALERT, 11.0, p.ink1);
-        } else if paused {
-            b.icon(mark, glyph::PAUSE, 10.0, p.ink1);
-        } else {
-            b.dot(
-                Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0),
-                true,
-            );
+        match health.state {
+            "Playing" => b.dot(Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0), true),
+            "Paused" => b.icon(mark, glyph::PAUSE, 10.0, p.ink1),
+            "Glaze is off" => b.dot(Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0), false),
+            _ => b.icon(mark, glyph::ALERT, 11.0, p.ink1),
         }
         let strong = b.font(Font::Heading);
         let caption = b.font(Font::Caption);
         let tw = button_rect.left - rect.left - b.px(34.0);
         b.text_in(
             Rect::new(rect.left + b.px(30.0), rect.top + b.px(6.0), tw, b.px(18.0 * b.t.text_scale)),
-            title,
+            health.state,
             &strong,
             p.ink1,
             Align::Start,
@@ -732,7 +670,7 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
                 tw,
                 b.px(16.0 * b.t.text_scale),
             ),
-            detail,
+            if health.attention && health.state != "Paused" { health.label } else { wallpaper },
             &caption,
             p.ink3,
             Align::Start,
@@ -748,21 +686,12 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
     } else {
         button_rect
     };
-    let label = match action {
-        Action::StartGlaze => "Start Glaze",
-        Action::Restart(_) => "Restart",
-        _ if paused => "Resume",
-        _ => "Pause",
+    let icon = match health.action {
+        Action::Restart(_) => glyph::RESET,
+        Action::Pause if !health.attention => glyph::PAUSE,
+        _ => glyph::PLAY,
     };
-    b.icon_button(
-        key("status-action"),
-        button_rect,
-        button,
-        label,
-        false,
-        true,
-        action,
-    );
+    b.icon_button(key("status-action"), button_rect, icon, health.label, false, true, health.action);
 }
 
 fn parent(app: &App, page: Page) -> Option<Page> {
@@ -856,12 +785,20 @@ fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) 
         );
     }
     let page = crate::panel::current_page(app);
+    // Paused, off or a stopped part: said on every page, with its fix one click away.
+    let health = crate::panel::pages::health(app);
+    if health.attention && page != Page::Root {
+        let label = format!("{} · {}", health.state, health.label);
+        let w = b.measure(&label, &b.font(Font::Body)).0 + b.px(44.0);
+        right -= w + b.px(10.0);
+        crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), &label, Some(glyph::ALERT), true, true, health.action);
+    }
     // What's on the desktop is edited on the desktop itself.
     if on_desktop(page) {
         let label = "Edit on desktop";
         let w = b.measure(label, &b.font(Font::Body)).0 + b.px(28.0);
         right -= w + b.px(10.0);
-        crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), label, None, true, true, Action::Panel(Command::EditDesktop(true)));
+        crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), label, None, !health.attention || page == Page::Root, true, Action::Panel(Command::EditDesktop(true)));
     }
     let status = crate::panel::save_status(app, page);
     let caption = b.font(Font::Caption);
