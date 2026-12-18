@@ -509,10 +509,23 @@ impl Screen {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                log::info!("no swapchain image: outdated or lost; configured again");
                 surface.configure(&gpu.device, &self.config);
                 None
             }
-            _ => None, // timeout / occluded: try next frame
+            // The engine tries again (`Engine::retry`): a still wallpaper has no next frame.
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                log::info!("no swapchain image: timed out");
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                log::info!("no swapchain image: occluded");
+                None
+            }
+            _ => {
+                log::info!("no swapchain image");
+                None
+            }
         }
     }
 

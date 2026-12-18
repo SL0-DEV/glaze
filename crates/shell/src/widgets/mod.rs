@@ -664,10 +664,16 @@ impl Widgets {
         self.motion_frame = true;
     }
     pub fn timeout_ms(&self) -> u32 {
-        let entries = self
-            .entries
-            .values()
-            .flat_map(|e| [e.model.next, e.model.fetch_at, e.model.save_at]);
+        // `poll` takes neither a redraw nor a fetch while held. A widget painted once during a
+        // hold still schedules its next redraw, and waiting on that passed deadline would spin.
+        let live = !self.held;
+        let entries = self.entries.values().flat_map(move |e| {
+            [
+                e.model.next.filter(|_| live),
+                e.model.fetch_at.filter(|_| live),
+                e.model.save_at,
+            ]
+        });
         entries
             .chain([
                 self.stats.deadline(),

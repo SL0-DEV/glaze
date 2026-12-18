@@ -42,6 +42,10 @@ const RELEASE_AFTER: Duration = Duration::from_secs(10);
 /// engine itself planned (see `Engine::step_limit`), or a source scheduled
 /// with `Redraw::At` would wake with the clock barely moved.
 const MAX_STEP: Duration = Duration::from_millis(100);
+/// How soon a frame whose swapchain image could not be acquired is tried again. The wait doubles
+/// per miss up to [`RETRY_MAX`] and starts over once a frame is presented.
+const RETRY_FIRST: Duration = Duration::from_millis(30);
+const RETRY_MAX: Duration = Duration::from_secs(1);
 
 pub enum Flow {
     /// Sleep until this deadline (or the next message, if `None`).
@@ -104,6 +108,11 @@ pub struct Engine {
     /// Core's game signal, followed while `engine.during_games` is `pause` (desktop mode).
     game: crate::game::GameSignal,
     test_game_hold: bool,
+    /// A screen in view is owed a frame its swapchain did not give: when to try again. A still
+    /// wallpaper or a hold has no frame timer that would.
+    retry: Option<Instant>,
+    /// The wait after the next miss.
+    retry_wait: Duration,
 }
 
 impl Engine {
@@ -183,6 +192,8 @@ impl Engine {
             resuming: None,
             game: crate::game::GameSignal::default(),
             test_game_hold: std::env::var_os("GLAZE_TEST_GAME_HOLD").is_some(),
+            retry: None,
+            retry_wait: RETRY_FIRST,
         })
     }
 
@@ -440,6 +451,9 @@ impl Engine {
             return Flow::Exit(EXIT_RESTART);
         }
         let now = Instant::now();
+        if self.retry.is_some_and(|at| now >= at) {
+            self.retry = None; // the still-marked screen is drawn below, or misses and waits again
+        }
         self.refresh_game();
         self.sync_hold();
         if let Some(timing) = &mut self.timing {
@@ -494,12 +508,19 @@ impl Engine {
             }
             self.mark_dirty();
         }
-        if !self.game_still && self.reasons.contains(Reason::Game) && self.can_release() {
+        let game = self.reasons.contains(Reason::Game);
+        if !self.game_still && game && self.can_release() {
             for screen in &self.screens {
                 screen.window.show(false);
             }
             self.game_still = true;
             log::info!("game hold: showing the theme still");
+        }
+        // The game is over but another reason still holds (a user pause, a fullscreen app on one
+        // screen): the hold itself did not change, so nothing else marks the frame the hidden
+        // windows wait for.
+        if self.game_still && !game {
+            self.mark_dirty();
         }
 
         self.sync_visibility();
@@ -515,7 +536,9 @@ impl Engine {
             self.last_tick = None; // the clock stops while nothing is visible
             // The same Windows still stays visible through the ten-second release. Do not
             // redraw hidden swapchains (or recreate drawing that has already been released).
-            if self.game_still || self.released {
+            // Once the game is gone the still frame below is drawn even though the hold stays:
+            // it is what shows the windows (and the glass in them) again.
+            if (self.game_still && game) || self.released {
                 return Flow::Wait(self.deadline(None));
             }
             // Held, but an uncovered screen is still seen (e.g. the second
@@ -683,6 +706,7 @@ impl Engine {
                 .then(|| Instant::now() + Duration::from_millis(4)),
             self.reload_at,
             self.recheck_at,
+            self.retry,
             self.release_at(),
             self.snapshot.deadline(),
             self.timing
@@ -703,6 +727,7 @@ impl Engine {
         // SAFETY: `cursor` outlives the call.
         let _ = unsafe { GetCursorPos(&mut cursor) };
         let mut drew = false;
+        let mut missed = false;
         let animated = !matches!(self.redraw(), Redraw::OnChange);
         let mut native = false;
         self.assign_kept_frames();
@@ -723,6 +748,7 @@ impl Engine {
                 continue;
             }
             let Some(texture) = screen.acquire(&self.gpu) else {
+                missed = true; // still marked: the retry below draws it
                 continue;
             };
             // Acquisition can wait for DWM/GPU availability. Late-latch the newest shell
@@ -815,6 +841,16 @@ impl Engine {
                 self.source.presented(index);
             }
             drew = true;
+        }
+
+        // Nobody sees a screen that is off or locked: its frame waits for that hold to end.
+        let unseen =
+            self.reasons.contains(Reason::DisplayOff) || self.reasons.contains(Reason::Locked);
+        self.retry = (missed && !unseen).then(|| Instant::now() + self.retry_wait);
+        if self.retry.is_some() {
+            self.retry_wait = (self.retry_wait * 2).min(RETRY_MAX);
+        } else if drew {
+            self.retry_wait = RETRY_FIRST;
         }
 
         if drew && std::mem::take(&mut self.game_still) {
@@ -949,7 +985,11 @@ impl Engine {
                 &mut encoder,
             );
             self.screens[index].kept = Some(kept);
-            self.screens[index].dirty = false;
+            // A held screen in view keeps its mark: its swapchain frame is `render`'s to draw,
+            // and is still owed if that could not acquire one.
+            if self.screens[index].paused || self.released {
+                self.screens[index].dirty = false;
+            }
             if let Some(timing) = &timing {
                 timing.finish(&mut encoder);
             }
