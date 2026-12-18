@@ -197,6 +197,11 @@ pub struct Model {
     pub focus: Option<glaze_ui::HitId>,
     pub hover: Option<glaze_ui::HitId>,
     pub notice: Option<String>,
+    /// Why the host holds this widget (Glaze paused, battery, a game…), shown in place of a
+    /// loading message while it has no data yet; None while live.
+    pub paused: Option<&'static str>,
+    /// Edit mode's selection: this widget shows its handles and controls.
+    pub edit_selected: bool,
     pub pressed: Option<glaze_ui::HitId>,
     pub action_at: Option<Instant>,
     pub action_hit: Option<glaze_ui::HitId>,
@@ -318,6 +323,8 @@ impl Model {
             focus: None,
             hover: None,
             notice: None,
+            paused: None,
+            edit_selected: false,
             pressed: None,
             action_at: None,
             action_hit: None,

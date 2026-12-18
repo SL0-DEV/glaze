@@ -316,8 +316,15 @@ impl Layout {
     /// Adds an instance of `widget` and returns its id.
     pub fn add(&mut self, widget: &str, monitor: &str, cell: [u32; 2], size: [u32; 2]) -> String {
         let id = self.new_id(widget);
+        self.add_as(&id, widget, monitor, cell, size);
+        id
+    }
+
+    /// [`Layout::add`] under a chosen id, for hosts that keep ids reserved (an instance removed
+    /// in an edit session keeps its data, and its id, until the session can no longer undo).
+    pub fn add_as(&mut self, id: &str, widget: &str, monitor: &str, cell: [u32; 2], size: [u32; 2]) {
         self.instances.push(Instance {
-            instance: id.clone(),
+            instance: id.to_owned(),
             widget: widget.to_owned(),
             monitor: monitor.to_owned(),
             cell,
@@ -325,7 +332,6 @@ impl Layout {
             settings: Map::new(),
             appearance: Appearance::default(),
         });
-        id
     }
 
     /// The first-run layout: a column of widgets down the right edge of
@@ -346,18 +352,28 @@ impl Layout {
 
     /// Copies an instance (settings included, storage not) to `cell`.
     pub fn duplicate(&mut self, instance: &str, cell: [u32; 2]) -> Result<String> {
+        let widget = &self
+            .get(instance)
+            .with_context(|| format!("no instance {instance:?}"))?
+            .widget;
+        let id = self.new_id(widget);
+        self.duplicate_as(instance, cell, &id)?;
+        Ok(id)
+    }
+
+    /// [`Layout::duplicate`] under a chosen id (see [`Layout::add_as`]).
+    pub fn duplicate_as(&mut self, instance: &str, cell: [u32; 2], id: &str) -> Result<()> {
         let mut copy = self
             .get(instance)
             .with_context(|| format!("no instance {instance:?}"))?
             .clone();
-        copy.instance = self.new_id(&copy.widget);
+        copy.instance = id.to_owned();
         for value in copy.settings.values_mut() {
             pick::rebase_value(value, instance, &copy.instance);
         }
         copy.cell = cell;
-        let id = copy.instance.clone();
         self.instances.push(copy);
-        Ok(id)
+        Ok(())
     }
 
     pub fn remove(&mut self, instance: &str) -> Result<()> {
@@ -437,6 +453,28 @@ fn file_version(json: &str) -> Option<u64> {
 
 /// The version of a layout saved by a newer Glaze than this one (above [`VERSION`]). Such a
 /// file is fine: a reader shows "restart to update" and never offers to start over.
+/// The ids `json` lists that [`Layout::parse`] skips as invalid (an instance's own id, or its
+/// widget's when only that is bad), so a host can say why a widget is missing.
+pub fn invalid_instances(json: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    value["instances"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|instance| {
+            let id = instance["instance"].as_str().unwrap_or_default();
+            let widget = instance["widget"].as_str().unwrap_or_default();
+            match (valid_id(id), valid_id(widget)) {
+                (true, true) => None,
+                (false, _) => Some(id.to_owned()),
+                (true, false) => Some(widget.to_owned()),
+            }
+        })
+        .collect()
+}
+
 pub fn newer_version(json: &str) -> Option<u64> {
     file_version(json).filter(|&v| v > u64::from(VERSION))
 }
@@ -714,6 +752,8 @@ mod tests {
         ]}"#).unwrap();
         assert_eq!(layout.instances.len(), 1);
         assert_eq!(layout.instances[0].instance, "clock-1");
+        let json = r#"{"instances":[{"instance":"bad-1","widget":"weather.now"},{"instance":"also.bad","widget":"clock"},{"instance":"clock-1","widget":"clock"}]}"#;
+        assert_eq!(invalid_instances(json), ["weather.now", "also.bad"], "hosts can name what was skipped");
         layout.apply(&[("clock-1".into(), [2, 3], [2, 1])]).unwrap();
         layout.validate().unwrap();
         assert_eq!(layout.instances[0].cell, [2, 3]);
