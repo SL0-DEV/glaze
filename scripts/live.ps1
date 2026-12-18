@@ -16,9 +16,10 @@ $ErrorActionPreference = "Stop"
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # Programs whose package is named differently.
 $packages = @{ "glaze-styler" = "glaze-app-styler"; "weather" = "glaze-plugin-weather"; "rss" = "glaze-plugin-rss" }
-$selection = if ($Only) {
+# Always an array: splatting a lone string would pass it one character at a time.
+$selection = @(if ($Only) {
   foreach ($name in $Only) { "-p"; if ($packages[$name]) { $packages[$name] } else { $name } }
-} else { "--workspace" }
+} else { "--workspace" })
 
 $env:CARGO_TARGET_DIR = $Target
 $started = Get-Date
