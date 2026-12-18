@@ -95,7 +95,7 @@ pub struct Sources<'a> {
     /// The shell's own menu, once the worker has built it.
     pub shell: Option<&'a Snapshot>,
     /// Glaze's icon, for Glaze's items only where the icon font lacks their glyphs.
-    pub Glaze: Option<&'a Arc<Image>>,
+    pub glaze: Option<&'a Arc<Image>>,
     /// Plugins' menu items (`crate::widgets::plugin_events::menu_items`), already gated.
     pub plugins: &'a [crate::widgets::plugin_events::Contribution],
 }
@@ -158,7 +158,7 @@ pub fn build_with(config: &DesktopMenu, state: ViewState, sources: Sources) -> V
                 Configured::Custom(c) => Slot::Custom(c),
             })
             .collect::<Vec<_>>();
-    let Glaze = |glyph| match sources.Glaze {
+    let glaze = |glyph| match sources.glaze {
         Some(image) => MenuIcon::Image(image.clone()),
         None => MenuIcon::Glyph(glyph),
     };
@@ -167,16 +167,16 @@ pub fn build_with(config: &DesktopMenu, state: ViewState, sources: Sources) -> V
         match slot {
             Slot::Builtin(Builtin::More) => items.extend(extensions(sources.shell)),
             Slot::Builtin(b @ Builtin::Wallpaper) => {
-                items.push(builtin_item(b, state, sources).with_icon(Glaze(glyph::WALLPAPER)))
+                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::WALLPAPER)))
             }
             Slot::Builtin(b @ Builtin::Widgets) => {
-                items.push(builtin_item(b, state, sources).with_icon(Glaze(glyph::WIDGETS)))
+                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::WIDGETS)))
             }
             Slot::Builtin(b @ Builtin::AddWidget) => {
-                items.push(builtin_item(b, state, sources).with_icon(Glaze(glyph::ADD)))
+                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::ADD)))
             }
             Slot::Builtin(b @ Builtin::Studio) => {
-                items.push(builtin_item(b, state, sources).with_icon(Glaze(glyph::STUDIO)))
+                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::STUDIO)))
             }
             Slot::Builtin(b) => items.push(builtin_item(b, state, sources)),
             Slot::Custom(c) => items.push(
@@ -552,11 +552,12 @@ mod tests {
     }
 
     #[test]
-    fn the_default_menu_is_windows_full_menu_then_Glazes() {
+    fn the_default_menu_is_windows_full_menu_then_glazes() {
         let shell = shell();
-        let sources = Sources { plugins: &[],
+        let sources = Sources {
+            plugins: &[],
             shell: Some(&shell),
-            Glaze: None,
+            glaze: None,
         };
         let items = build_with(&DesktopMenu::default(), ViewState::default(), sources);
         assert_eq!(
@@ -615,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_terminal_handler_replaces_Glazes_own() {
+    fn an_installed_terminal_handler_replaces_glazes_own() {
         let mut shell = shell();
         shell.items.insert(
             0,
@@ -627,9 +628,10 @@ mod tests {
                 enabled: true,
             },
         );
-        let sources = Sources { plugins: &[],
+        let sources = Sources {
+            plugins: &[],
             shell: Some(&shell),
-            Glaze: None,
+            glaze: None,
         };
         let items = build_with(&DesktopMenu::default(), ViewState::default(), sources);
         let open = items.iter().find(|i| i.label() == "Open in").unwrap();
@@ -740,20 +742,16 @@ mod tests {
     }
 
     /// The default menu as it opens, drawn headless, against its golden PNGs (the root with
-    /// "Refresh" hovered, and the View submenu): the same pixels the shell puts on screen.
+    /// "Refresh" hovered, and the View submenu): uses the same resolved `Look::menu_tokens`
+    /// (Liquid style with vector icons and concentric rounding) that the shell puts on screen.
     #[test]
     fn the_default_menu_matches_its_golden_images() {
         let mut ui = Ui::new().unwrap();
-        // The bar theme's tokens, as the shell opens it (without the engine's glass here).
-        let theme = glaze_ui::Theme::new(
-            glaze_ui::Style::Liquid,
-            glaze_ui::Scheme::Dark,
-            glaze_ui::theme::SYSTEM_BLUE,
-        );
+        let look = crate::flyouts::look::Look::default();
         let tokens = Tokens {
             icons: icons::system_family(&ui.text),
             glass: None,
-            ..theme.tokens()
+            ..look.menu_tokens()
         };
         let state = ViewState {
             icon_size: Some(IconSize::Medium),
@@ -764,9 +762,10 @@ mod tests {
             can_paste: false,
         };
         let shell = shell();
-        let sources = Sources { plugins: &[],
+        let sources = Sources {
+            plugins: &[],
             shell: Some(&shell),
-            Glaze: None,
+            glaze: None,
         };
         let root = build_with(&DesktopMenu::default(), state, sources);
         let Entry::Submenu { items: view, .. } = root[0].plain() else {
@@ -795,6 +794,63 @@ mod tests {
             }
             assert_eq!(image.pixel(0, 0)[3], 0);
             glaze_ui::golden::check(&image, &golden.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    #[test]
+    fn desktop_menu_renders_cleanly_in_all_five_styles_and_scales() {
+        use glaze_bars::style::{Look as BarLook, NativeStyle, Scheme};
+        let mut ui = Ui::new().unwrap();
+        let root = build_with(
+            &DesktopMenu::default(),
+            ViewState {
+                icon_size: Some(IconSize::Medium),
+                icons_visible: true,
+                ..Default::default()
+            },
+            Sources::default(),
+        );
+        for style in [
+            NativeStyle::Liquid,
+            NativeStyle::OneUi,
+            NativeStyle::Fluent,
+            NativeStyle::Solid,
+            NativeStyle::Mono,
+        ] {
+            for scheme in [Scheme::Dark, Scheme::Light] {
+                let look = crate::flyouts::look::Look::resolve(
+                    &BarLook {
+                        style: Some(style),
+                        scheme: Some(scheme),
+                        ..Default::default()
+                    },
+                    &glaze_theme::Appearance::default(),
+                    &crate::flyouts::look::fixed_system(),
+                );
+                let tokens = Tokens {
+                    icons: icons::system_family(&ui.text),
+                    glass: None,
+                    ..look.menu_tokens()
+                };
+                for scale in [1.0f32, 1.5] {
+                    let layout = menu::layout(&root, &tokens, scale, &mut ui.text);
+                    let list = menu::view(&root, &layout, Some(0), &tokens);
+                    let edge = if tokens.shadow {
+                        (tokens.menu.shadow * scale).ceil() as u32
+                    } else {
+                        0
+                    };
+                    let (w, h) = layout.size();
+                    let image = glaze_ui::render(
+                        &mut ui,
+                        &list,
+                        w as u32 + 2 * edge,
+                        h as u32 + 2 * edge,
+                    )
+                    .unwrap();
+                    assert!(image.width > 0 && image.height > 0);
+                }
+            }
         }
     }
 }

@@ -1,16 +1,21 @@
-//! Keyboard layouts: the installed ones, the one the app in front uses checked; choosing one
-//! asks that app's window to switch (`WM_INPUTLANGCHANGEREQUEST`).
+//! Keyboard layouts: unified header, installed layouts in a scrollable grouped card with
+//! type-to-filter, the foreground app's active layout checked; choosing one asks that app's
+//! window to switch (`WM_INPUTLANGCHANGEREQUEST`).
+
+use std::time::Instant;
 
 use glaze_bars::flyouts::language::{self, Layout};
 use glaze_bars::system;
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::Stack;
-use glaze_ui::{Accessory, HitId, Lead, ListRow};
+use glaze_ui::{Accessory, HitId, Lead, ListRow, Rect, Scroll};
 
-use super::kit::Kit;
+use super::filter::TypeFilter;
+use super::kit::{CARD_INSET, Kit, footer, header, row_separator};
 use super::{Cx, Effect, LIST, Panel};
 
 const SETTINGS: HitId = 1;
+const CLEAR_FILTER: HitId = 2;
 
 thread_local! {
     /// The layouts when the panel last closed (the UI thread's).
@@ -30,15 +35,17 @@ pub struct Language {
     current: Option<String>,
     /// The app in front when it opened (before the flyout took the focus).
     window: isize,
+    filter: TypeFilter,
+    scroll: Scroll,
 }
 
 impl Language {
     pub fn new(cx: &mut Cx) -> Self {
         let window = cx.bars.external_foreground();
-        // The layouts come once it is on screen (a registry walk, ~15 ms); until then, the ones
-        // last shown, so a reopen keeps its layout.
         let (layouts, current) = LAST.with_borrow(Clone::clone);
-        Self::with(layouts, current, window)
+        let mut lang = Self::with(layouts, current, window);
+        lang.scroll = Scroll::new(&cx.look.theme().motion);
+        lang
     }
 
     pub fn with(layouts: Vec<Layout>, current: Option<String>, window: isize) -> Self {
@@ -46,38 +53,94 @@ impl Language {
             layouts,
             current,
             window,
+            filter: TypeFilter::default(),
+            scroll: Scroll::default(),
         }
     }
 }
 
 impl Panel for Language {
     fn width(&self) -> f32 {
-        300.0
+        320.0
     }
 
     fn view(&self, kit: &mut Kit) {
         kit.frame(|f, area| {
-            let mut column = Stack::column(area, f.px(2.0));
-            f.section_header(column.next(f.px(24.0)), "Keyboard layout", None);
+            let c = f.theme.color;
+            let gap = f.px(8.0);
+            let mut column = Stack::column(area, gap);
+            header(f, &mut column, "Keyboard", &[]);
+            self.filter.view(f, &mut column, CLEAR_FILTER);
+
+            let footer_h = f.px(9.0) + f.px(f.theme.metrics.row_single) + gap;
             if self.layouts.is_empty() {
-                let h = f.empty(column.rest(), Some(Icon::Keyboard), "No keyboard layouts", None);
+                let h = f.empty(
+                    column.rest(),
+                    Some(Icon::Keyboard),
+                    "No keyboard layouts",
+                    None,
+                );
                 column.next(h);
+            } else {
+                let visible: Vec<(usize, &Layout)> = self
+                    .layouts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| {
+                        self.filter.matches(&l.language)
+                            || self.filter.matches(&l.layout)
+                            || self.filter.matches(&l.short)
+                    })
+                    .collect();
+                if visible.is_empty() {
+                    let h = f.empty(
+                        column.rest(),
+                        Some(Icon::Search),
+                        "No matching layouts",
+                        Some("Press Escape to clear the filter."),
+                    );
+                    column.next(h);
+                } else {
+                    let row_h = f.px(f.theme.metrics.row);
+                    let inset = f.px(CARD_INSET);
+                    let content = visible.len() as f32 * row_h + 2.0 * inset;
+                    let room = (column.rest().height() - footer_h).max(row_h + 2.0 * inset);
+                    let viewport = column.next(content.min(room));
+                    let width = viewport.width();
+                    f.scroll(viewport, &self.scroll, Instant::now(), |f, at| {
+                        let card = Rect::new(at.x, at.y, width, content);
+                        f.fill(card, f.px(f.theme.radius.card), c.card);
+                        let inner = card.inflate(-inset);
+                        let mut list = Stack::column(inner, 0.0);
+                        for (pos, &(idx, layout)) in visible.iter().enumerate() {
+                            let rect = list.next(row_h);
+                            if pos > 0 {
+                                row_separator(f, inner, rect.top);
+                            }
+                            let current = self.current.as_deref() == Some(layout.id.as_str());
+                            let accessory = if current {
+                                Accessory::Check
+                            } else if !layout.short.is_empty() {
+                                Accessory::Text(&layout.short)
+                            } else {
+                                Accessory::None
+                            };
+                            let row = ListRow {
+                                id: LIST + idx as HitId,
+                                lead: Lead::Badge(Icon::Keyboard, current),
+                                title: &layout.language,
+                                subtitle: Some(&layout.layout),
+                                accessory,
+                                selected: false,
+                                enabled: true,
+                            };
+                            f.row(&row, rect);
+                        }
+                        content
+                    });
+                }
             }
-            for (i, layout) in self.layouts.iter().enumerate() {
-                let current = self.current.as_deref() == Some(layout.id.as_str());
-                let row = ListRow {
-                    id: LIST + i as HitId,
-                    lead: Lead::Badge(Icon::Keyboard, current),
-                    title: &layout.language,
-                    subtitle: Some(&layout.layout),
-                    accessory: if current { Accessory::Check } else { Accessory::None },
-                    selected: false,
-                    enabled: true,
-                };
-                let h = f.row_height(&row);
-                f.row(&row, column.next(h));
-            }
-            super::kit::footer(f, &mut column, SETTINGS, "Language settings");
+            footer(f, &mut column, SETTINGS, "Language settings");
             area.top + column.used()
         });
     }
@@ -89,6 +152,11 @@ impl Panel for Language {
     }
 
     fn activate(&mut self, id: HitId, _: &mut Cx) -> Effect {
+        if id == CLEAR_FILTER {
+            self.filter.clear();
+            self.scroll.reset();
+            return Effect::Redraw;
+        }
         if id == SETTINGS {
             system::open("ms-settings:regionlanguage".into());
             return Effect::Close;
@@ -104,5 +172,29 @@ impl Panel for Language {
         }
         Effect::Close
     }
-}
 
+    fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {
+        if self.scroll.wheel(delta, cx.scale, Instant::now()) {
+            Effect::Redraw
+        } else {
+            Effect::None
+        }
+    }
+
+    fn key(&mut self, key: u16, _: &mut Cx) -> Option<Effect> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_NEXT, VK_PRIOR};
+        if key == VK_NEXT.0 || key == VK_PRIOR.0 {
+            self.scroll.page(key == VK_NEXT.0, Instant::now());
+            return Some(Effect::Redraw);
+        }
+        if self.filter.on_key(key) {
+            self.scroll.reset();
+            return Some(Effect::Redraw);
+        }
+        None
+    }
+
+    fn tick(&mut self, now: Instant, _: &mut Cx) -> (bool, Option<Instant>) {
+        self.scroll.tick(now)
+    }
+}

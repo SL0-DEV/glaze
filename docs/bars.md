@@ -463,39 +463,44 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 
 | Kind | What it shows | Provider |
 |---|---|---|
-| Calendar | today/time, localized month/weekdays, paging/Today, up to four labeled extra clocks with day/offset, Outlook Calendar link | Windows NLS and Globalization IANA zones, including DST |
-| Notifications | Retained Windows toasts grouped into expandable app stacks, real logos, age/text, swipe/card/group/all dismiss, DND/Settings and month underneath. Clock clicks open this. | One shared integration lease; qualified Windows events plus four-second reads while this panel is open. No closed-panel polling. |
-| Quick | Wi-Fi and Bluetooth tiles (Wi-Fi's chevron opens the Wi-Fi list), power mode (cycles), battery saver, do not disturb, focus, night light (their settings), brightness, volume (mute; chevron opens the mixer), battery | `quick` lane, the endpoint volume |
-| Wifi | the radio switch, networks with signal, security and lock; Connect / Disconnect; a network that needs a password goes to **Windows' own prompt** (`ms-availablenetworks:`), enterprise ones to Settings; location-access and no-adapter states | `wifi` lane, refreshed by its scan notification |
-| Mixer | output devices (switching the default needs `audio.switchOutput`, else Sound settings), master volume, each app's volume and mute | `mixer` lane, refreshed by session events |
-| Language | the installed layouts, the front app's checked; choosing switches it | `flyouts::language` |
-| Power | lock, sleep, sign out, restart, shut down; the last three ask first | `system::power` |
-| TrayOverflow | the unpinned tray icons; left and right clicks go to the app as from the bar | `Bars::tray`, `Bars::click_tray` |
-| Launcher | Win11 pin grid or Compact list; RichEdit search/IME, Apps/Settings/Files ranking, all apps, pin menus, clipboard history, user/Settings/Power footer | `apps.json`, eight-second initial build, Start-folder watcher/ten-minute stale check; `launcher.json` usage count/recency |
+| Calendar | today/time, centered localized month/weekdays with circular today badge and day selection, paging/Today, up to four labeled extra clocks in a grouped card with day/offset, Outlook Calendar link | Windows NLS and Globalization IANA zones, including DST |
+| Notifications | Retained Windows toasts grouped into expandable app stacks with `+N` stack badges, real logos, age/text, swipe/card/group/`Clear all` dismiss, per-app mute (`…` / right-click + muted-apps strip, stored in `muted-notifications.json`), DND/Settings and month underneath. Clock clicks open this. | One shared integration lease; qualified Windows events plus four-second reads while this panel is open. No closed-panel polling. |
+| Quick | Control Center header (Settings, Power), Wi-Fi and Bluetooth tiles (Wi-Fi's chevron opens the Wi-Fi list), power mode (cycles), battery saver, do not disturb, focus, night light, Now Playing media card (artwork, progress, previous/play-pause/next), brightness and volume slider cards with live percentage readouts, mute toggle and anchored audio output device picker, clickable battery footer (hidden when absent) | `quick` lane, `mixer` lane, the endpoint volume, and a `Provider::Media` lease held only while open |
+| Wifi | the radio switch, type-to-filter network list in a scrollable grouped card with signal, security and lock (no inline row expansion); click connects directly (saved/open) or opens **Windows' own prompt** (`ms-availablenetworks:`) / Settings; connected or right-click opens an anchored action menu; location-access and no-adapter states | `wifi` lane, refreshed by its scan notification |
+| Mixer | Sound header, master volume slider card with live percentage, grouped output device card (switching the default needs `audio.switchOutput`, else Sound settings), type-to-filter per-app volume/mute card | `mixer` lane, refreshed by session events |
+| Language | Keyboard header, type-to-filter installed layouts in a grouped card with short codes, the front app's checked; choosing switches it | `flyouts::language` |
+| Power | Power header, grouped card separating immediate actions (lock, sleep) from session-ending ones (sign out, restart, shut down); the last three show a destructive confirmation that Escape cancels back to the list | `system::power` |
+| TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar | `Bars::tray`, `Bars::click_tray` |
+| Launcher | Win11 pin grid or Compact list; RichEdit search/IME with clear `×`, inline calculator and unit converter answer card (Enter/click copies), Apps/Settings/Recent files/Files sections, result actions `…` / right-click menu (Open, Run as administrator, Open file location, Copy path, Pin), all apps, filterable rich clipboard history cards, user/hint + Settings/Power footer | `apps.json`, eight-second initial build, Start-folder watcher/ten-minute stale check; `launcher.json` usage count/recency |
 
 - **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
   `winkey` hook, installed while `launcher.winKey` is on and the taskbar is hidden; a fullscreen app
   in front keeps the key for Windows. Pressing the same shortcut again closes it.
 - **One at a time, never overlapping.** One reused popup window (created hidden at start: a new
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
-  Escape, a click elsewhere (deactivation) and handing over to Windows close it.
+  Escape clears an active filter, search query, clipboard view or confirmation first, and closes
+  the flyout when already at rest; a click elsewhere (deactivation) and handing over to Windows
+  also close it.
 - **Placement:** centred under (or over) the clicked module, a gap from the bar's band, inside the
   work area; notifications at the right edge; the launcher centred high on the monitor.
 - **Motion:** position and alpha only, on a spring (~0.35 s), on a ticker armed only while it
   moves. It is visible from its first frame (alpha starts at 45%).
-- **Glass:** for the liquid style the body is engine glass (more tinted than the bars' clear
-  glass, `look.flyouts.tint`, default 0.5) under an invisible `Rgba::HIT` fill; solid and mono
-  draw their own fill. Menus (the dock's and the desktop's) use the same material. See
-  [ui.md](ui.md) "Glass under a surface" and engine-notes "Glass overlays".
+- **Glass and style radii:** flyouts take their surface and concentric card radii from the active
+  UI kit style (`liquid`, `oneui`, `fluent`, `solid`, `mono`), dark and light. For the liquid style
+  the body is engine glass (more tinted than the bars' clear glass, `look.flyouts.tint`, default
+  0.5) under an invisible `Rgba::HIT` fill; solid and mono draw their own fill. Menus (the dock's,
+  flyouts' anchored menus, and the desktop's) use the same material, style-native concentric radius
+  and icon set. See [ui.md](ui.md) "Glass under a surface" and engine-notes "Glass overlays".
 - **Data never blocks the first frame.** Panels draw at once from what they have; lane replies and
   worker news redraw them. Slow set-up (the endpoint volume, the keyboard layouts, launcher
   icons and the launcher's RichEdit DLL initialization) runs right after the window is shown (`Panel::opened`). Lanes stop 5 s after a close;
   nothing polls while closed.
 - **Panels** implement `flyouts::Panel` (`width`, `view(&mut Kit)`, `activate`, `context`,
   `slide`, `wheel`, `reply`, `changed`, `key`, `tick`, `opened`, `refresh`, `field`,
-  `text_changed`, `submit`) and lay out with `flyouts::kit::Kit` (header, rows, tiles, sliders,
-  switches, buttons, links, notices). Each control always emits the same ops, transparent at
-  rest, so a hover redraws only that control.
+  `text_changed`, `submit`) and lay out with `flyouts::kit::Kit` (shared header, grouped cards,
+  hairline separators, rows, tiles, labeled slider cards, switches, buttons, links, notices, and
+  `TypeFilter`). Each control always emits the same ops, transparent at rest, so a hover redraws
+  only that control.
 
 **A bar over a window.** Every top-bar island has its own cropped HWND, hits and local focus.
 Window/location events update cached external window rectangles (DWM frame bounds exclude shadows).

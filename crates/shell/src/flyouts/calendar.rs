@@ -10,11 +10,11 @@ use glaze_bars::system;
 use glaze_ui::calendar::{Date, MonthGrid};
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
-use glaze_ui::{ButtonKind, Frame, HitId, Rect, TextRole};
+use glaze_ui::{ButtonKind, Frame, HitId, Rect, Role, TextRole};
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use super::kit::{Kit, footer, link};
+use super::kit::{Kit, footer, header_button, link, row_separator};
 use super::{Cx, Effect, Panel};
 
 const PREVIOUS: HitId = 1;
@@ -29,6 +29,8 @@ pub struct Calendar {
     now: SYSTEMTIME,
     /// The month shown (day 1).
     shown: Date,
+    /// Optional day selected by clicking a date cell.
+    selected: Option<Date>,
     week_start: u32,
     zones: Vec<glaze_bars::config::Zone>,
     utc_ms: i64,
@@ -48,6 +50,7 @@ impl Calendar {
         Self {
             now,
             shown: Date { day: 1, ..today },
+            selected: None,
             week_start: first_day.unwrap_or_else(locale_first_day),
             zones: vec![],
             utc_ms: glaze_bars::flyouts::index::epoch_ms() as i64,
@@ -82,7 +85,7 @@ impl Calendar {
                 ..self.now
             },
         );
-        let (head, rest) = area.take_top(f.px(30.0), f.px(4.0));
+        let (head, rest) = area.take_top(f.px(30.0), f.px(6.0));
         let mut label = head;
         if buttons {
             for (id, icon, name) in [
@@ -90,7 +93,7 @@ impl Calendar {
                 (PREVIOUS, Icon::ChevronLeft, "Previous month"),
             ] {
                 let (button, left) = label.take_right(f.px(28.0), f.px(2.0));
-                f.icon_button(id, button, icon, 28.0, name, false);
+                header_button(f, id, button, icon, 26.0, name, false, true);
                 label = left;
             }
             if self.shown
@@ -107,11 +110,13 @@ impl Calendar {
             }
         }
         f.text_in(label, &title, TextRole::Title3, c.label, Align::Start);
+
+        // Centered weekday headers and circular day pills drawn directly on the kit.
         let grid = MonthGrid::new(self.shown, self.week_start);
-        let rows = grid.cells.len() / 7 + 1;
-        let rect = Rect::new(rest.left, rest.top, rest.width(), f.px(32.0) * rows as f32);
-        let font = f.font(TextRole::Callout);
-        let (ink, accent) = (c.label, c.accent.with_alpha(0.55));
+        let today_date = today(&self.now);
+        let col_w = rest.width() / 7.0;
+        let head_h = f.px(24.0);
+        let cell_h = f.px(32.0);
         let weekdays: [String; 7] = std::array::from_fn(|i| {
             clock::format(
                 &ClockConfig {
@@ -127,28 +132,89 @@ impl Calendar {
                 },
             )
         });
-        grid.view_with_weekdays(
-            &mut f.list,
-            rect,
-            today(&self.now),
-            ink,
-            accent,
-            DAYS,
-            &font,
-            &weekdays.each_ref().map(String::as_str),
-        );
-        rect.bottom
+        for col in 0..7 {
+            let cell = Rect::new(
+                (rest.left + col as f32 * col_w).round(),
+                rest.top,
+                col_w.round(),
+                head_h,
+            );
+            f.text_in(
+                cell,
+                &weekdays[(col + self.week_start as usize) % 7],
+                TextRole::Caption,
+                c.tertiary,
+                Align::Center,
+            );
+        }
+        let days_top = rest.top + head_h;
+        let rows = grid.cells.len() / 7;
+        for (index, date) in grid.cells.iter().enumerate() {
+            let Some(date) = date else { continue };
+            let col = index % 7;
+            let row = index / 7;
+            let cell = Rect::new(
+                (rest.left + col as f32 * col_w).round(),
+                (days_top + row as f32 * cell_h).round(),
+                col_w.round(),
+                cell_h,
+            );
+            let id = DAYS + date.day;
+            let is_today = *date == today_date;
+            let is_selected = self.selected == Some(*date) && !is_today;
+            let d = (cell.width().min(cell.height()) - f.px(4.0)).max(f.px(22.0));
+            let pill = cell.place(d, d, Align::Center, Align::Center);
+            let radius = f.control_radius(d);
+            let bg = if is_today {
+                c.accent
+            } else if is_selected {
+                c.accent_wash
+            } else {
+                glaze_ui::Rgba::TRANSPARENT
+            };
+            f.fill(pill, radius, bg);
+            f.wash(id, pill, radius, true);
+            let (role, ink) = if is_today {
+                (TextRole::Headline, c.on_accent)
+            } else if is_selected {
+                (TextRole::Headline, c.accent)
+            } else {
+                (TextRole::Callout, c.label)
+            };
+            let day_text = date.day.to_string();
+            f.text_in(pill, &day_text, role, ink, Align::Center);
+            f.focus_ring(id, pill, radius);
+            f.hit(
+                id,
+                cell,
+                Role::Button,
+                &date.key(),
+                true,
+                Some(is_today || is_selected),
+            );
+        }
+        days_top + rows as f32 * cell_h
     }
 
-    /// Pages the month: `PREVIOUS`, `NEXT` or `TODAY`.
+    /// Pages the month (`PREVIOUS`, `NEXT`, `TODAY`) or selects a day cell.
     pub fn page(&mut self, id: HitId) -> bool {
+        if id >= DAYS && id < DAYS + 32 {
+            let day = id - DAYS;
+            if let Some(date) = Date::new(self.shown.year, self.shown.month, day) {
+                self.selected = (self.selected != Some(date)).then_some(date);
+                return true;
+            }
+        }
         self.shown = match id {
             PREVIOUS => self.shown.shift_month(-1),
             NEXT => self.shown.shift_month(1),
-            TODAY => Date {
-                day: 1,
-                ..today(&self.now)
-            },
+            TODAY => {
+                self.selected = None;
+                Date {
+                    day: 1,
+                    ..today(&self.now)
+                }
+            }
             _ => return false,
         };
         true
@@ -173,7 +239,7 @@ impl Calendar {
 
 impl Panel for Calendar {
     fn width(&self) -> f32 {
-        300.0
+        320.0
     }
 
     fn view(&self, kit: &mut Kit) {
@@ -220,15 +286,19 @@ impl Panel for Calendar {
             f.separator(line.left, line.right, line.top + f.px(4.0));
             let bottom = self.month(f, column.rest(), true);
             column.next(bottom - column.rest().top);
-            // Other clocks, one card.
+            // Other clocks, one card with subtle hairline dividers.
             if !zones.is_empty() {
+                column.space(f.px(4.0));
                 let row = f.px(f.theme.metrics.row);
                 let pad = f.px(f.theme.metrics.pad);
                 let card = column.next(zones.len() as f32 * row + pad);
                 let inner = f.card(card).inflate(pad / 2.0);
                 let mut rows = Stack::column(Rect { top: card.top + pad / 2.0, ..inner }, 0.0);
-                for (label, time, detail) in &zones {
+                for (idx, (label, time, detail)) in zones.iter().enumerate() {
                     let r = rows.next(row);
+                    if idx > 0 {
+                        row_separator(f, inner, r.top);
+                    }
                     let style = f.font(TextRole::Title1);
                     let (w, _) = f.text.measure(time, &style);
                     let (clock, text) = r.take_right(w.ceil(), f.px(12.0));
