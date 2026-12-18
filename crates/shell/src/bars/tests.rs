@@ -616,6 +616,96 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
 }
 
 #[test]
+fn clock_options_reach_rendered_text_with_primary_time_ink() {
+    let mut ui = Ui::new().unwrap();
+    let mut model = model();
+    model.clock.wHour = 14;
+    model.clock.wMinute = 17;
+    model.clock.wSecond = 8;
+    let system = providers::accent::read();
+    let render_clock = |ui: &mut Ui, json: &str| {
+        let mut config = BarsConfig::parse(json).unwrap();
+        config.resolve(Vec::new);
+        let tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &system);
+        let frame = view::top(
+            1280,
+            &config,
+            &model,
+            &tokens,
+            1.0,
+            ui,
+            &mut Default::default(),
+            None,
+        );
+        let texts: Vec<(String, Rgba, u16)> = frame
+            .list
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Text {
+                    text, style, color, ..
+                } if !text.trim().is_empty() && *color != tokens.theme.color.shadow => {
+                    Some((text.to_string(), *color, style.weight))
+                }
+                _ => None,
+            })
+            .collect();
+        (texts, tokens)
+    };
+
+    // macOS preset sets format "HH:mm"; `seconds: true` must still show seconds in bold primary ink,
+    // even if a theme sets muted `items.rest.color`.
+    let (texts, tokens) = render_clock(
+        &mut ui,
+        r#"{"preset":"macos","top":{"left":[],"center":["clock"],"right":[],"clock":{"seconds":true},"look":{"items":{"rest":{"color":"var(--t1)"}}}}}"#,
+    );
+    let headline = tokens.theme.font.font(glaze_ui::TextRole::Headline).weight;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(texts[0].0, "14:17:08");
+    assert_eq!(texts[0].1, tokens.theme.color.label, "time must use primary ink");
+    assert_eq!(texts[0].2, headline, "time must use headline weight");
+
+    // macOS preset with `seconds: false` renders HH:mm without seconds in bold primary ink.
+    let (texts, tokens) = render_clock(
+        &mut ui,
+        r#"{"preset":"macos","top":{"left":[],"center":["clock"],"right":[],"clock":{"seconds":false}}}"#,
+    );
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0, "14:17");
+    assert_eq!(texts[0].1, tokens.theme.color.label);
+
+    // Date + time default format with `seconds: true`: secondary date, primary bold time with seconds.
+    let (texts, tokens) = render_clock(
+        &mut ui,
+        r#"{"top":{"left":[],"center":["clock"],"right":[],"clock":{"seconds":true}}}"#,
+    );
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert_eq!(texts[0].1, tokens.theme.color.secondary, "date uses secondary ink");
+    assert_eq!(texts[1].0, "14:17:08");
+    assert_eq!(texts[1].1, tokens.theme.color.label, "time uses primary ink");
+    assert_eq!(texts[1].2, headline);
+
+    // Explicit custom format with date & time, time first.
+    let (texts, tokens) = render_clock(
+        &mut ui,
+        r#"{"top":{"left":[],"center":["clock"],"right":[],"clock":{"format":"HH:mm  yyyy-MM-dd","seconds":true}}}"#,
+    );
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert_eq!(texts[0].0, "14:17:08");
+    assert_eq!(texts[0].1, tokens.theme.color.label);
+    assert_eq!(texts[1].0, "2026-11-04");
+    assert_eq!(texts[1].1, tokens.theme.color.secondary);
+
+    // Explicit date-only format keeps date-only even when `seconds: true`.
+    let (texts, _) = render_clock(
+        &mut ui,
+        r#"{"top":{"left":[],"center":["clock"],"right":[],"clock":{"format":"yyyy-MM-dd","seconds":true}}}"#,
+    );
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0, "2026-11-04");
+}
+
+#[test]
 fn new_and_refined_modules_render_structured_spans_states_and_tooltips() {
     let mut ui = Ui::new().unwrap();
     let mut model = model();
@@ -1176,4 +1266,124 @@ fn readme_apps(dir: &std::path::Path) -> Vec<Item> {
         exe: None,
     });
     items
+}
+
+/// Renders the owner's exact top bar layout at 100% and 150% into `GLAZE_OWNER_SHOTS=<dir>`.
+#[test]
+#[ignore = "writes images: GLAZE_OWNER_SHOTS=<dir>"]
+fn owner_layout_renders() {
+    let Ok(dir) = std::env::var("GLAZE_OWNER_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ui = Ui::new().unwrap();
+    // Write two coloured 16x16 PNGs representing Windows Security and bright-blue Bluetooth.
+    let make_png = |name: &str, rgb: [u8; 3]| -> String {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 2..14 {
+            for x in 2..14 {
+                let i = (y * 16 + x) * 4;
+                pixels[i] = rgb[2];
+                pixels[i + 1] = rgb[1];
+                pixels[i + 2] = rgb[0];
+                pixels[i + 3] = 255;
+            }
+        }
+        let img = Image {
+            width: 16,
+            height: 16,
+            pixels,
+        };
+        let path = dir.join(format!("{name}.png"));
+        glaze_ui::golden::write(&img, &path).unwrap();
+        path.display().to_string()
+    };
+    let sec_png = make_png("_fixture_security", [50, 140, 240]);
+    let bt_png = make_png("_fixture_bluetooth", [0, 120, 255]);
+    let mut model = model();
+    model.app_name = "Glaze Studio".into();
+    model.workspaces = providers::desktops::Workspaces {
+        count: 1,
+        current: 0,
+    };
+    model.clock.wHour = 14;
+    model.clock.wMinute = 17;
+    model.clock.wSecond = 8;
+    model.stats = Some(providers::system::Stats {
+        cpu: 12.0,
+        memory: providers::system::Memory {
+            used: 20 * 1024 * 1024 * 1024,
+            total: 32 * 1024 * 1024 * 1024,
+        },
+    });
+    model.language = "ENG\nUS".into();
+    model.media = Some(providers::media::MediaInfo {
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        app: "Spotify".into(),
+        playing: true,
+    });
+    model.network = Some(providers::network::NetworkInfo {
+        kind: providers::network::Kind::Wifi,
+        name: Some("Studio 5G".into()),
+        signal: Some(88),
+    });
+    model.volume = Some(providers::audio::Volume {
+        level: 0.65,
+        muted: false,
+    });
+    model.battery = Some(providers::system::Battery {
+        percent: 82,
+        charging: false,
+    });
+    model.notifications = Some(86);
+    model.tray = vec![
+        providers::tray_data::TrayItem {
+            id: "gba82e2dcf40547adb032cf0faa0e3933".into(),
+            name: "Windows Security".into(),
+            icon: Some(sec_png),
+            pinned: true,
+        },
+        providers::tray_data::TrayItem {
+            id: "g6da68f0600f14e6e81587f1ffd4f9db9".into(),
+            name: "Bluetooth Devices".into(),
+            icon: Some(bt_png),
+            pinned: true,
+        },
+    ];
+    let mut config = BarsConfig::parse(
+        r#"{
+            "preset": "macos",
+            "icons": "mono",
+            "top": {
+                "left": ["start", "search", "|", "workspaces", "|", "app"],
+                "center": ["clock", "stats", "language"],
+                "right": ["media", "|", "tray", "|", "network", "volume", "battery", "notifications", "|", "quick", "power", "t3"],
+                "clock": { "seconds": true },
+                "look": { "scheme": "dark" }
+            }
+        }"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let system = providers::accent::read();
+    let tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &system);
+    let mut images = view::Images::default();
+    images.configure(config.icons.as_deref(), std::path::PathBuf::new());
+    for scale in [1.0_f32, 1.5] {
+        let width = (1920.0 * scale) as u32;
+        let frame = view::top(width, &config, &model, &tokens, scale, &mut ui, &mut images, None);
+        let mut list = glaze_ui::DisplayList::default();
+        // Dark wallpaper backdrop so the transparent macOS strip reads clearly.
+        list.ops.push(Op::Fill {
+            rect: Rect::new(0.0, 0.0, frame.size.0 as f32, frame.size.1 as f32),
+            radius: 0.0,
+            color: Rgba::rgb8([24, 30, 42], 1.0),
+        });
+        list.ops.extend(frame.list.ops.iter().cloned());
+        let image = render(&mut ui, &list, frame.size.0, frame.size.1).unwrap();
+        let pct = (scale * 100.0) as u32;
+        glaze_ui::golden::write(&image, &dir.join(format!("owner-{pct}.png"))).unwrap();
+    }
 }

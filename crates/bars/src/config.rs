@@ -1170,8 +1170,12 @@ impl BarsConfig {
         let mut config = Self::merged(&raw)?;
         config.overrides.clear();
         config.dock.pinned.clone_from(&self.dock.pinned);
-        config.top.clock.format.clone_from(&self.top.clock.format);
-        config.dock.clock.format.clone_from(&self.dock.clock.format);
+        if config.top.clock.format.is_none() {
+            config.top.clock.format.clone_from(&self.top.clock.format);
+        }
+        if config.dock.clock.format.is_none() {
+            config.dock.clock.format.clone_from(&self.dock.clock.format);
+        }
         config.fill_defaults();
         Ok(config)
     }

@@ -725,23 +725,25 @@ fn contents(
                 &config.dock.clock
             };
             let formatted = glaze_bars::clock::format(cfg, &model.clock);
-            let spans = if !explicit_color && !explicit_weight {
-                if let Some((date, time)) = formatted.split_once("  ") {
-                    vec![
-                        Span::text(
-                            date,
-                            theme.color.secondary,
-                            Some(theme.font.font(TextRole::Body).weight),
-                        ),
-                        Span::text("  ", theme.color.tertiary, None),
-                        Span::text(
-                            time,
-                            color,
-                            Some(theme.font.font(TextRole::Headline).weight),
-                        ),
-                    ]
+            let headline = (!explicit_weight).then_some(theme.font.font(TextRole::Headline).weight);
+            let body = (!explicit_weight).then_some(theme.font.font(TextRole::Body).weight);
+            let spans = if !explicit_color {
+                if let Some((first, second)) = formatted.split_once("  ") {
+                    if first.contains(':') && !second.contains(':') {
+                        vec![
+                            Span::text(first, color, headline),
+                            Span::text("  ", theme.color.tertiary, None),
+                            Span::text(second, theme.color.secondary, body),
+                        ]
+                    } else {
+                        vec![
+                            Span::text(first, theme.color.secondary, body),
+                            Span::text("  ", theme.color.tertiary, None),
+                            Span::text(second, color, headline),
+                        ]
+                    }
                 } else {
-                    vec![]
+                    vec![Span::text(formatted.clone(), color, headline)]
                 }
             } else {
                 vec![]
