@@ -68,6 +68,8 @@ pub struct Bar {
     /// The item under a held left button (drawn pressed while the pointer stays on it).
     pub pressed: Option<u32>,
     pub focus: Option<u32>,
+    /// Active pin-reorder drag state for live insertion feedback in the dock view.
+    pub dock_drag: Option<view::DockDrag>,
     /// Extra islands, each a separate rounded overlay client.
     islands: Vec<Surface>,
     offsets: Vec<Point>,
@@ -201,6 +203,7 @@ impl Bar {
             hover: None,
             pressed: None,
             focus: None,
+            dock_drag: None,
             islands: vec![],
             offsets: vec![],
             windows: vec![],
@@ -264,6 +267,20 @@ impl Bar {
         for island in &self.islands { island.set_no_activate(active); }
         if let Some(edge) = &self.edge_surface { edge.set_no_activate(active); }
     }
+    /// Gives keyboard focus to the bar surface (main or island) that owns the focused hit.
+    pub fn focus_surface(&self) {
+        if let Some(hit) = self.focus
+            && let Some(island) = self
+                .islands
+                .iter()
+                .find(|s| s.shown().hits.iter().any(|h| h.id == hit))
+        {
+            island.take_focus();
+            return;
+        }
+        self.surface.take_focus();
+    }
+
     pub fn owns(&self, id: SurfaceId) -> bool {
         self.surface.id() == id || self.islands.iter().any(|s| s.id() == id)
     }
@@ -394,6 +411,7 @@ impl Bar {
         self.press_settings =
             motion::resolve(motion, dock, motion::Leaf::Press, animate, performance);
         self.interactions.clear();
+        self.dock_drag = None;
         self.presentation = motion::reveal(motion::presentation(motion, dock, motion::Leaf::Show));
         self.reveal_snapshots.clear();
         self.animations.clear();
@@ -584,6 +602,7 @@ impl Bar {
         self.pointer = None;
         self.hover = None;
         self.pressed = None;
+        self.dock_drag = None;
         self.dirty = true;
         if self.auto_hides() {
             self.hide_at = Some(now + Duration::from_secs(1));
@@ -802,7 +821,7 @@ impl Bar {
                 )
             } else {
                 let zoom = self.zoom.clone();
-                view::dock(
+                view::dock_with_drag(
                     &self.config,
                     model,
                     &self.items,
@@ -814,6 +833,7 @@ impl Bar {
                     ui,
                     images,
                     Some(&hot),
+                    self.dock_drag.as_ref(),
                 )
             };
             self.focus = self

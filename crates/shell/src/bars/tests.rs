@@ -272,6 +272,7 @@ pub(super) fn model() -> services::Model {
     services::Model {
         foreground: Some(1),
         app_name: "File Explorer".into(),
+        window_title: String::new(),
         app_icon: None,
         media: None,
         volume: Some(providers::audio::Volume {
@@ -279,6 +280,7 @@ pub(super) fn model() -> services::Model {
             muted: false,
         }),
         network: None,
+        network_speed: None,
         battery: None,
         stats: None,
         workspaces: providers::desktops::Workspaces {
@@ -531,6 +533,366 @@ fn docks_on_all_edges_and_taskbar_module_clicks_have_alpha() {
 /// Every preset in every style, top bar and dock, over a wallpaper, one PNG per preset and
 /// style. Glass is a stand-in (the style's tint at its strength, a rim line where it has a
 /// highlight); layout, sizes and which material each style picks are exact.
+#[test]
+fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
+    let mut ui = Ui::new().unwrap();
+    let mut model = model();
+    model.app_name = "Visual Studio Code Insiders".into();
+    model.window_title = "crates/shell/src/bars/view.rs — glaze-desktop-workspace".into();
+    model.media = Some(providers::media::MediaInfo {
+        title: "Long Ambient Track Title That Must Ellipsize".into(),
+        artist: "Electronic Composer Collective".into(),
+        app: "Spotify".into(),
+        playing: true,
+    });
+    model.stats = Some(providers::system::Stats {
+        cpu: 14.0,
+        memory: providers::system::Memory {
+            used: 18 * 1024 * 1024 * 1024,
+            total: 32 * 1024 * 1024 * 1024,
+        },
+    });
+    model.network_speed = Some(providers::network::NetworkSpeed {
+        down_bps: 1_850_000,
+        up_bps: 420_000,
+    });
+    let mut config = BarsConfig::parse(
+        r#"{"preset":"macos","top":{"left":["start","workspaces","app","window"],"center":["media"],"right":["stats","network-speed","network","volume","clock","power"]}}"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.top.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    for (width, scale) in [(520_u32, 1.0_f32), (720, 1.0), (1080, 1.5)] {
+        let hot = glaze_ui::Interaction {
+            hover: None,
+            pressed: None,
+            focus: Some(1),
+            focus_visible: true,
+        };
+        let frame = view::top(
+            width,
+            &config,
+            &model,
+            &tokens,
+            scale,
+            &mut ui,
+            &mut Default::default(),
+            Some(&hot),
+        );
+        let mut rects: Vec<_> = frame.list.hits.iter().map(|h| h.rect).collect();
+        rects.sort_by(|a, b| a.left.total_cmp(&b.left));
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].right <= pair[1].left + 0.5,
+                "overlapping bar hits at width={width} scale={scale}: {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for r in &rects {
+            assert!(
+                r.left >= -0.5 && r.right <= width as f32 + 0.5,
+                "bar hit escaped viewport at width={width} scale={scale}: {r:?}"
+            );
+        }
+        // Keyboard focus ring on compact 24 px macOS bars stays unclipped inside frame height.
+        for op in &frame.list.ops {
+            if let Op::Stroke { rect, width: sw, color, .. } = op
+                && color.a > 0.0
+            {
+                assert!(
+                    rect.top - sw / 2.0 >= -0.5
+                        && rect.bottom + sw / 2.0 <= frame.size.1 as f32 + 0.5,
+                    "focus ring clipped at scale={scale}: {rect:?} width={sw} frame={:?}",
+                    frame.size
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn new_and_refined_modules_render_structured_spans_states_and_tooltips() {
+    let mut ui = Ui::new().unwrap();
+    let mut model = model();
+    model.window_title = "README.md — Glaze".into();
+    model.network_speed = Some(providers::network::NetworkSpeed {
+        down_bps: 2_621_440,
+        up_bps: 131_072,
+    });
+    model.stats = Some(providers::system::Stats {
+        cpu: 7.0,
+        memory: providers::system::Memory {
+            used: 27 * 1024 * 1024 * 1024,
+            total: 32 * 1024 * 1024 * 1024,
+        },
+    });
+    model.battery = Some(providers::system::Battery {
+        percent: 8,
+        charging: false,
+    });
+    let mut config = BarsConfig::parse(
+        r#"{"top":{"left":["app","window"],"center":[],"right":["stats","network-speed","battery","clock"]}}"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.top.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    let frame = view::top(
+        1440,
+        &config,
+        &model,
+        &tokens,
+        1.0,
+        &mut ui,
+        &mut Default::default(),
+        None,
+    );
+    assert!(frame.list.hits.iter().any(|h| h.label.contains("File Explorer — README.md")));
+    assert!(frame.list.hits.iter().any(|h| h.label.as_ref() == "README.md — Glaze"));
+    assert!(frame.list.hits.iter().any(|h| h.label.contains("Download 2.5 MB/s") && h.label.contains("Upload 128 KB/s")));
+    assert!(frame.list.hits.iter().any(|h| h.label.contains("CPU 7%") && h.label.contains("GB")));
+    assert!(frame.list.hits.iter().any(|h| h.label.contains("Battery 8% · On battery")));
+    // Low battery at 8% uses the theme's destructive state colour.
+    assert!(frame.list.ops.iter().any(|op| matches!(
+        op,
+        Op::Text { text, color, .. } if text.as_ref() == "8%" && *color == tokens.theme.color.destructive
+    )));
+    // Empty states for Window and NetworkSpeed hide cleanly without leaving phantom hits.
+    model.window_title.clear();
+    model.network_speed = None;
+    let empty = view::top(
+        1440,
+        &config,
+        &model,
+        &tokens,
+        1.0,
+        &mut ui,
+        &mut Default::default(),
+        None,
+    );
+    assert!(
+        !empty.targets.iter().any(|t| matches!(
+            t,
+            Target::Module(ModuleRef::Builtin(Module::Window | Module::NetworkSpeed))
+        )),
+        "empty window title and absent speed should omit their hits"
+    );
+}
+
+#[test]
+fn dock_drag_shows_insertion_bar_and_helpers_order_pins_and_windows() {
+    let mut ui = Ui::new().unwrap();
+    let mut config = BarsConfig::parse(r#"{"preset":"macos","dock":{"pinned":[]}}"#).unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.dock.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    let items = apps();
+    let base = view::dock(
+        &config,
+        &model(),
+        &items,
+        &tokens,
+        1.0,
+        (1280, 120),
+        &[],
+        &[],
+        &mut ui,
+        &mut Default::default(),
+        None,
+    );
+    // Dragging Explorer (pinned[0]) past Terminal (pinned[1]) computes slot 1, not unpinned.
+    let term_hit = base
+        .list
+        .hits
+        .iter()
+        .find(|h| h.label.as_ref() == "Terminal")
+        .unwrap();
+    let (slot, unpin) = pin_drop_slot(
+        &base,
+        true,
+        "Explorer.exe",
+        Point::new(term_hit.rect.right + 4.0, term_hit.rect.top + 10.0),
+    );
+    assert_eq!((slot, unpin), (1, false));
+    let (_, far) = pin_drop_slot(&base, true, "Explorer.exe", Point::new(term_hit.rect.left, -100.0));
+    assert!(far);
+
+    let dragging = view::dock_with_drag(
+        &config,
+        &model(),
+        &items,
+        &tokens,
+        1.0,
+        (1280, 120),
+        &[],
+        &[],
+        &mut ui,
+        &mut Default::default(),
+        None,
+        Some(&view::DockDrag {
+            key: "Explorer".into(),
+            insert_before: Some(slot),
+            unpin: false,
+        }),
+    );
+    assert!(
+        dragging.list.ops.iter().any(|op| matches!(
+            op,
+            Op::Fill { color, rect, .. }
+                if *color == tokens.theme.color.accent && rect.width() <= 4.0 && rect.height() >= 20.0
+        )),
+        "dragging a dock pin should render an accent insertion bar"
+    );
+
+    // Dock scroll cycling wraps forwards and backwards across a grouped app's windows.
+    let windows = vec![
+        ItemWindow { hwnd: 10, title: "A".into(), active: false, minimized: false, attention: false },
+        ItemWindow { hwnd: 20, title: "B".into(), active: true, minimized: false, attention: false },
+        ItemWindow { hwnd: 30, title: "C".into(), active: false, minimized: false, attention: false },
+    ];
+    assert_eq!(cycle_window_hwnd(&windows, true), Some(30));
+    assert_eq!(cycle_window_hwnd(&windows, false), Some(10));
+    assert_eq!(cycle_window_hwnd(&windows[..1], true), None);
+}
+
+#[test]
+#[ignore = "writes images: GLAZE_BAR_SHOWCASE=<dir> [GLAZE_BAR_BACKDROP=<image>]"]
+fn showcase_refinements() {
+    let Ok(dir) = std::env::var("GLAZE_BAR_SHOWCASE") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ui = Ui::new().unwrap();
+    let backdrop = std::env::var("GLAZE_BAR_BACKDROP")
+        .ok()
+        .and_then(|p| Image::load(&ui, std::path::Path::new(&p)).ok())
+        .map(std::sync::Arc::new);
+    let mut model = model();
+    model.app_name = "Glaze Studio".into();
+    model.window_title = "view.rs — top bar & dock".into();
+    model.media = Some(providers::media::MediaInfo {
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        app: "Spotify".into(),
+        playing: true,
+    });
+    model.stats = Some(providers::system::Stats {
+        cpu: 7.0,
+        memory: providers::system::Memory {
+            used: 27 * 1024 * 1024 * 1024,
+            total: 32 * 1024 * 1024 * 1024,
+        },
+    });
+    model.network = Some(providers::network::NetworkInfo {
+        kind: providers::network::Kind::Wifi,
+        name: Some("Studio 5G".into()),
+        signal: Some(88),
+    });
+    model.network_speed = Some(providers::network::NetworkSpeed {
+        down_bps: 1_850_000,
+        up_bps: 240_000,
+    });
+    model.battery = Some(providers::system::Battery {
+        percent: 18,
+        charging: false,
+    });
+    model.notifications = Some(3);
+    for (label, preset, scheme, style, scale) in [
+        ("rich-dark-100", "monochrome", "dark", "liquid", 1.0_f32),
+        ("rich-light-100", "monochrome", "light", "liquid", 1.0_f32),
+        ("rich-dark-150", "monochrome", "dark", "liquid", 1.5_f32),
+        ("rich-solid-light", "floating", "light", "solid", 1.0_f32),
+    ] {
+        let width = (1440.0 * scale) as u32;
+        let height = (220.0 * scale) as u32;
+        let mut config = BarsConfig::parse(&format!(
+            r#"{{"preset":"{preset}","look":{{"style":"{style}","scheme":"{scheme}"}},
+                "top":{{"enabled":true,"left":["start","workspaces","app","window"],"center":["media"],"right":["stats","network-speed","network","volume","battery","notifications","clock","power"]}},
+                "dock":{{"enabled":true,"extras":["trash"]}}}}"#
+        ))
+        .unwrap();
+        config.resolve(Vec::new);
+        let mut images = view::Images::default();
+        let system = providers::accent::read();
+        let top_tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &system);
+        let dock_tokens = look::Tokens::resolve(&config.dock.look, &Appearance::default(), &system);
+        let focus = glaze_ui::Interaction {
+            hover: Some(6),
+            pressed: None,
+            focus: Some(8),
+            focus_visible: true,
+        };
+        let top = view::top(
+            width,
+            &config,
+            &model,
+            &top_tokens,
+            scale,
+            &mut ui,
+            &mut images,
+            Some(&focus),
+        );
+        let drag = view::DockDrag {
+            key: "Explorer".into(),
+            insert_before: Some(1),
+            unpin: false,
+        };
+        let dock = view::dock_with_drag(
+            &config,
+            &model,
+            &apps(),
+            &dock_tokens,
+            scale,
+            (width, (120.0 * scale) as u32),
+            &[],
+            &[],
+            &mut ui,
+            &mut images,
+            None,
+            Some(&drag),
+        );
+        let mut list = glaze_ui::DisplayList::default();
+        if let Some(image) = &backdrop {
+            let k = (image.width as f32 / width as f32).min(image.height as f32 / height as f32);
+            list.ops.push(Op::Image {
+                rect: glaze_ui::Rect::new(0.0, 0.0, width as f32, height as f32),
+                image: image.clone(),
+                opacity: 1.0,
+                source: Some(glaze_ui::Rect::new(0.0, 0.0, width as f32 * k, height as f32 * k)),
+            });
+        }
+        let dock_y = height as f32 - dock.size.1 as f32;
+        for (frame, tokens, dy) in [(&top, &top_tokens, 0.0), (&dock, &dock_tokens, dock_y)] {
+            let dx = ((width - frame.size.0) / 2) as f32;
+            if let Some(m) = tokens.material {
+                for &(rect, radius) in &frame.shapes {
+                    let veil = (1.0 - m.clarity).max(m.tint.a).clamp(0.25, 0.92);
+                    list.ops.push(Op::Fill {
+                        rect: rect.offset(dx, dy),
+                        radius,
+                        color: m.tint.with_alpha(veil),
+                    });
+                }
+            }
+            list.ops.extend(frame.list.translated(dx, dy).ops);
+        }
+        let image = render(&mut ui, &list, width, height).unwrap();
+        glaze_ui::golden::write(&image, &dir.join(format!("{label}.png"))).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "writes images: GLAZE_BAR_GRID=<dir> [GLAZE_BAR_BACKDROP=<image>]"]
 fn preset_style_grid() {

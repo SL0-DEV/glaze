@@ -162,6 +162,7 @@ fn integration_bar_modules_match_their_golden_and_route_every_click() {
     let model = Model {
         foreground: None,
         app_name: String::new(),
+        window_title: String::new(),
         app_icon: None,
         media: Some(glaze_bars::media::MediaInfo {
             title: "A Quiet Place".into(),
@@ -171,6 +172,7 @@ fn integration_bar_modules_match_their_golden_and_route_every_click() {
         }),
         volume: None,
         network: None,
+        network_speed: None,
         battery: None,
         stats: None,
         workspaces: glaze_bars::desktops::Workspaces {

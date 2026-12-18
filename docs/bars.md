@@ -140,21 +140,25 @@ is the theme's or Windows'. `look.glyphs: fluent` draws module icons from Segoe 
   draws the glass and its one edge. Mono and solid draw the theme's surface (solid adds its one
   hairline); `look.background` as a solid colour replaces it; performance mode drops the glass and
   draws the theme's surface. No outline is drawn on glass.
-- **Items** are kit washes (capsules in liquid and One UI, the theme's radius elsewhere), always in
-  the list and transparent at rest, so a hover redraws one item. Keyboard focus draws the kit's
-  focus ring; a click never does. Text is the theme's body role (`look.font` and module styles
-  override family, size and weight); colours are the theme's label steps. The minimal design
-  (no body, straight on the wallpaper) puts a soft shadow copy under its text.
+- **Items** are kit washes (consistent height across bar sizes, capsules in liquid and One UI, the
+  theme's radius elsewhere), always in the list and transparent at rest, so a hover redraws one
+  item. Keyboard focus draws the kit's focus ring kept inside the bar's height (even on compact
+  24 px menu bars); a click never does. Text is the theme's body role (`look.font` and module
+  styles override family, size and weight); multi-span modules (`clock`, `media`, `stats`,
+  `network-speed`, `notifications`, and plugin bar modules) pair secondary labels with primary
+  values and semantic state tints. The minimal design (no body, straight on the wallpaper) puts a
+  soft shadow copy under its text.
 - **Icons.** Module glyphs are the kit's icons (Lucide vectors, or the Fluent font). A user icon
   pack in `%APPDATA%\glaze\icons` still replaces them by key; the bundled `mono` pack draws app
   icons only. Every bitmap (tray icons, app icons, pack SVGs) is fetched at the exact device size
   it is drawn (`Images::sized`: SVGs rasterized at that size, larger bitmaps area-averaged down)
   and placed on whole pixels, so icons are crisp at every DPI and tray icons are evenly spaced.
 - **Dock.** Icons at `dock.size`; magnification as configured; a pressed icon sinks 3% and
-  darkens (the kit's press state); running dots in the padding below the icon (label for the
-  active app, secondary for the others, warning for attention, or `look.indicator` colours);
-  hairline dividers between kept and other apps and before the trash, as macOS draws them;
-  tooltips with the app's name. The taskbar style keeps Windows' washes.
+  darkens (the kit's press state); floating-dock running dots sit centred in the bottom edge
+  padding (5 px label for the active app, 4 px secondary for other running apps, warning for
+  attention, or `look.indicator` colours); hairline dividers separate kept apps, other running
+  apps, and dock extras (Recycle Bin and Show Desktop sit inside matching squircle tiles on
+  floating docks); hover tooltips name every icon. The taskbar style keeps Windows' washes.
 - **Menus** the bars open (dock, tray) and the desktop menu use the bar theme's `theme.tokens()`.
 
 The appearance layer is resolved when configuration changes: `surface: none` removes the bar's
@@ -339,18 +343,26 @@ taskbar (full edge, left/right modules and optional window titles), on any of th
 
 The visible bars **float over the wallpaper**. Each non-auto-hiding bar keeps a separate app-bar
 reservation (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`); its full band includes margins, so maximized
-windows stop outside it. Auto-hide reserves nothing and uses a one-pixel `Rgba::HIT` edge surface.
+windows stop outside it. Fallback and unreserved bands always anchor to `monitor.rect` (never
+`monitor.work`), stale `ABM_NEW` handles are cleared and retried once so re-registration converges,
+and `TaskbarCreated` only triggers a full re-registration when Explorer's `Shell_TrayWnd` identity
+actually changes. Auto-hide reserves nothing and uses a one-pixel `Rgba::HIT` edge surface.
 App-bar position notifications, work-area changes, display/DPI changes and Explorer restart update
 the reservations. Work-area notifications are layout changes, never appearance/config changes.
 
 Every visible surface shape explicitly fills `Rgba::HIT` before painting. Transparent space around
-floating pills and between islands stays alpha zero and lets clicks through. Dock buffers cover a
-bounded magnification envelope rather than a monitor-sized flyout canvas. Flyouts/previews are their
-own windows; no bar keeps 360 DIPs of transparent backing memory.
+floating pills and between islands stays alpha zero and lets clicks through. When top-bar modules
+exceed the bar width, flexible text modules (`app`, `window`, `media`, custom and plugin modules)
+shrink proportionally with ellipsis before zone bounds clamp so left, centre and right zones never
+overlap. Dock buffers cover a bounded magnification envelope rather than a monitor-sized flyout
+canvas. Flyouts/previews are their own windows; no bar keeps 360 DIPs of transparent backing memory.
 
-Input uses `glaze_ui::Event`; hits map directly to typed Rust handlers. The dock remembers the
-pressed item so magnification cannot lose its click between press and release. Pointer capture
-keeps pin dragging working outside the dock. There is no serialized command envelope.
+Input uses `glaze_ui::Event`; hits map directly to typed Rust handlers. Keyboard navigation reaches
+every bar item (Tab/Shift+Tab, Arrow keys, Home/End, Enter/Space to activate, Apps or Shift+F10
+for right-click menus, Escape to dismiss) and hands focus cleanly across top-bar islands. The dock
+remembers the pressed item so magnification cannot lose its click between press and release. Pointer
+capture keeps pin dragging working outside the dock with live insertion-bar feedback. There is no
+serialized command envelope.
 
 ## Modules and actions
 
@@ -358,19 +370,21 @@ keeps pin dragging working outside the dock. There is no serialized command enve
 |---|---|
 | start | Launcher |
 | search | Windows Search |
-| workspaces | Current desktop/count; click a desktop to send Win+Ctrl+arrow per step |
-| app | Last foreground app's name and icon; clicking the bar does not replace it |
-| clock | Minute-aligned date/time; opens notifications (including the calendar) |
-| media | SMTC title/artist; click play/pause, wheel previous/next |
+| workspaces | Current desktop/count; click a desktop or scroll up/down to switch virtual desktops |
+| app | Last foreground app's name and icon (tooltip includes focused window title); clicking the bar does not replace it |
+| window | Focused window title (WinEvent-driven, hidden on bare desktop); ellipsizes cleanly on narrow bars |
+| clock | Minute-aligned date/time; click opens notifications (including calendar), middle-click opens calendar |
+| media | SMTC title/artist; click play/pause, middle-click next, wheel previous/next |
 | tray | Promoted icons and overflow; callbacks retain the icon's screen anchor |
-| network | Wi-Fi / ethernet / offline; opens Wi-Fi, or quick settings for Fluent |
+| network | Wi-Fi / ethernet / offline; click opens Wi-Fi (or quick settings for Fluent), middle-click opens network settings |
+| network-speed | Download/upload rates via `GetIfTable2`, sampled on the service tick every two seconds only while shown; click opens Wi-Fi/quick settings, middle-click opens network settings |
 | volume | Level/mute; click mixer, middle mute, wheel +/-4% |
-| battery | Percent/charging; absent on desktops; power settings or Fluent quick settings |
+| battery | Percent/charging with low-battery warning/destructive tints; absent on desktops; power settings or Fluent quick settings |
 | quick | Quick settings |
 | power | Windows power menu |
-| stats | CPU/RAM, sampled every two seconds while shown; click Task Manager |
+| stats | CPU/RAM with icon and semantic load tints, sampled every two seconds while shown; click Task Manager |
 | language | Current keyboard language/layout; opens Windows' layout switcher |
-| notifications | Retained Windows toast count when live delivery is qualified; opens the notification center |
+| notifications | Retained Windows toast count in a compact monochrome pill; opens the notification center |
 | t3, obs, docker, tailscale | Optional shared native integration providers; [settings and qualification gates](integrations.md) |
 | custom:<id> | Bounded command output, with configured click actions |
 
@@ -401,10 +415,12 @@ monitor; `split` makes one item per window. Pins default to Windows' pinned shor
 when none exist. Shortcut identity, app names and icons are resolved on the existing icon worker.
 
 - Left activates the most recent window, minimizes an already-active one and activates the next
-  eligible window, or launches an app with no windows. Middle launches another instance.
+  eligible window, or launches an app with no windows. Middle launches another instance. Wheel
+  up/down cycles across a grouped app's windows when more than one is open.
 - Right opens the native command menu with windows, New window, Pin/Unpin and Close.
-- Drag reorders pins, pins a running item and unpins an item pulled well off the dock. Split-off
-  windows do not edit pins. Edits preserve the rest of `bars.json`.
+- Drag reorders pins with a live accent insertion bar (dimming the dragged tile and fading further
+  when pulled past the unpin threshold), pins a running item and unpins an item pulled well off the
+  dock. Split-off windows do not edit pins. Edits preserve the rest of `bars.json`.
 - Running/active/attention indicators, count badges and optional taskbar titles are drawn natively.
 - Magnification uses the former page's cosine falloff and continuous neighbor displacement. Springs
   settle with an exact final frame. The shell's high-resolution ticker is armed only during motion.

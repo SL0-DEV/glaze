@@ -26,9 +26,9 @@
     "border": { "rest": { "width": 0 } },
     "items": {
       "radius": 0,
-      "rest": { "color": "#ffffff" },
-      "hover": { "background": "#ffffff1a" },
-      "active": { "background": "#ffffff29" }
+      "rest": { "color": "text" },
+      "hover": { "background": "var(--fill-2)" },
+      "active": { "background": "var(--fill-3)" }
     },
     "indicator": { "running": "system-accent-light-2", "active": "system-accent-light-2", "attention": "#ffb900" }
   },

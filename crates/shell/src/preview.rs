@@ -19,6 +19,7 @@ pub mod bars {
         Model {
             foreground: Some(1),
             app_name: app.into(),
+            window_title: String::new(),
             app_icon: None,
             media: None,
             volume: Some(Volume {
@@ -26,6 +27,7 @@ pub mod bars {
                 muted: false,
             }),
             network: None,
+            network_speed: None,
             battery: None,
             stats: None,
             workspaces: Workspaces {

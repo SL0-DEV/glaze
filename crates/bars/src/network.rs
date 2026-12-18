@@ -40,6 +40,115 @@ pub struct NetworkInfo {
     pub signal: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct NetworkSpeed {
+    /// Bytes per second received across active hardware interfaces.
+    pub down_bps: u64,
+    /// Bytes per second transmitted across active hardware interfaces.
+    pub up_bps: u64,
+}
+
+/// Formats a byte-per-second throughput into a compact bar label (`0 B/s`, `42 KB/s`, `1.4 MB/s`).
+pub fn format_rate(bps: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bps as f64;
+    if bps < 1024 {
+        format!("{bps} B/s")
+    } else if b < MB {
+        let v = b / KB;
+        if v >= 100.0 {
+            format!("{v:.0} KB/s")
+        } else {
+            format!("{v:.1} KB/s")
+        }
+    } else if b < GB {
+        let v = b / MB;
+        if v >= 100.0 {
+            format!("{v:.0} MB/s")
+        } else {
+            format!("{v:.1} MB/s")
+        }
+    } else {
+        format!("{:.1} GB/s", b / GB)
+    }
+}
+
+/// Computes delta byte rates across active hardware interfaces; only instantiated while a
+/// `network-speed` module is visible.
+pub struct SpeedSampler {
+    last: Option<(std::time::Instant, u64, u64)>,
+}
+
+impl Default for SpeedSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpeedSampler {
+    pub fn new() -> Self {
+        let (rx, tx) = interface_bytes();
+        Self {
+            last: Some((std::time::Instant::now(), rx, tx)),
+        }
+    }
+
+    /// Samples current hardware interface byte counters and returns bytes/sec since the last call.
+    pub fn sample(&mut self) -> NetworkSpeed {
+        let now = std::time::Instant::now();
+        let (rx, tx) = interface_bytes();
+        let speed = match self.last {
+            Some((prev_at, prev_rx, prev_tx)) => {
+                let elapsed = now.saturating_duration_since(prev_at).as_secs_f64();
+                Self::delta(prev_rx, prev_tx, rx, tx, elapsed)
+            }
+            None => NetworkSpeed::default(),
+        };
+        self.last = Some((now, rx, tx));
+        speed
+    }
+
+    fn delta(prev_rx: u64, prev_tx: u64, rx: u64, tx: u64, elapsed_secs: f64) -> NetworkSpeed {
+        if elapsed_secs <= 0.001 {
+            return NetworkSpeed::default();
+        }
+        NetworkSpeed {
+            down_bps: (rx.saturating_sub(prev_rx) as f64 / elapsed_secs).round() as u64,
+            up_bps: (tx.saturating_sub(prev_tx) as f64 / elapsed_secs).round() as u64,
+        }
+    }
+}
+
+/// Sums `(InOctets, OutOctets)` across all active, non-filter hardware Ethernet/Wi-Fi interfaces.
+fn interface_bytes() -> (u64, u64) {
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: GetIfTable2 allocates the table, freed below; rows are read while alive.
+    unsafe {
+        if GetIfTable2(&mut table) != ERROR_SUCCESS || table.is_null() {
+            return (0, 0);
+        }
+        let rows =
+            std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let (mut rx, mut tx) = (0u64, 0u64);
+        for row in rows {
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let hardware = flags & 1 != 0;
+            let filter = flags & 2 != 0;
+            if !hardware || filter || row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            if matches!(row.Type, IF_TYPE_IEEE80211 | IF_TYPE_ETHERNET_CSMACD) {
+                rx = rx.saturating_add(row.InOctets);
+                tx = tx.saturating_add(row.OutOctets);
+            }
+        }
+        FreeMibTable(table.cast());
+        (rx, tx)
+    }
+}
+
 /// Which physical links are up, from the interface table.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Links {
@@ -281,5 +390,27 @@ mod tests {
         assert_eq!(pick(Links::default(), None).kind, Kind::None);
         let json = serde_json::to_value(pick(Links::default(), None)).unwrap();
         assert_eq!(json, serde_json::json!({ "kind": "none" }));
+    }
+
+    #[test]
+    fn speed_rates_format_compactly_and_ignore_counter_resets() {
+        assert_eq!(format_rate(0), "0 B/s");
+        assert_eq!(format_rate(512), "512 B/s");
+        assert_eq!(format_rate(1536), "1.5 KB/s");
+        assert_eq!(format_rate(250 * 1024), "250 KB/s");
+        assert_eq!(format_rate(3 * 1024 * 1024 / 2), "1.5 MB/s");
+        assert_eq!(format_rate(2 * 1024 * 1024 * 1024), "2.0 GB/s");
+        assert_eq!(
+            SpeedSampler::delta(1000, 500, 5000, 1500, 2.0),
+            NetworkSpeed {
+                down_bps: 2000,
+                up_bps: 500,
+            }
+        );
+        // Counter reset / wrap never underflows.
+        assert_eq!(
+            SpeedSampler::delta(5000, 1500, 100, 50, 2.0),
+            NetworkSpeed::default()
+        );
     }
 }

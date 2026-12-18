@@ -49,8 +49,8 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Search => "Search",
                 Module::Clock | Module::Notifications => "Notifications",
                 Module::Quick => "Quick settings",
-                Module::Network if fluent => "Quick settings",
-                Module::Network => "Wi-Fi",
+                Module::Network | Module::NetworkSpeed if fluent => "Quick settings",
+                Module::Network | Module::NetworkSpeed => "Wi-Fi",
                 Module::Volume if fluent => "Quick settings",
                 Module::Volume => "Volume mixer",
                 Module::Battery if fluent => "Quick settings",
@@ -61,7 +61,7 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Media => "Play or pause",
                 Module::Workspaces => "Switch workspace",
                 Module::Tray => "Tray icon's action",
-                Module::App => "No action",
+                Module::App | Module::Window => "No action",
             }
             .into(),
             ModuleRef::Custom(id) => super::plugin_modules::panel_of(id)

@@ -750,6 +750,11 @@ pub enum Module {
     Language,
     /// A bell with the number of notifications.
     Notifications,
+    /// The focused window's title (WinEvent-driven, no polling).
+    Window,
+    /// Live network download/upload throughput, sampled only while shown.
+    #[serde(rename = "network-speed")]
+    NetworkSpeed,
 }
 
 /// An entry of a module list: a built-in module, `custom:<id>`, or `|` (a break between islands,

@@ -1358,18 +1358,35 @@ impl Bars {
             Event::Key(key) => {
                 use windows::Win32::UI::Input::KeyboardAndMouse::*;
                 let b = &mut self.bars[index];
+                // SAFETY: read-only keyboard modifier query on the input thread.
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 if [VK_TAB.0, VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0].contains(key) {
-                    // SAFETY: read-only keyboard modifier query on the input thread.
                     let back = *key == VK_LEFT.0
                         || *key == VK_UP.0
-                        || (*key == VK_TAB.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+                        || (*key == VK_TAB.0 && shift);
                     b.focus = glaze_ui::focus::step(
                         &b.frame.list.hits,
                         b.focus,
                         if back { -1 } else { 1 },
                     );
                     b.dirty = true;
-                } else if [VK_RETURN.0, VK_SPACE.0].contains(key) {
+                    b.focus_surface();
+                } else if *key == VK_HOME.0 || *key == VK_END.0 {
+                    b.focus = if *key == VK_HOME.0 {
+                        b.frame.list.hits.first().map(|h| h.id)
+                    } else {
+                        b.frame.list.hits.last().map(|h| h.id)
+                    };
+                    b.dirty = true;
+                    b.focus_surface();
+                } else if [VK_RETURN.0, VK_SPACE.0, VK_APPS.0].contains(key)
+                    || (*key == VK_F10.0 && shift)
+                {
+                    let input = if *key == VK_APPS.0 || (*key == VK_F10.0 && shift) {
+                        Trigger::Right
+                    } else {
+                        Trigger::Left
+                    };
                     if let Some(target) = b
                         .focus
                         .and_then(|id| b.frame.targets.get(id as usize - 1))
@@ -1385,7 +1402,7 @@ impl Bars {
                                     o.1 + ((hit.rect.top + hit.rect.bottom) / 2.0) as i32,
                                 )
                             });
-                        self.activate(ui, index, target, Trigger::Left, point);
+                        self.activate(ui, index, target, input, point);
                     }
                 } else if *key == VK_ESCAPE.0 {
                     b.focus = None;
@@ -1396,11 +1413,17 @@ impl Bars {
                 let b = &mut self.bars[index];
                 b.focus = Some(*hit);
                 b.dirty = true;
-                b.surface.take_focus();
+                b.focus_surface();
             }
             Event::Deactivated => {
-                self.bars[index].focus = None;
-                self.bars[index].dirty = true;
+                // SAFETY: read-only foreground query so sibling island handoffs keep focus.
+                let fg = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                };
+                if !self.bars[index].owns_hwnd(fg) {
+                    self.bars[index].focus = None;
+                    self.bars[index].dirty = true;
+                }
             }
             Event::DpiChanged(_) => self.display_due = Some(now),
             Event::Leave => {
@@ -1483,6 +1506,26 @@ impl Bars {
                 }
                 if let Some(press) = &mut self.press {
                     press.dragging |= (press.at.x - p.at.x).hypot(press.at.y - p.at.y) > 6.0;
+                    if press.dragging
+                        && press.bar == index
+                        && let Target::Dock(item) = &press.target
+                        && !item.key.contains('#')
+                    {
+                        self.preview = None;
+                        self.preview_due = None;
+                        let b = &mut self.bars[index];
+                        let (slot, unpin) =
+                            pin_drop_slot(&b.frame, b.horizontal(), &item.path, p.at);
+                        let next = Some(view::DockDrag {
+                            key: item.key.clone(),
+                            insert_before: (!unpin).then_some(slot),
+                            unpin,
+                        });
+                        if b.dock_drag != next {
+                            b.dock_drag = next;
+                            b.dirty = true;
+                        }
+                    }
                 }
             }
             Event::DoubleClick(p, Button::Left) => {
@@ -1524,7 +1567,7 @@ impl Bars {
             }
             Event::Release(p, button) => {
                 for b in &mut self.bars {
-                    if b.pressed.take().is_some() {
+                    if b.pressed.take().is_some() || b.dock_drag.take().is_some() {
                         b.dirty = true;
                     }
                 }
@@ -1553,7 +1596,9 @@ impl Bars {
             }
             Event::CaptureLost => {
                 self.press = None;
-                if self.bars[index].pressed.take().is_some() {
+                if self.bars[index].pressed.take().is_some()
+                    || self.bars[index].dock_drag.take().is_some()
+                {
                     self.bars[index].dirty = true;
                 }
             }
@@ -1693,8 +1738,9 @@ impl Bars {
                     (Module::Clock | Module::Notifications, Trigger::Left) => {
                         Some(flyouts::Kind::Notifications)
                     }
+                    (Module::Clock, Trigger::Middle) => Some(flyouts::Kind::Calendar),
                     (Module::Quick, Trigger::Left) => Some(flyouts::Kind::Quick),
-                    (Module::Network, Trigger::Left) => Some(if grouped {
+                    (Module::Network | Module::NetworkSpeed, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {
                         flyouts::Kind::Wifi
@@ -1716,11 +1762,17 @@ impl Bars {
                 match (module, input) {
                     (Module::Search, Trigger::Left) => system::search(),
                     (Module::Stats, Trigger::Left) => system::open("taskmgr.exe".into()),
+                    (Module::Network | Module::NetworkSpeed, Trigger::Middle) => {
+                        system::open("ms-settings:network".into())
+                    }
                     (Module::Battery, Trigger::Left) => {
                         system::open("ms-settings:batterysaver".into())
                     }
                     (Module::Media, Trigger::Left) => {
                         self.services.media.control(MediaAction::Toggle)
+                    }
+                    (Module::Media, Trigger::Middle) => {
+                        self.services.media.control(MediaAction::Next)
                     }
                     (Module::Media, Trigger::WheelUp) => {
                         self.services.media.control(MediaAction::Previous)
@@ -1743,6 +1795,12 @@ impl Bars {
                         Direction::Left
                     });
                 }
+            }
+            Target::Workspace(_) if input == Trigger::WheelUp => {
+                system::switch_desktop(Direction::Left);
+            }
+            Target::Workspace(_) if input == Trigger::WheelDown => {
+                system::switch_desktop(Direction::Right);
             }
             Target::Tray(id) => {
                 if !matches!(input, Trigger::Left | Trigger::Middle | Trigger::Right) {
@@ -1804,6 +1862,15 @@ impl Bars {
                         self.update_items();
                     }
                     Trigger::Middle => system::open(item.path),
+                    Trigger::WheelUp | Trigger::WheelDown => {
+                        if let Some(hwnd) =
+                            cycle_window_hwnd(&item.windows, input == Trigger::WheelDown)
+                        {
+                            system::activate(system::hwnd(hwnd));
+                            self.services.refresh_apps();
+                            self.update_items();
+                        }
+                    }
                     Trigger::Right => {
                         let mut entries: Vec<_> = Vec::new();
                         entries.push(Entry::action(
@@ -1873,7 +1940,6 @@ impl Bars {
                         self.open_menu(ui, entries, point, &tokens);
                         self.jump_pending = pending;
                     }
-                    _ => {}
                 }
             }
             Target::Extra(Extra::Desktop) if input == Trigger::Left => system::show_desktop(),
@@ -2058,12 +2124,7 @@ impl Bars {
             return;
         }
         let b = &self.bars[index];
-        let far = at.x < -64.0
-            || at.y < -64.0
-            || at.x > b.frame.size.0 as f32 + 64.0
-            || at.y > b.frame.size.1 as f32 + 64.0;
-        let coordinate = if b.horizontal() { at.x } else { at.y };
-        let before = b.frame.list.hits.iter().filter(|h| matches!(b.frame.targets.get(h.id as usize-1),Some(Target::Dock(app)) if app.pinned && app.path != item.path)).filter(|h| coordinate > if b.horizontal() { (h.rect.left+h.rect.right)/2.0 } else { (h.rect.top+h.rect.bottom)/2.0 }).count();
+        let (before, far) = pin_drop_slot(&b.frame, b.horizontal(), &item.path, at);
         self.edit_pins(|pins| {
             pins.retain(|p| !p.path.eq_ignore_ascii_case(&item.path));
             if !far {
@@ -2496,12 +2557,66 @@ fn opens_flyout(target: &Target, config: &BarsConfig) -> bool {
                 | Module::Clock
                 | Module::Quick
                 | Module::Network
+                | Module::NetworkSpeed
                 | Module::Volume
                 | Module::Power
                 | Module::Language
                 | Module::Notifications
         ))
     ) || matches!(target, Target::Tray(id) if id == providers::tray::OVERFLOW)
+}
+
+/// Computes the target pinned-list insertion index and whether the pointer has left the dock
+/// far enough to unpin, shared between live drag feedback and drop commit.
+pub(super) fn pin_drop_slot(
+    frame: &view::Frame,
+    horizontal: bool,
+    dragged_path: &str,
+    at: Point,
+) -> (usize, bool) {
+    let far = at.x < -64.0
+        || at.y < -64.0
+        || at.x > frame.size.0 as f32 + 64.0
+        || at.y > frame.size.1 as f32 + 64.0;
+    let coordinate = if horizontal { at.x } else { at.y };
+    let before = frame
+        .list
+        .hits
+        .iter()
+        .filter(|h| {
+            matches!(
+                frame.targets.get(h.id as usize - 1),
+                Some(Target::Dock(app))
+                    if app.pinned && !app.path.eq_ignore_ascii_case(dragged_path)
+            )
+        })
+        .filter(|h| {
+            coordinate
+                > if horizontal {
+                    (h.rect.left + h.rect.right) / 2.0
+                } else {
+                    (h.rect.top + h.rect.bottom) / 2.0
+                }
+        })
+        .count();
+    (before, far)
+}
+
+/// Picks the next or previous window handle in a grouped dock app when scrolling on its icon.
+pub(super) fn cycle_window_hwnd(
+    windows: &[providers::apps::ItemWindow],
+    forward: bool,
+) -> Option<isize> {
+    if windows.len() < 2 {
+        return None;
+    }
+    let current = windows.iter().position(|w| w.active).unwrap_or(0);
+    let next = if forward {
+        (current + 1) % windows.len()
+    } else {
+        (current + windows.len() - 1) % windows.len()
+    };
+    Some(windows[next].hwnd)
 }
 
 fn builtin_flyout(action: BuiltinAction) -> Option<flyouts::Kind> {

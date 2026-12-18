@@ -15,7 +15,7 @@ use glaze_bars::{
     hooks::{self, Hooks},
     icons::{Icons, Source},
     media::MediaInfo,
-    network::{self, NetworkInfo, NetworkWatch},
+    network::{self, NetworkInfo, NetworkSpeed, NetworkWatch, SpeedSampler},
     system::{self, Battery, Sampler, Stats},
     tray::{Tray, TrayItem},
     tray_host::TrayHost,
@@ -39,10 +39,14 @@ use windows::Win32::{
 pub struct Model {
     pub foreground: Option<isize>,
     pub app_name: String,
+    /// Focused window's title (WinEvent-driven, empty on the bare desktop).
+    pub window_title: String,
     pub app_icon: Option<String>,
     pub media: Option<MediaInfo>,
     pub volume: Option<Volume>,
     pub network: Option<NetworkInfo>,
+    /// Network download/upload throughput, sampled only while `network-speed` is shown.
+    pub network_speed: Option<NetworkSpeed>,
     pub battery: Option<Battery>,
     pub stats: Option<Stats>,
     pub workspaces: Workspaces,
@@ -71,11 +75,13 @@ pub struct Services {
     desktops: Option<Desktops>,
     language: Option<LanguageWatch>,
     sampler: Option<Sampler>,
+    net_sampler: Option<SpeedSampler>,
     topics: BTreeSet<Topic>,
     notification_lane: Option<flyouts::Lane<NotificationsLane>>,
     notification_pending: bool,
     pub clock_due: Option<Instant>,
     stats_due: Option<Instant>,
+    net_speed_due: Option<Instant>,
     notifications_due: Option<Instant>,
     custom_due: Option<Instant>,
     windows_due: Option<Instant>,
@@ -108,10 +114,12 @@ impl Services {
             model: Model {
                 foreground: None,
                 app_name: "Desktop".into(),
+                window_title: String::new(),
                 app_icon: None,
                 media: None,
                 volume: None,
                 network: None,
+                network_speed: None,
                 battery: None,
                 stats: None,
                 workspaces: Workspaces {
@@ -139,12 +147,14 @@ impl Services {
             desktops: None,
             language: None,
             sampler: None,
+            net_sampler: None,
             topics: BTreeSet::new(),
             notification_lane: None,
             notification_pending: false,
             attention: HashSet::new(),
             clock_due: None,
             stats_due: None,
+            net_speed_due: None,
             notifications_due: None,
             custom_due: None,
             windows_due: None,
@@ -194,6 +204,13 @@ impl Services {
                 self.sampler = on(Topic::Stats).then(Sampler::new);
                 self.stats_due = on(Topic::Stats).then_some(now + aligned(STATS_MS));
             }
+            if on(Topic::NetworkSpeed) != self.net_sampler.is_some() {
+                self.net_sampler = on(Topic::NetworkSpeed).then(SpeedSampler::new);
+                self.net_speed_due = on(Topic::NetworkSpeed).then_some(now + aligned(STATS_MS));
+                if !on(Topic::NetworkSpeed) {
+                    self.model.network_speed = None;
+                }
+            }
             self.notifications_due = None;
             if !on(Topic::Notifications) {
                 self.notification_lane = None;
@@ -237,6 +254,7 @@ impl Services {
         [
             self.clock_due,
             self.stats_due,
+            self.net_speed_due,
             self.notifications_due,
             self.custom_due,
             self.windows_due,
@@ -344,6 +362,25 @@ impl Services {
             }
             self.stats_due = Some(now + aligned(STATS_MS));
         }
+        if take_due(&mut self.net_speed_due, now)
+            && let Some(ns) = &mut self.net_sampler
+        {
+            let speed = ns.sample();
+            let changed = self.model.network_speed.as_ref().is_none_or(|old| {
+                (
+                    network::format_rate(old.down_bps),
+                    network::format_rate(old.up_bps),
+                ) != (
+                    network::format_rate(speed.down_bps),
+                    network::format_rate(speed.up_bps),
+                )
+            });
+            self.model.network_speed = Some(speed);
+            if changed {
+                topics.insert(Topic::NetworkSpeed);
+            }
+            self.net_speed_due = Some(now + aligned(STATS_MS));
+        }
         if take_due(&mut self.custom_due, now) {
             self.custom_due = self.model.custom.tick(now);
         }
@@ -405,9 +442,17 @@ impl Services {
                 .name
                 .or_else(|| g.exe.as_deref().map(apps::file_stem))
                 .unwrap_or_else(|| "Desktop".into());
+            self.model.window_title = self
+                .model
+                .foreground
+                .and_then(|hwnd| g.windows.iter().find(|w| w.hwnd == hwnd))
+                .or_else(|| g.windows.first())
+                .map(|w| w.title.clone())
+                .unwrap_or_default();
             self.model.app_icon = d.icon;
         } else {
             self.model.app_name = "Desktop".into();
+            self.model.window_title.clear();
             self.model.app_icon = None;
         }
         if self.topics.contains(&Topic::Language) {

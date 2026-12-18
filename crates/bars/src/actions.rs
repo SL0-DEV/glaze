@@ -64,6 +64,8 @@ pub enum Topic {
     Custom,
     /// Whether the Recycle Bin is full (the dock's trash item).
     Trash,
+    /// Network download/upload throughput, sampled only while `network-speed` is shown.
+    NetworkSpeed,
 }
 
 impl Topic {
@@ -83,6 +85,7 @@ impl Topic {
             Self::Notifications => "notifications",
             Self::Custom => "custom",
             Self::Trash => "trash",
+            Self::NetworkSpeed => "network-speed",
         }
     }
 
@@ -90,7 +93,10 @@ impl Topic {
     /// idle while a fullscreen app is in front on another monitor.
     pub fn periodic(self) -> bool {
         // Notifications are re-counted on a timer: change events need package identity.
-        matches!(self, Self::Stats | Self::Custom | Self::Notifications)
+        matches!(
+            self,
+            Self::Stats | Self::Custom | Self::Notifications | Self::NetworkSpeed
+        )
     }
 }
 
@@ -101,11 +107,12 @@ pub fn module_topic(module: &ModuleRef) -> Option<Topic> {
     };
     match module {
         Module::Workspaces => Some(Topic::Workspaces),
-        Module::App => Some(Topic::Foreground),
+        Module::App | Module::Window => Some(Topic::Foreground),
         Module::Clock => Some(Topic::Clock),
         Module::Media => Some(Topic::Media),
         Module::Tray => Some(Topic::Tray),
         Module::Network => Some(Topic::Network),
+        Module::NetworkSpeed => Some(Topic::NetworkSpeed),
         Module::Volume => Some(Topic::Volume),
         Module::Battery => Some(Topic::Battery),
         Module::Stats => Some(Topic::Stats),
