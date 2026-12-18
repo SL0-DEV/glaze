@@ -1766,4 +1766,48 @@ fn owner_layout_renders() {
         let pct = (scale * 100.0) as u32;
         glaze_ui::golden::write(&image, &dir.join(format!("owner-{pct}.png"))).unwrap();
     }
+    // Also render 100% with Bluetooth + warning Windows Security pinned to show themed tray icons.
+    let warn_png = {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 2..14 {
+            for x in 2..14 {
+                let rgb = if x >= 9 && y >= 9 {
+                    [255u8, 185, 0]
+                } else {
+                    [50, 140, 240]
+                };
+                let i = (y * 16 + x) * 4;
+                pixels[i] = rgb[2];
+                pixels[i + 1] = rgb[1];
+                pixels[i + 2] = rgb[0];
+                pixels[i + 3] = 255;
+            }
+        }
+        let path = dir.join("_fixture_security_warn.png");
+        glaze_ui::golden::write(
+            &Image {
+                width: 16,
+                height: 16,
+                pixels,
+            },
+            &path,
+        )
+        .unwrap();
+        path.display().to_string()
+    };
+    model.tray[0].icon = Some(warn_png);
+    config.tray.pinned = vec![
+        "gba82e2dcf40547adb032cf0faa0e3933".into(),
+        "g6da68f0600f14e6e81587f1ffd4f9db9".into(),
+    ];
+    let frame = view::top(1920, &config, &model, &tokens, 1.0, &mut ui, &mut images, None);
+    let mut list = glaze_ui::DisplayList::default();
+    list.ops.push(Op::Fill {
+        rect: Rect::new(0.0, 0.0, frame.size.0 as f32, frame.size.1 as f32),
+        radius: 0.0,
+        color: Rgba::rgb8([24, 30, 42], 1.0),
+    });
+    list.ops.extend(frame.list.ops.iter().cloned());
+    let image = render(&mut ui, &list, frame.size.0, frame.size.1).unwrap();
+    glaze_ui::golden::write(&image, &dir.join("owner-pinned-100.png")).unwrap();
 }
