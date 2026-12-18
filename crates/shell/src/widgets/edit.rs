@@ -481,6 +481,27 @@ pub fn step_selection(order: &[String], current: Option<&str>, step: i32) -> Opt
     Some(order[next as usize].clone())
 }
 
+/// The display an arrow key leaves `from` towards (`axis` 0 is horizontal, `delta` the
+/// direction): the nearest one wholly on that side that shares some of `from`'s span.
+pub fn beyond(rects: &[glaze_desktop::Rect], from: usize, axis: usize, delta: i32) -> Option<usize> {
+    let a = rects.get(from)?;
+    let span = |r: &glaze_desktop::Rect| if axis == 0 { (r.y, r.y + r.height) } else { (r.x, r.x + r.width) };
+    let along = |r: &glaze_desktop::Rect| if axis == 0 { (r.x, r.x + r.width) } else { (r.y, r.y + r.height) };
+    let ((lo, hi), (start, end)) = (span(a), along(a));
+    rects
+        .iter()
+        .enumerate()
+        .filter(|&(i, r)| {
+            let ((l, h), (s, e)) = (span(r), along(r));
+            i != from && l < hi && lo < h && if delta < 0 { e <= start } else { s >= end }
+        })
+        .min_by_key(|(_, r)| {
+            let (s, e) = along(r);
+            if delta < 0 { start - e } else { s - end }
+        })
+        .map(|(i, _)| i)
+}
+
 /// The free spot nearest a duplicate's original: right of it, then below, left and above,
 /// else the first free spot on the monitor.
 pub fn beside(
@@ -936,6 +957,17 @@ mod tests {
         assert_eq!(step_selection(&order, Some("a"), -1).as_deref(), Some("c"));
         assert_eq!(step_selection(&order, Some("gone"), 1).as_deref(), Some("a"));
         assert_eq!(step_selection(&[], None, 1), None);
+    }
+    #[test]
+    fn arrows_past_the_edge_find_the_display_on_that_side() {
+        let r = |x, y, width, height| glaze_desktop::Rect { x, y, width, height };
+        // A main display, one to its left and one above that only the right half touches.
+        let rects = [r(0, 0, 2560, 1440), r(-1920, 200, 1920, 1080), r(1280, -1080, 1920, 1080)];
+        assert_eq!(beyond(&rects, 0, 0, -1), Some(1));
+        assert_eq!(beyond(&rects, 0, 0, 1), None, "nothing to the right");
+        assert_eq!(beyond(&rects, 0, 1, -1), Some(2));
+        assert_eq!(beyond(&rects, 1, 0, 1), Some(0));
+        assert_eq!(beyond(&rects, 1, 1, -1), None, "the upper display does not reach over it");
     }
     #[test]
     fn a_duplicate_lands_beside_its_original() {

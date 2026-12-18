@@ -884,6 +884,9 @@ impl Widgets {
                 if !held {
                     entry.model.visible = false;
                 }
+                if !held && entry.model.notice.as_deref() == Some(HELD_NOTICE) {
+                    entry.model.notice = None;
+                }
                 // Held widgets paint once more, so one still waiting for data says why.
                 if entry.model.paused != paused {
                     entry.model.paused = paused;
@@ -3287,6 +3290,13 @@ impl Widgets {
     }
     /// Duplicates widget `id` beside it (settings and data copied) and selects the copy.
     fn duplicate(&mut self, ui: &mut Ui, id: &str) {
+        // From the menu outside edit mode: arrange first, so the copy is selected and undoable.
+        if !self.editing {
+            self.set_editing(ui, true);
+            if !self.editing {
+                return;
+            }
+        }
         if self.layout_error.is_some() {
             return self.pill_dirty = true;
         }
@@ -3322,9 +3332,6 @@ impl Widgets {
         }
         if self.commit_edit(next) {
             let name = self.widget_name(id);
-            if !self.editing {
-                self.set_editing(ui, true);
-            }
             self.select(Some(copy));
             self.edit_status = Some((format!("Duplicated {name}"), edit::Tone::Notice));
             self.reconcile_needed = true;
@@ -3477,6 +3484,16 @@ impl Widgets {
             };
             size = next;
         } else {
+            let at_edge = if delta < 0 { cell[axis] == 0 } else { cell[axis] + size[axis] >= [grid.cols, grid.rows][axis] };
+            if at_edge {
+                // Past the grid's edge: onto the display on that side, at its near edge.
+                let rects: Vec<_> = self.monitors.iter().map(|m| m.rect).collect();
+                let Some(next) = edit::beyond(&rects, monitor, axis, delta) else { return };
+                let target = grid_for_bars(&self.layout, &self.monitors[next], &self.bars);
+                cell[axis] = if delta < 0 { [target.cols, target.rows][axis].saturating_sub(size[axis]) } else { 0 };
+                let (cell, size) = target.clamp(cell, size);
+                return self.place_edit(id, next, cell, size, false);
+            }
             cell[axis] = cell[axis].saturating_add_signed(delta);
         }
         let (cell, size) = grid.clamp(cell, size);
