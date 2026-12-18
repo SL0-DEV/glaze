@@ -496,7 +496,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
   Escape clears an active filter, search query, clipboard view or confirmation first, and closes
   the flyout when already at rest; a click elsewhere (deactivation) and handing over to Windows
-  also close it.
+  also close it. A click elsewhere while a panel's own menu is up (Wi-Fi actions, launcher `…`,
+  notification mute, output picker) closes the menu and the flyout, without taking the
+  foreground back from what was clicked.
 - **Every click toggles.** A click on the open flyout's own module deactivates it at the press
   (the bar takes the foreground) and its request arrives at the release: `flyouts::Toggle` marks
   that close so the request does not reopen it, and drops the mark once no button is down, so it

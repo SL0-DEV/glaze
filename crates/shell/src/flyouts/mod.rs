@@ -513,7 +513,7 @@ struct Toggle {
 }
 
 impl Toggle {
-    /// Flyout `kind` just closed because it lost the foreground.
+    /// Flyout `kind` just closed because the person went elsewhere (`Flyouts::dismiss`).
     fn deactivated(&mut self, kind: Kind) {
         self.dismissed = Some(kind);
     }
@@ -951,7 +951,7 @@ impl Flyouts {
         };
         match hold.follow() {
             menu_hold::Decision::Wait => {}
-            menu_hold::Decision::Close => self.close(),
+            menu_hold::Decision::Close => self.dismiss(),
             menu_hold::Decision::Resume => {
                 self.surface.take_focus();
             }
@@ -1098,6 +1098,16 @@ impl Flyouts {
             field.focus();
         }
         self.schedule_tick(ui, bars, Instant::now());
+    }
+
+    /// Closes the open flyout because the person went elsewhere (a click outside, another
+    /// window in front): if that click was on its own module, the request it makes is this
+    /// close (see [`Toggle`]).
+    fn dismiss(&mut self) {
+        if let Some(open) = &self.open {
+            self.toggle.deactivated(open.kind);
+        }
+        self.close();
     }
 
     /// Closes the open flyout; its providers linger a few seconds for a quick reopen.
@@ -1266,10 +1276,19 @@ impl Flyouts {
             && menu.owns(id)
         {
             if let Some(outcome) = menu.handle(ui, id, event) {
+                // A click elsewhere ended the menu: it ends the flyout too, as it would have
+                // without the menu, instead of taking the foreground back from what was clicked.
+                // SAFETY: read-only foreground query.
+                let elsewhere = matches!(event, Event::Deactivated)
+                    && unsafe { GetForegroundWindow() } != self.surface.hwnd();
                 if let glaze_ui::Outcome::Chosen(command) = outcome {
                     self.with_panel(ui, bars, |panel, cx| panel.command(command, cx));
                 }
-                self.surface.take_focus();
+                if elsewhere {
+                    self.dismiss();
+                } else if self.open.is_some() {
+                    self.surface.take_focus();
+                }
             }
             return;
         }
@@ -1480,10 +1499,7 @@ impl Flyouts {
             // SAFETY: read-only foreground query for our own surface.
             Event::Deactivated if unsafe { GetForegroundWindow() } == self.surface.hwnd() => {}
             Event::Deactivated if !self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open) => {
-                if let Some(open) = &self.open {
-                    self.toggle.deactivated(open.kind);
-                }
-                self.close();
+                self.dismiss()
             }
             Event::DpiChanged(_) => self.close(),
             _ => {}
