@@ -1084,7 +1084,7 @@ mod live {
             Sources {
                 plugins: &plugins,
                 shell: Some(&snapshot),
-                Glaze: None,
+                glaze: None,
             },
         );
         let sub = |label: &str| {

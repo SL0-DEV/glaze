@@ -304,7 +304,7 @@ impl DesktopMenu {
             plugins: &plugins,
             shell: snapshot.as_ref(),
             // Glyphs first; Glaze's mark only where neither icon font is installed.
-            Glaze: self
+            glaze: self
                 .icon
                 .as_ref()
                 .filter(|_| {
@@ -313,7 +313,12 @@ impl DesktopMenu {
                 }),
         };
         let mut items = items::build_with(&self.settings.menu, state, sources);
-        if let Some(files) = files_app_item() { items.push(files); }
+        if let Some(files) = files_app_item() {
+            if !items.is_empty() {
+                items.push(glaze_ui::Entry::Separator);
+            }
+            items.push(files);
+        }
         if items.is_empty() {
             replay_right_click(at);
             return;

@@ -70,13 +70,14 @@ gap.
 The desktop's view comes from the documented route `IShellWindows::FindWindowSW(CSIDL_DESKTOP)` →
 `IShellBrowser` → `IShellView` → `IFolderView2`. Navigation: arrows, Enter, Esc, or the mouse.
 
-**Look.** The menu uses the same appearance variables as the bars: the built-in defaults, under the
-active theme's `bars.appearance` (`tint`, `opacity`, `radius`, `border`, `text`, `accent` (`auto`
-follows the wallpaper), `font`, `scale`, `shadow`), turned into the UI layer's tokens. Differences:
-`blur` has no counterpart yet (the engine's Liquid Glass comes to menus in N3), so the panel is drawn
-as a nearly opaque tint (`opacity` is kept between 0.7 and 1), and `surface: none` still draws a
-panel. Check marks and submenu chevrons are Segoe Fluent Icons glyphs (Segoe MDL2 Assets on
-Windows 10).
+**Look.** The menu uses the same appearance variables and UI kit style (`liquid`, `oneui`, `fluent`,
+`solid`, `mono`) as the bars and flyouts: the built-in defaults, under the active theme's
+`bars.appearance` (`tint`, `opacity`, `radius`, `border`, `text`, `accent` (`auto` follows the
+wallpaper), `font`, `scale`, `shadow`), turned into the UI layer's menu tokens with a concentric
+menu corner radius (`16 px` in Liquid, `20 px` in One UI, `8 px` in Fluent/Solid/Mono unless
+overridden) and the active style's icon set (crisp vector icons in Liquid/One UI/Solid/Mono; Segoe
+Fluent Icons in Fluent). When Liquid Glass is enabled on flyouts/menus the engine supplies the glass
+backdrop; otherwise the panel draws its own flat-translucent fill.
 
 ### How it works
 
