@@ -197,12 +197,107 @@ enum Glyph {
     Emoji(String),
 }
 
-/// One styled text segment inside a bar item (used for primary/secondary/state hierarchy).
+/// One styled segment inside a bar item (used for primary/secondary/state hierarchy, inline
+/// vector arrows, and compact monochrome counter pills).
 #[derive(Clone)]
 struct Span {
+    /// Optional inline vector icon drawn directly ahead of `text`.
+    icon: Option<Icon>,
     text: String,
     color: Rgba,
     weight: Option<u16>,
+    /// Optional multiplier on the module's base font size (e.g. `0.85` for quiet `CPU`/`RAM`
+    /// labels so values lead the eye).
+    size_scale: Option<f32>,
+    /// Optional capsule fill drawn behind this span (e.g. unread notification count).
+    pill: Option<Rgba>,
+}
+
+impl Span {
+    fn text(text: impl Into<String>, color: Rgba, weight: Option<u16>) -> Self {
+        Self {
+            icon: None,
+            text: text.into(),
+            color,
+            weight,
+            size_scale: None,
+            pill: None,
+        }
+    }
+
+    fn scaled(text: impl Into<String>, color: Rgba, weight: Option<u16>, size_scale: f32) -> Self {
+        Self {
+            size_scale: Some(size_scale),
+            ..Self::text(text, color, weight)
+        }
+    }
+
+    fn icon(icon: Icon, text: impl Into<String>, color: Rgba, weight: Option<u16>) -> Self {
+        Self {
+            icon: Some(icon),
+            ..Self::text(text, color, weight)
+        }
+    }
+
+    fn pill(text: impl Into<String>, color: Rgba, fill: Rgba) -> Self {
+        Self {
+            icon: None,
+            text: text.into(),
+            color,
+            weight: Some(600),
+            size_scale: Some(0.84),
+            pill: Some(fill),
+        }
+    }
+
+    /// Resolves this span's concrete text style against the module's scaled base font.
+    fn style(&self, base: &TextStyle) -> TextStyle {
+        let mut style = base.clone();
+        if let Some(weight) = self.weight {
+            style.weight = weight;
+        }
+        if let Some(scale) = self.size_scale {
+            style.size = (base.size * scale).round().max(9.0);
+            style.optical = style.size * 0.75;
+        }
+        style
+    }
+}
+
+/// Measures a sequence of styled spans (including inline icons and pills) in device px.
+fn measure_spans(
+    text: &mut glaze_ui::Text,
+    spans: &[Span],
+    base_font: &TextStyle,
+    icon_px: f32,
+    scale: f32,
+) -> (f32, f32) {
+    let mut total_w = 0.0_f32;
+    let mut max_h = 0.0_f32;
+    let inline_icon = (icon_px * 0.76).round();
+    let inline_gap = (2.5 * scale).round();
+    let pill_h = (16.0 * scale).round();
+    let pill_pad = (5.0 * scale).round();
+    for span in spans {
+        let style = span.style(base_font);
+        let (tw, th) = if span.text.is_empty() {
+            (0.0, 0.0)
+        } else {
+            text.measure(&span.text, &style)
+        };
+        if span.pill.is_some() {
+            total_w += (tw.ceil() + 2.0 * pill_pad).max(pill_h);
+            max_h = max_h.max(pill_h);
+        } else {
+            if span.icon.is_some() {
+                total_w += inline_icon + if span.text.is_empty() { 0.0 } else { inline_gap };
+                max_h = max_h.max(inline_icon);
+            }
+            total_w += tw;
+            max_h = max_h.max(th);
+        }
+    }
+    (total_w, max_h)
 }
 
 #[derive(Clone)]
@@ -399,7 +494,13 @@ fn contents(
         .and_then(|o| o.style.color.as_ref())
         .map_or(theme.color.label, |c| tokens.color(c));
     let icon_px = px(icon_size(module, config, kind, theme)) as u32;
-    let pad = px(options.and_then(|o| o.style.padding).unwrap_or(7.0));
+    let text_pad = px(options.and_then(|o| o.style.padding).unwrap_or(8.0));
+    let icon_pad = px(options.and_then(|o| o.style.padding).unwrap_or(6.0));
+    let min_hit = if kind == BarKind::Top {
+        px((config.top.height as f32).clamp(24.0, theme.metrics.hit))
+    } else {
+        px(theme.metrics.hit)
+    };
     let target = Target::Module(module.clone());
     let fluent_search =
         matches!(module, ModuleRef::Builtin(Module::Search)) && tokens.family == Family::Fluent;
@@ -422,10 +523,11 @@ fn contents(
             _ if text.is_empty() => icon_px as f32,
             _ => icon_px as f32 + px(theme.metrics.item),
         };
+        let pad = if text.is_empty() { icon_pad } else { text_pad };
         let width = if fluent_search {
             px(200.0)
         } else {
-            (text_w + lead + 2.0 * pad).max(px(theme.metrics.hit))
+            (text_w + lead + 2.0 * pad).max(min_hit)
         };
         output.push(Content {
             text,
@@ -494,6 +596,15 @@ fn contents(
                     theme.color.secondary
                 });
                 c.spans = spans;
+                if !c.spans.is_empty() {
+                    let (sw, _) = measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale);
+                    let lead = if matches!(c.glyph, Glyph::None) {
+                        0.0
+                    } else {
+                        c.icon + px(theme.metrics.item)
+                    };
+                    c.width = (sw.min(px(240.0)).ceil() + lead + 2.0 * text_pad).max(min_hit);
+                }
                 c.tooltip = bv.tooltip;
                 c.flexible = true;
                 c.min_width = px(72.0).min(c.width);
@@ -580,33 +691,23 @@ fn contents(
                 let down = network::format_rate(speed.down_bps);
                 let up = network::format_rate(speed.up_bps);
                 let text = format!("↓ {down} · ↑ {up}");
+                let down_active = speed.down_bps > 0;
+                let up_active = speed.up_bps > 0;
                 let spans = if !explicit_color {
                     vec![
-                        Span {
-                            text: "↓ ".into(),
-                            color: theme.color.secondary,
-                            weight: (!explicit_weight).then_some(400),
-                        },
-                        Span {
-                            text: down,
-                            color: if speed.down_bps > 0 { color } else { theme.color.secondary },
-                            weight: (!explicit_weight).then_some(if speed.down_bps > 0 { 500 } else { 400 }),
-                        },
-                        Span {
-                            text: " · ".into(),
-                            color: theme.color.tertiary,
-                            weight: None,
-                        },
-                        Span {
-                            text: "↑ ".into(),
-                            color: theme.color.secondary,
-                            weight: (!explicit_weight).then_some(400),
-                        },
-                        Span {
-                            text: up,
-                            color: if speed.up_bps > 0 { color } else { theme.color.secondary },
-                            weight: (!explicit_weight).then_some(if speed.up_bps > 0 { 500 } else { 400 }),
-                        },
+                        Span::icon(
+                            Icon::ArrowDown,
+                            down,
+                            if down_active { color } else { theme.color.secondary },
+                            (!explicit_weight).then_some(if down_active { 500 } else { 400 }),
+                        ),
+                        Span::scaled(" · ", theme.color.tertiary, None, 0.88),
+                        Span::icon(
+                            Icon::ArrowUp,
+                            up,
+                            if up_active { color } else { theme.color.secondary },
+                            (!explicit_weight).then_some(if up_active { 500 } else { 400 }),
+                        ),
                     ]
                 } else {
                     vec![]
@@ -627,21 +728,17 @@ fn contents(
             let spans = if !explicit_color && !explicit_weight {
                 if let Some((date, time)) = formatted.split_once("  ") {
                     vec![
-                        Span {
-                            text: date.to_owned(),
-                            color: theme.color.secondary,
-                            weight: Some(theme.font.font(TextRole::Body).weight),
-                        },
-                        Span {
-                            text: "  ".into(),
-                            color: theme.color.tertiary,
-                            weight: None,
-                        },
-                        Span {
-                            text: time.to_owned(),
+                        Span::text(
+                            date,
+                            theme.color.secondary,
+                            Some(theme.font.font(TextRole::Body).weight),
+                        ),
+                        Span::text("  ", theme.color.tertiary, None),
+                        Span::text(
+                            time,
                             color,
-                            weight: Some(theme.font.font(TextRole::Headline).weight),
-                        },
+                            Some(theme.font.font(TextRole::Headline).weight),
+                        ),
                     ]
                 } else {
                     vec![]
@@ -661,16 +758,12 @@ fn contents(
                 let text = format!("{}{separator}{}", m.title, m.artist);
                 let spans = if !explicit_color && !m.artist.is_empty() {
                     vec![
-                        Span {
-                            text: m.title.clone(),
-                            color,
-                            weight: (!explicit_weight).then_some(500),
-                        },
-                        Span {
-                            text: format!(" — {}", m.artist),
-                            color: theme.color.secondary,
-                            weight: (!explicit_weight).then_some(400),
-                        },
+                        Span::text(&m.title, color, (!explicit_weight).then_some(500)),
+                        Span::text(
+                            format!(" — {}", m.artist),
+                            theme.color.secondary,
+                            (!explicit_weight).then_some(400),
+                        ),
                     ]
                 } else {
                     vec![]
@@ -778,35 +871,37 @@ fn contents(
                 let mem_text = format!("{memory:.0}%");
                 let text = format!("CPU {cpu_text} · RAM {mem_text}");
                 let glyph = icon(ui, images);
-                let cpu_hot = s.cpu >= 85.0;
-                let mem_hot = memory >= 90.0;
+                let cpu_color = if s.cpu >= 95.0 {
+                    theme.color.destructive
+                } else if s.cpu >= 85.0 {
+                    theme.color.warning
+                } else {
+                    color
+                };
+                let mem_color = if memory >= 95.0 {
+                    theme.color.destructive
+                } else if memory >= 90.0 {
+                    theme.color.warning
+                } else {
+                    color
+                };
                 let spans = if !explicit_color {
                     vec![
-                        Span {
-                            text: "CPU ".into(),
-                            color: theme.color.secondary,
-                            weight: (!explicit_weight).then_some(400),
-                        },
-                        Span {
-                            text: cpu_text,
-                            color: if cpu_hot { theme.color.warning } else { color },
-                            weight: (!explicit_weight).then_some(500),
-                        },
-                        Span {
-                            text: " · ".into(),
-                            color: theme.color.tertiary,
-                            weight: None,
-                        },
-                        Span {
-                            text: "RAM ".into(),
-                            color: theme.color.secondary,
-                            weight: (!explicit_weight).then_some(400),
-                        },
-                        Span {
-                            text: mem_text,
-                            color: if mem_hot { theme.color.warning } else { color },
-                            weight: (!explicit_weight).then_some(500),
-                        },
+                        Span::scaled(
+                            "CPU ",
+                            theme.color.secondary,
+                            (!explicit_weight).then_some(500),
+                            0.84,
+                        ),
+                        Span::text(cpu_text, cpu_color, (!explicit_weight).then_some(600)),
+                        Span::scaled(" · ", theme.color.tertiary, None, 0.88),
+                        Span::scaled(
+                            "RAM ",
+                            theme.color.secondary,
+                            (!explicit_weight).then_some(500),
+                            0.84,
+                        ),
+                        Span::text(mem_text, mem_color, (!explicit_weight).then_some(600)),
                     ]
                 } else {
                     vec![]
@@ -815,7 +910,9 @@ fn contents(
                 if let Some(c) = output.last_mut() {
                     c.spans = spans;
                     if !explicit_color {
-                        c.glyph_color = Some(if cpu_hot || mem_hot {
+                        c.glyph_color = Some(if s.cpu >= 95.0 || memory >= 95.0 {
+                            theme.color.destructive
+                        } else if s.cpu >= 85.0 || memory >= 90.0 {
                             theme.color.warning
                         } else {
                             theme.color.secondary
@@ -839,24 +936,42 @@ fn contents(
             let count = model
                 .notifications
                 .filter(|&n| n > 0)
-                .map_or_else(String::new, |n| n.to_string());
+                .map_or_else(String::new, |n| {
+                    if n > 99 { "99+".into() } else { n.to_string() }
+                });
             add(count, glyph, target, ui, images);
             if let Some(c) = output.last_mut()
                 && !explicit_color
                 && !c.text.is_empty()
             {
-                c.spans = vec![Span {
-                    text: c.text.clone(),
-                    color: theme.color.secondary,
-                    weight: Some(600),
-                }];
+                c.spans = vec![Span::pill(c.text.clone(), color, theme.color.fill)];
             }
         }
     }
     for c in &mut output {
+        // Re-measure multi-span items accurately so bold weights, inline icons, and pills
+        // keep exact symmetric padding at every DPI.
+        if !c.spans.is_empty() && !fluent_search {
+            let (sw, _) = measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale);
+            let lead = match c.glyph {
+                Glyph::None => 0.0,
+                _ => c.icon + px(theme.metrics.item),
+            };
+            let max_text = if matches!(builtin, Module::Media) {
+                px(220.0)
+            } else {
+                px(240.0)
+            };
+            c.width = (sw.min(max_text).ceil() + lead + 2.0 * text_pad).max(min_hit);
+            if !c.flexible {
+                c.min_width = c.width;
+            } else {
+                c.min_width = c.min_width.min(c.width);
+            }
+        }
         if let Target::Workspace(i) = c.target {
             c.current = i == model.workspaces.current;
-            c.width = px(if c.current { 22.0 } else { 12.0 });
+            c.width = px(if c.current { 22.0 } else { 16.0 });
             c.min_width = c.width;
         }
         c.tooltip = match builtin {
@@ -874,7 +989,9 @@ fn contents(
                 _ => None,
             },
             Module::App => Some(
-                if !model.window_title.is_empty()
+                if model.app_name.is_empty() {
+                    "Desktop".into()
+                } else if !model.window_title.is_empty()
                     && !model.window_title.eq_ignore_ascii_case(&model.app_name)
                 {
                     format!("{} — {}", model.app_name, model.window_title)
@@ -971,7 +1088,13 @@ fn contents(
                     .tray
                     .iter()
                     .find(|i| &i.id == id)
-                    .map(|i| i.name.clone()),
+                    .map(|i| {
+                        if i.name.is_empty() {
+                            "System tray icon".into()
+                        } else {
+                            i.name.clone()
+                        }
+                    }),
                 _ => None,
             },
         };
@@ -991,11 +1114,7 @@ fn plugin_spans(text: &str, theme: &glaze_ui::Theme, label_color: Rgba) -> Vec<S
     let mut spans = Vec::new();
     for (idx, part) in parts.iter().enumerate() {
         if idx > 0 {
-            spans.push(Span {
-                text: " · ".into(),
-                color: c.tertiary,
-                weight: None,
-            });
+            spans.push(Span::scaled(" · ", c.tertiary, None, 0.88));
         }
         let lower = part.to_ascii_lowercase();
         let attention = ["need", "error", "fail", "unhealthy", "warn", "offline"]
@@ -1011,26 +1130,23 @@ fn plugin_spans(text: &str, theme: &glaze_ui::Theme, label_color: Rgba) -> Vec<S
             } else {
                 label_color
             };
-            spans.push(Span {
-                text: head.to_owned(),
-                color: count_color,
-                weight: (n > 0).then_some(600),
-            });
-            spans.push(Span {
-                text: format!(" {tail}"),
-                color: if n > 0 && attention {
+            spans.push(Span::text(head, count_color, (n > 0).then_some(600)));
+            spans.push(Span::scaled(
+                format!(" {tail}"),
+                if n > 0 && attention {
                     c.warning
                 } else {
                     c.secondary
                 },
-                weight: Some(400),
-            });
+                Some(400),
+                0.88,
+            ));
         } else {
-            spans.push(Span {
-                text: (*part).to_owned(),
-                color: if attention { c.warning } else { label_color },
-                weight: None,
-            });
+            spans.push(Span::text(
+                *part,
+                if attention { c.warning } else { label_color },
+                None,
+            ));
         }
     }
     spans
@@ -1059,15 +1175,21 @@ fn item(
         Target::Module(m) => config.modules.get(m),
         _ => None,
     };
-    // The highlight keeps clear of the bar's rim: 2 px in a 24 px menu bar, up to 5 px in a
-    // 32 px bar, and capped to a sleek 32 px height in tall 48 px taskbars.
-    let inset = ((rect.height() / f.s - 22.0) / 2.0).clamp(2.0, 5.0);
+    // Consistent highlight pill height: 20 px in a 24 px menu bar, 24 px in a 32 px bar,
+    // 26 px in a 34 px islands bar, capped at 32 px in tall 48 px taskbars.
+    let inset = ((rect.height() / f.s - 20.0) / 3.0).round().clamp(2.0, 4.0);
     let inset_px = f.px(inset).max(((rect.height() - f.px(32.0)) / 2.0).floor());
     let wash = rect.inset(Insets::xy(f.px(1.0), inset_px));
     let radius = options
         .and_then(|o| o.style.radius)
         .or(tokens.styles.item_radius)
-        .map_or_else(|| f.control_radius(wash.height()), |r| f.px(r));
+        .map_or_else(|| f.control_radius(wash.height()), |r| f.px(r))
+        .min(wash.height() / 2.0);
+    // Keep the outer keyboard focus ring inside the bar's height even on compact 24 px bars.
+    let ring_outset = f.px(2.0) + f.px(2.0).max(2.0);
+    let v_trim = (ring_outset - (wash.top - rect.top)).max(0.0);
+    let ring_rect = wash.inset(Insets::xy(0.0, v_trim));
+    let ring_radius = (radius - v_trim).max(0.0);
     if let Some(Paint::Color(background)) = options.and_then(|o| o.style.background.as_ref()) {
         f.fill(wash, radius, tokens.color(background));
     }
@@ -1135,7 +1257,7 @@ fn item(
             c.secondary
         };
         f.fill(dot, h / 2.0, ink);
-        f.focus_ring(id, wash, radius);
+        f.focus_ring(id, ring_rect, ring_radius);
         let hint = content.tooltip.as_deref().unwrap_or(&label);
         f.hit(id, rect, Role::Button, hint, true, None);
         return;
@@ -1151,17 +1273,7 @@ fn item(
     let (text_w, text_h) = if content.text.is_empty() {
         (0.0, 0.0)
     } else if !content.spans.is_empty() {
-        let mut total_w = 0.0_f32;
-        let mut max_h = 0.0_f32;
-        for span in &content.spans {
-            let mut style = content.font.clone();
-            if let Some(weight) = span.weight {
-                style.weight = weight;
-            }
-            let (w, h) = f.text.measure(&span.text, &style);
-            total_w += w;
-            max_h = max_h.max(h);
-        }
+        let (total_w, max_h) = measure_spans(f.text, &content.spans, &content.font, icon_px, f.s);
         (total_w.min(text_budget), max_h)
     } else {
         let fitted = f.text.fit(&content.text, &content.font, text_budget.max(1.0));
@@ -1226,25 +1338,73 @@ fn item(
     }
     if !content.text.is_empty() {
         let mut x = line.left + lead;
+        let base_h = f.text.measure("Ag", &content.font).1;
+        let base_y = (rect.top + (rect.height() - base_h) / 2.0).round();
         let y = (rect.top + (rect.height() - text_h) / 2.0).round();
         let right = line.right;
         if !content.spans.is_empty() {
-            for span in &content.spans {
+            let inline_icon = (icon_px * 0.76).round();
+            let inline_gap = f.px(2.5);
+            let pill_h = f.px(16.0);
+            let pill_pad = f.px(5.0);
+            for (idx, span) in content.spans.iter().enumerate() {
                 let room = right - x;
                 if room < 4.0 {
                     break;
                 }
-                let mut style = content.font.clone();
-                if let Some(weight) = span.weight {
-                    style.weight = weight;
+                // Avoid drawing a dangling " —" separator when a trailing artist span has no room.
+                if idx > 0 && span.text.starts_with(" —") && room < f.px(28.0) {
+                    break;
                 }
-                let fitted = f.text.fit(&span.text, &style, room);
+                let style = span.style(&content.font);
+                if let Some(fill) = span.pill {
+                    let (tw, th) = f.text.measure(&span.text, &style);
+                    let pw = (tw.ceil() + 2.0 * pill_pad).max(pill_h).min(room);
+                    let pr = Rect::new(
+                        x.round(),
+                        (rect.top + (rect.height() - pill_h) / 2.0).round(),
+                        pw,
+                        pill_h,
+                    );
+                    f.fill(pr, pill_h / 2.0, fill);
+                    let tx = (pr.left + (pr.width() - tw) / 2.0).round();
+                    let ty = (pr.top + (pr.height() - th) / 2.0).round();
+                    f.label_styled(tx, ty, &span.text, &style, span.color, pr.width());
+                    x += pw;
+                    continue;
+                }
+                if let Some(icon) = span.icon {
+                    if room < inline_icon {
+                        break;
+                    }
+                    let ir = Rect::new(
+                        x.round(),
+                        (rect.top + (rect.height() - inline_icon) / 2.0).round(),
+                        inline_icon,
+                        inline_icon,
+                    );
+                    if shadow {
+                        f.icon(ir.offset(0.0, drop), icon, inline_icon / f.s, shadow_ink);
+                    }
+                    f.icon(ir, icon, inline_icon / f.s, span.color);
+                    x += inline_icon + if span.text.is_empty() { 0.0 } else { inline_gap };
+                }
+                let text_room = right - x;
+                if span.text.is_empty() || text_room < 4.0 {
+                    continue;
+                }
+                let fitted = f.text.fit(&span.text, &style, text_room);
                 let (w, h) = f.text.measure(&fitted, &style);
-                let sy = (rect.top + (rect.height() - h) / 2.0).round();
+                // Smaller label spans sit on the primary baseline instead of floating high.
+                let sy = if span.size_scale.is_some() {
+                    (base_y + (base_h - h) * 0.72).round()
+                } else {
+                    (rect.top + (rect.height() - h) / 2.0).round()
+                };
                 if shadow {
-                    f.label_styled(x, sy + drop, &fitted, &style, shadow_ink, room);
+                    f.label_styled(x, sy + drop, &fitted, &style, shadow_ink, text_room);
                 }
-                f.label_styled(x, sy, &fitted, &style, span.color, room);
+                f.label_styled(x, sy, &fitted, &style, span.color, text_room);
                 x += w;
                 if fitted.as_ref() != span.text.as_str() {
                     break;
@@ -1258,7 +1418,7 @@ fn item(
             f.label_styled(x, y, &content.text, &content.font, content.color, room);
         }
     }
-    f.focus_ring(id, wash, radius);
+    f.focus_ring(id, ring_rect, ring_radius);
     let hint = content.tooltip.as_deref().unwrap_or(&label);
     f.hit(id, rect, Role::Button, hint, true, None);
 }
@@ -1318,7 +1478,7 @@ pub fn top(
         (px(tokens.radius) * 0.4).round()
     };
     let pad = px(t.padding.unwrap_or(5.0) as f32).max(corner);
-    let gap = px(t.spacing.unwrap_or(1.0) as f32);
+    let gap = px(t.spacing.unwrap_or(2.0) as f32);
     let mut groups = zones(
         &[&t.left, &t.center, &t.right],
         model,
@@ -1449,23 +1609,35 @@ pub fn top(
             let item_limit = (x + drawn_gw - pad).max(x);
             x += pad;
             for c in group {
-                let rect = Rect::new(x, m, c.width, h);
-                if rect.right <= item_limit + 0.5 && rect.left >= left && rect.right <= right_edge + 0.5 {
-                    if minimal {
-                        let r = f.control_radius(h);
-                        f.fill(rect, r, Rgba::HIT);
+                let remaining = (item_limit - x).max(0.0);
+                let drawn_w = if c.width <= remaining + 0.5 {
+                    c.width
+                } else if c.flexible && remaining >= px(44.0) {
+                    remaining.floor()
+                } else {
+                    0.0
+                };
+                if drawn_w > 0.0 {
+                    let rect = Rect::new(x, m, drawn_w, h);
+                    if rect.left >= left && rect.right <= right_edge + 0.5 {
+                        if minimal {
+                            let r = f.control_radius(h);
+                            f.fill(rect, r, Rgba::HIT);
+                        }
+                        item(
+                            &mut f,
+                            &mut out,
+                            c,
+                            rect,
+                            config,
+                            tokens,
+                            tokens.text_shadow,
+                        );
                     }
-                    item(
-                        &mut f,
-                        &mut out,
-                        c,
-                        rect,
-                        config,
-                        tokens,
-                        tokens.text_shadow,
-                    );
+                    x += drawn_w + gap;
+                } else {
+                    x += c.width + gap;
                 }
-                x += c.width + gap;
             }
             x += pad - gap + m;
         }
@@ -1851,18 +2023,23 @@ pub(super) fn dock_with_drag(
         let id = out.add(Target::Dock(app.clone()));
         let active = app.windows.iter().any(|w| w.active);
         let state = f.state(id, true);
-        let radius = tokens.styles.item_radius.map_or_else(
-            || {
-                f.control_radius(rect.height())
-                    .min(f.px(theme.radius.small + 2.0))
-            },
-            |r| f.px(r),
-        );
         let wash = if taskbar && !(d.indicator != IndicatorStyle::None && edge_pad <= px(8.0)) {
             rect.inflate(f.px(3.0))
         } else {
             rect.inflate(f.px(2.0))
         };
+        let radius = tokens.styles.item_radius.map_or_else(
+            || {
+                if taskbar {
+                    f.control_radius(wash.height())
+                        .min(f.px(theme.radius.small + 2.0))
+                } else {
+                    // Concentric with the squircle icon tile inside the 2 px wash inflate.
+                    (size * 0.225 + f.px(2.0)).round()
+                }
+            },
+            |r| f.px(r).min(wash.height() / 2.0),
+        );
         let visual = tokens.item(
             id,
             state,
@@ -1954,6 +2131,9 @@ pub(super) fn dock_with_drag(
         }
         if !app.windows.is_empty() && d.indicator != IndicatorStyle::None {
             let (w, thickness) = match d.indicator {
+                // Active floating-dock dot is 5 px vs 4 px for background running apps so the
+                // foreground app reads at a glance.
+                IndicatorStyle::Dot if !taskbar && active => (px(5.0), px(5.0)),
                 IndicatorStyle::Dot => (px(4.0), px(4.0)),
                 IndicatorStyle::Bar => ((length * 0.65).round(), px(2.0)),
                 // Windows 11's pill: 6 px running, 16 px for the app in front, 3 px thick.
@@ -1968,16 +2148,29 @@ pub(super) fn dock_with_drag(
             } else {
                 d.look.indicator.running.as_ref()
             };
-            let color = custom.map_or(
-                if attention {
-                    c.warning
-                } else if active {
-                    c.label
-                } else {
-                    c.secondary
-                },
-                |color| tokens.color(color),
-            );
+            let color = custom
+                .map_or(
+                    if attention {
+                        c.warning
+                    } else if active {
+                        c.label
+                    } else {
+                        c.secondary
+                    },
+                    |color| tokens.color(color),
+                )
+                .with_alpha(
+                    custom.map_or(
+                        if attention {
+                            c.warning.a
+                        } else if active {
+                            c.label.a
+                        } else {
+                            c.secondary.a
+                        },
+                        |color| tokens.color(color).a,
+                    ) * fade,
+                );
             // Centred cleanly in the dedicated indicator edge padding between icon and plate rim.
             let middle = if forward {
                 edge - edge_pad / 2.0
@@ -1993,13 +2186,13 @@ pub(super) fn dock_with_drag(
             };
             f.fill(dot, radius, color);
         }
-        if d.counter && app.windows.len() > 1 {
+        if d.counter && app.windows.len() > 1 && !dragged {
             let count = app.windows.len().min(99).to_string();
             let badge_style = f.font(TextRole::Caption);
             let badge_w = (f.text.measure(&count, &badge_style).0 + f.px(12.0)).max(f.px(18.0));
             let x = (icon_rect.right - badge_w + f.px(4.0))
                 .clamp(0.0, (dimensions.0 as f32 - badge_w).max(0.0));
-            let y = (icon_rect.top + f.px(7.0)).max(f.px(9.0));
+            let y = (icon_rect.top + f.px(6.0)).max(f.px(9.0));
             f.badge(x, y, &count, Some(c.accent));
         }
         f.focus_ring(id, wash, radius);
@@ -2014,6 +2207,7 @@ pub(super) fn dock_with_drag(
         badges.push((i, icon_rect));
     }
     // Live pin-drag insertion bar between dock pins (only while actively dragging).
+    let mut drag_at_split = false;
     if let Some(drag) = drag
         && !drag.unpin
         && let Some(slot) = drag.insert_before
@@ -2024,6 +2218,7 @@ pub(super) fn dock_with_drag(
             .filter(|(_, a)| a.pinned && a.key != drag.key)
             .map(|(i, _)| i)
             .collect();
+        drag_at_split = split.is_some() && slot == pinned_indices.len();
         let bar_at = if pinned_indices.is_empty() {
             Some(start + side_pad - gap / 2.0)
         } else if slot == 0 {
@@ -2034,7 +2229,7 @@ pub(super) fn dock_with_drag(
             None
         };
         if let Some(at) = bar_at {
-            let thick = px(2.5).max(2.0);
+            let thick = px(3.0).max(2.0);
             let inset = px(4.0);
             let line = convert(
                 (at - thick / 2.0).round(),
@@ -2045,14 +2240,14 @@ pub(super) fn dock_with_drag(
             f.fill(line, thick / 2.0, c.accent);
         }
     }
-    // The divider between the kept apps and the others.
+    // The divider between the kept apps and the others (suppressed while the drag bar sits there).
     let across_line = |f: &kit::Frame| {
-        let inset = f.px(theme.metrics.item);
+        let inset = f.px(6.0);
         (edge + inset, edge + size - inset)
     };
     // Dividers sit midway between their neighbours' magnified edges, so nothing covers one.
     let between = |k: usize| ((span(k - 1).1 + span(k).0) / 2.0).round();
-    if let Some(s) = split.filter(|_| !islands) {
+    if let Some(s) = split.filter(|_| !islands && !drag_at_split) {
         let (from, to) = across_line(&f);
         divide(&mut f, horizontal, from, to, between(s));
     }
@@ -2087,12 +2282,19 @@ pub(super) fn dock_with_drag(
         let id = out.add(Target::Extra(*extra));
         let state = f.state(id, true);
         let visual = tokens.item(id, state, false);
-        let radius = tokens
-            .styles
-            .item_radius
-            .map_or_else(|| f.px(theme.radius.small + 2.0), |r| f.px(r));
+        let wash = rect.inflate(f.px(2.0));
+        let radius = tokens.styles.item_radius.map_or_else(
+            || {
+                if taskbar {
+                    f.px(theme.radius.small + 2.0)
+                } else {
+                    (rect.width() * 0.225 + f.px(2.0)).round()
+                }
+            },
+            |r| f.px(r).min(wash.height() / 2.0),
+        );
         if state != State::Rest {
-            item_wash(&mut f, rect, radius, tokens, visual);
+            item_wash(&mut f, wash, radius, tokens, visual);
         }
         let sink = (rect.width() * (1.0 - visual.scale) / 2.0).round();
         let shown = rect.inflate(-sink);
@@ -2106,7 +2308,16 @@ pub(super) fn dock_with_drag(
                 });
             }
             Glyph::Icon(icon) => {
-                // The trash as a glyph on the plate, half the icon size.
+                // On floating docks, anchor the Recycle Bin / Show Desktop inside the same quiet
+                // squircle geometry as app tiles so wireframe icons match their neighbours' weight.
+                if !taskbar {
+                    let tile_fill = if *extra == Extra::Trash && model.trash_full {
+                        c.accent_wash
+                    } else {
+                        c.fill
+                    };
+                    f.fill(shown, shown.width() * 0.225, tile_fill);
+                }
                 let ink = if *extra == Extra::Trash && model.trash_full {
                     c.accent
                 } else {
@@ -2119,17 +2330,17 @@ pub(super) fn dock_with_drag(
                 } else {
                     ink
                 };
+                let glyph_ratio = if taskbar { 0.56 } else { 0.46 };
                 f.icon(
                     shown,
                     *icon,
-                    d.size() as f32 * 0.5 * zoomed(k).0 * visual.scale,
+                    d.size() as f32 * glyph_ratio * zoomed(k).0 * visual.scale,
                     ink,
                 );
             }
             _ => {}
         }
-        let radius = f.px(theme.radius.small + 2.0);
-        f.focus_ring(id, rect, radius);
+        f.focus_ring(id, wash, radius);
         f.hit(id, rect, Role::Button, label, true, None);
     }
     let mut list = f.list;

@@ -566,7 +566,13 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
         &Appearance::default(),
         &providers::accent::read(),
     );
-    for (width, scale) in [(720_u32, 1.0_f32), (1080, 1.5)] {
+    for (width, scale) in [(520_u32, 1.0_f32), (720, 1.0), (1080, 1.5)] {
+        let hot = glaze_ui::Interaction {
+            hover: None,
+            pressed: None,
+            focus: Some(1),
+            focus_visible: true,
+        };
         let frame = view::top(
             width,
             &config,
@@ -575,7 +581,7 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
             scale,
             &mut ui,
             &mut Default::default(),
-            None,
+            Some(&hot),
         );
         let mut rects: Vec<_> = frame.list.hits.iter().map(|h| h.rect).collect();
         rects.sort_by(|a, b| a.left.total_cmp(&b.left));
@@ -592,6 +598,19 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
                 r.left >= -0.5 && r.right <= width as f32 + 0.5,
                 "bar hit escaped viewport at width={width} scale={scale}: {r:?}"
             );
+        }
+        // Keyboard focus ring on compact 24 px macOS bars stays unclipped inside frame height.
+        for op in &frame.list.ops {
+            if let Op::Stroke { rect, width: sw, color, .. } = op
+                && color.a > 0.0
+            {
+                assert!(
+                    rect.top - sw / 2.0 >= -0.5
+                        && rect.bottom + sw / 2.0 <= frame.size.1 as f32 + 0.5,
+                    "focus ring clipped at scale={scale}: {rect:?} width={sw} frame={:?}",
+                    frame.size
+                );
+            }
         }
     }
 }
@@ -790,16 +809,16 @@ fn showcase_refinements() {
         charging: false,
     });
     model.notifications = Some(3);
-    for (label, scheme, style, scale) in [
-        ("rich-dark-100", "dark", "liquid", 1.0_f32),
-        ("rich-light-100", "light", "liquid", 1.0_f32),
-        ("rich-dark-150", "dark", "liquid", 1.5_f32),
-        ("rich-solid-light", "light", "solid", 1.0_f32),
+    for (label, preset, scheme, style, scale) in [
+        ("rich-dark-100", "monochrome", "dark", "liquid", 1.0_f32),
+        ("rich-light-100", "monochrome", "light", "liquid", 1.0_f32),
+        ("rich-dark-150", "monochrome", "dark", "liquid", 1.5_f32),
+        ("rich-solid-light", "floating", "light", "solid", 1.0_f32),
     ] {
         let width = (1440.0 * scale) as u32;
         let height = (220.0 * scale) as u32;
         let mut config = BarsConfig::parse(&format!(
-            r#"{{"preset":"macos","look":{{"style":"{style}","scheme":"{scheme}"}},
+            r#"{{"preset":"{preset}","look":{{"style":"{style}","scheme":"{scheme}"}},
                 "top":{{"enabled":true,"left":["start","workspaces","app","window"],"center":["media"],"right":["stats","network-speed","network","volume","battery","notifications","clock","power"]}},
                 "dock":{{"enabled":true,"extras":["trash"]}}}}"#
         ))
