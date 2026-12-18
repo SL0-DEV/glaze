@@ -491,14 +491,63 @@ pub struct Flyouts {
     menu: Option<glaze_ui::Menu<PanelCommand>>,
     index_due: Option<Instant>,
     _index_watch: Vec<glaze_fswatch::Watch>,
-    /// The flyout a deactivation just closed, and when: a click on its own bar module
-    /// deactivates it before that click's request arrives, and the request must close it (it
-    /// did), not open it again.
-    dismissed: Option<(Kind, Instant)>,
+    toggle: Toggle,
 }
 
-/// How soon after a deactivation a request for the same flyout counts as that click's close.
-const DISMISSED: Duration = Duration::from_millis(400);
+/// What a request does to the flyouts: show one, close the open one, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Show,
+    Close,
+    Nothing,
+}
+
+/// Tells a click's close from a new open. A click on the open flyout's own bar module
+/// deactivates it at the button press (the bar takes the foreground), which closes it; that
+/// click's request arrives at the release and must not open it again. The mark lasts only as
+/// long as that click: the next request takes it, and a pass that ends with no mouse button
+/// down drops it, so it never swallows a later click.
+#[derive(Debug, Default)]
+struct Toggle {
+    dismissed: Option<Kind>,
+}
+
+impl Toggle {
+    /// Flyout `kind` just closed because the person went elsewhere (`Flyouts::dismiss`).
+    fn deactivated(&mut self, kind: Kind) {
+        self.dismissed = Some(kind);
+    }
+
+    /// What a request for `kind` does while `open` is shown.
+    fn request(&mut self, open: Option<Kind>, kind: Kind) -> Step {
+        let dismissed = self.dismissed.take();
+        if open == Some(kind) {
+            Step::Close
+        } else if open.is_none() && dismissed == Some(kind) {
+            Step::Nothing
+        } else {
+            Step::Show
+        }
+    }
+
+    /// The end of a loop pass, after its requests: with no button down (`buttons_down` is
+    /// asked only while a mark exists) the click that deactivated is over.
+    fn settle(&mut self, buttons_down: impl FnOnce() -> bool) {
+        if self.dismissed.is_some() && !buttons_down() {
+            self.dismissed = None;
+        }
+    }
+}
+
+/// Whether a mouse button is down, as of the input this thread has read (`GetKeyState` follows
+/// the message queue, so a release still queued counts as down).
+fn buttons_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+    // SAFETY: read-only queries of this thread's input state.
+    [VK_LBUTTON, VK_RBUTTON]
+        .into_iter()
+        .any(|key| unsafe { GetKeyState(i32::from(key.0)) } < 0)
+}
 
 impl Flyouts {
     /// Creates the (hidden) popup window now: making a layered window costs ~20 ms, which must
@@ -542,7 +591,7 @@ impl Flyouts {
             menu: Some(glaze_ui::Menu::new("App commands")?),
             index_due: Some(Instant::now() + Duration::from_secs(8)),
             _index_watch: Vec::new(),
-            dismissed: None,
+            toggle: Toggle::default(),
         };
         flyouts.follow_win_key(main);
         for dir in providers::index::start_menu_dirs() {
@@ -633,6 +682,7 @@ impl Flyouts {
         for request in requests {
             self.toggle(ui, bars, request);
         }
+        self.toggle.settle(buttons_down);
         self.follow_fullscreen();
         self.follow_held();
         WinKey::set_enabled(self.winkey.is_some() && bars.can_open_flyouts());
@@ -828,20 +878,14 @@ impl Flyouts {
         }
     }
 
+    /// Opens `request`'s flyout, or closes it when it is the one open (see [`Toggle`]).
     fn toggle(&mut self, ui: &mut Ui, bars: &mut Bars, request: Request) {
-        if self.open.as_ref().is_some_and(|o| o.kind == request.kind) {
-            self.close();
-            return;
+        let open = self.open.as_ref().map(|o| o.kind);
+        match self.toggle.request(open, request.kind) {
+            Step::Show => self.show(ui, bars, request),
+            Step::Close => self.close(),
+            Step::Nothing => {}
         }
-        // The click on its module already closed it (by deactivating it): that was the toggle.
-        if self
-            .dismissed
-            .take()
-            .is_some_and(|(kind, at)| kind == request.kind && at.elapsed() < DISMISSED)
-        {
-            return;
-        }
-        self.show(ui, bars, request);
     }
 
     /// Win, Win+N, Win+A: the launcher, notifications or quick settings, anchored where Windows
@@ -907,7 +951,7 @@ impl Flyouts {
         };
         match hold.follow() {
             menu_hold::Decision::Wait => {}
-            menu_hold::Decision::Close => self.close(),
+            menu_hold::Decision::Close => self.dismiss(),
             menu_hold::Decision::Resume => {
                 self.surface.take_focus();
             }
@@ -1054,6 +1098,16 @@ impl Flyouts {
             field.focus();
         }
         self.schedule_tick(ui, bars, Instant::now());
+    }
+
+    /// Closes the open flyout because the person went elsewhere (a click outside, another
+    /// window in front): if that click was on its own module, the request it makes is this
+    /// close (see [`Toggle`]).
+    fn dismiss(&mut self) {
+        if let Some(open) = &self.open {
+            self.toggle.deactivated(open.kind);
+        }
+        self.close();
     }
 
     /// Closes the open flyout; its providers linger a few seconds for a quick reopen.
@@ -1222,16 +1276,36 @@ impl Flyouts {
             && menu.owns(id)
         {
             if let Some(outcome) = menu.handle(ui, id, event) {
+                // A click elsewhere ended the menu: it ends the flyout too, as it would have
+                // without the menu, instead of taking the foreground back from what was clicked.
+                // SAFETY: read-only foreground query.
+                let elsewhere = matches!(event, Event::Deactivated)
+                    && unsafe { GetForegroundWindow() } != self.surface.hwnd();
                 if let glaze_ui::Outcome::Chosen(command) = outcome {
                     self.with_panel(ui, bars, |panel, cx| panel.command(command, cx));
                 }
-                self.surface.take_focus();
+                if elsewhere {
+                    self.dismiss();
+                } else if self.open.is_some() {
+                    self.surface.take_focus();
+                }
             }
             return;
         }
         if !self.owns(id) || self.open.is_none() {
             return;
         }
+        // Windows reports a quick second press as a double click, with no press before it.
+        // Only the tray overflow wants double clicks (an icon's own); elsewhere it is a press,
+        // so a second quick click on a button works as the first did.
+        let event = &match *event {
+            Event::DoubleClick(p, Button::Left)
+                if self.open.as_ref().is_some_and(|o| o.kind != Kind::TrayOverflow) =>
+            {
+                Event::Press(p, Button::Left)
+            }
+            event => event,
+        };
         match *event {
             Event::Move(p) => {
                 let hit = self.surface.shown().hit_at(p.at).filter(|h| h.enabled);
@@ -1425,9 +1499,7 @@ impl Flyouts {
             // SAFETY: read-only foreground query for our own surface.
             Event::Deactivated if unsafe { GetForegroundWindow() } == self.surface.hwnd() => {}
             Event::Deactivated if !self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open) => {
-                let kind = self.open.as_ref().map(|o| o.kind);
-                self.close();
-                self.dismissed = kind.map(|kind| (kind, Instant::now()));
+                self.dismiss()
             }
             Event::DpiChanged(_) => self.close(),
             _ => {}
@@ -1590,8 +1662,8 @@ fn build_animated(
 const GAP: f32 = 8.0;
 
 /// Where a `size` flyout of `kind` rests for `anchor` on `monitor`: under (or over) the
-/// clicked module, centred on it, kept inside the work area; notifications at the right edge,
-/// the launcher centred high on the screen.
+/// clicked module, centred on it, kept inside the work area; the launcher centred high on the
+/// screen. (Win+N and Win+A anchor at the work area's top right corner, so they open there.)
 pub fn place(
     kind: Kind,
     size: (i32, i32),
@@ -1609,7 +1681,6 @@ pub fn place(
     let top = work.y;
     let bottom = (work.y + work.height - h).max(top);
     let x = match kind {
-        Kind::Notifications => right,
         // Centred on the work area (a side bar shifts it), like Windows 11's Start.
         Kind::Launcher => work.x + (work.width - w) / 2,
         _ => (anchor.left + anchor.width() / 2.0).round() as i32 - w / 2,

@@ -373,7 +373,7 @@ serialized command envelope.
 | workspaces | Current desktop/count; click a desktop or scroll up/down to switch virtual desktops |
 | app | Last foreground app's name and icon (tooltip includes focused window title); clicking the bar does not replace it |
 | window | Focused window title (WinEvent-driven, hidden on bare desktop); ellipsizes cleanly on narrow bars |
-| clock | Minute-aligned date/time; click opens notifications (including calendar), middle-click opens calendar |
+| clock | Minute-aligned date/time; click opens the calendar under it, middle-click opens notifications |
 | media | SMTC title/artist; click play/pause, middle-click next, wheel previous/next |
 | tray | Promoted icons and overflow; callbacks retain the icon's screen anchor |
 | network | Wi-Fi / ethernet / offline; click opens Wi-Fi (or quick settings for Fluent), middle-click opens network settings |
@@ -479,14 +479,14 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 
 | Kind | What it shows | Provider |
 |---|---|---|
-| Calendar | today/time, centered localized month/weekdays with circular today badge and day selection, paging/Today, up to four labeled extra clocks in a grouped card with day/offset, Outlook Calendar link | Windows NLS and Globalization IANA zones, including DST |
-| Notifications | Retained Windows toasts grouped into expandable app stacks with `+N` stack badges, real logos, age/text, swipe/card/group/`Clear all` dismiss, per-app mute (`…` / right-click + muted-apps strip, stored in `muted-notifications.json`), DND/Settings and month underneath. Clock clicks open this. | One shared integration lease; qualified Windows events plus four-second reads while this panel is open. No closed-panel polling. |
+| Calendar | Clock clicks open this. today/time, centered localized month/weekdays with circular today badge and day selection, paging/Today, up to four labeled extra clocks in a grouped card with day/offset, Outlook Calendar link | Windows NLS and Globalization IANA zones, including DST |
+| Notifications | Retained Windows toasts grouped into expandable app stacks with `+N` stack badges, real logos, age/text, swipe/card/group/`Clear all` dismiss, per-app mute (`…` / right-click + muted-apps strip, stored in `muted-notifications.json`), DND/Settings and month underneath. The bell, Win+N and a middle click on the clock open this. | One shared integration lease; qualified Windows events plus four-second reads while this panel is open. No closed-panel polling. |
 | Quick | Control Center header (Settings, Power), Wi-Fi and Bluetooth tiles (Wi-Fi's chevron opens the Wi-Fi list), power mode (cycles), battery saver, do not disturb, focus, night light, Now Playing media card (artwork, progress, previous/play-pause/next), brightness and volume slider cards with live percentage readouts, mute toggle and anchored audio output device picker, clickable battery footer (hidden when absent) | `quick` lane, `mixer` lane, the endpoint volume, and a `Provider::Media` lease held only while open |
 | Wifi | the radio switch, type-to-filter network list in a scrollable grouped card with signal, security and lock (no inline row expansion); click connects directly (saved/open) or opens **Windows' own prompt** (`ms-availablenetworks:`) / Settings; connected or right-click opens an anchored action menu; location-access and no-adapter states | `wifi` lane, refreshed by its scan notification |
 | Mixer | Sound header, master volume slider card with live percentage, grouped output device card (switching the default needs `audio.switchOutput`, else Sound settings), type-to-filter per-app volume/mute card | `mixer` lane, refreshed by session events |
 | Language | Keyboard header, type-to-filter installed layouts in a grouped card with short codes, the front app's checked; choosing switches it | `flyouts::language` |
 | Power | Power header, grouped card separating immediate actions (lock, sleep) from session-ending ones (sign out, restart, shut down); the last three show a destructive confirmation that Escape cancels back to the list | `system::power` |
-| TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar | `Bars::tray`, `Bars::click_tray` |
+| TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar, and it stays open behind an icon's menu (see below) | `Bars::tray`, `Bars::click_tray` |
 | Launcher | Win11 pin grid or Compact list; RichEdit search/IME with clear `×`, inline calculator and unit converter answer card (Enter/click copies), Apps/Settings/Recent files/Files sections, result actions `…` / right-click menu (Open, Run as administrator, Open file location, Copy path, Pin), all apps, filterable rich clipboard history cards, user/hint + Settings/Power footer | `apps.json`, eight-second initial build, Start-folder watcher/ten-minute stale check; `launcher.json` usage count/recency |
 
 - **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
@@ -496,9 +496,26 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
   Escape clears an active filter, search query, clipboard view or confirmation first, and closes
   the flyout when already at rest; a click elsewhere (deactivation) and handing over to Windows
-  also close it.
+  also close it. A click elsewhere while a panel's own menu is up (Wi-Fi actions, launcher `…`,
+  notification mute, output picker) closes the menu and the flyout, without taking the
+  foreground back from what was clicked.
+- **Every click toggles.** A click on the open flyout's own module deactivates it at the press
+  (the bar takes the foreground) and its request arrives at the release: `flyouts::Toggle` marks
+  that close so the request does not reopen it, and drops the mark once no button is down, so it
+  never eats a later click. Windows reports a quick second press as a double click with no press
+  before it; the bars and flyouts take it as a press (only tray icons, on the bar and in the
+  overflow, use double clicks).
+- **Tray menus** (`flyouts/menu_hold.rs`). A right click in the overflow arms a hold until the
+  icon's menu ends: a Win32 menu (menu mode on the foreground thread, any process) or the app's
+  own popup (a new caption-less tool/topmost window of the icon's process or of the process in
+  front: WinForms, WPF, Qt, Chromium), waited for up to 5 s. While it holds, deactivation does
+  not close the overflow; low-level hooks only observe (never consume) a click outside the
+  overflow and the menu, or Escape, which close it, as does a window the menu opened. When the
+  menu ends the overflow takes the foreground back. The hooks and a 50 ms check exist only
+  while the hold does.
 - **Placement:** centred under (or over) the clicked module, a gap from the bar's band, inside the
-  work area; notifications at the right edge; the launcher centred high on the monitor.
+  work area; the launcher centred high on the monitor. Win+N and Win+A anchor at the work area's
+  top right corner.
 - **Motion:** position and alpha only, on a spring (~0.35 s), on a ticker armed only while it
   moves. It is visible from its first frame (alpha starts at 45%).
 - **Glass and style radii:** flyouts take their surface and concentric card radii from the active
