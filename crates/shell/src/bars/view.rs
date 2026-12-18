@@ -785,15 +785,23 @@ fn contents(
             }
         }
         Module::Tray => {
+            let mut tints = Vec::new();
             for item in model.tray.iter().filter(|i| {
                 i.id != glaze_bars::tray::OVERFLOW
                     && glaze_bars::tray_data::is_pinned(i, &config.tray.pinned)
             }) {
-                let glyph = item
+                let bitmap = item
                     .icon
                     .as_deref()
-                    .and_then(|source| images.sized(ui, source, None, icon_px))
-                    .map_or(Glyph::None, Glyph::Image);
+                    .and_then(|source| images.sized(ui, source, None, icon_px));
+                let (glyph, tint) = if let Some(resolved) =
+                    super::tray_icons::resolve(item, bitmap.as_deref())
+                {
+                    let tint = super::tray_icons::color(resolved.state, theme, color);
+                    (Glyph::Icon(resolved.icon), Some(tint))
+                } else {
+                    (bitmap.map_or(Glyph::Icon(Icon::Apps), Glyph::Image), None)
+                };
                 add(
                     String::new(),
                     glyph,
@@ -801,6 +809,7 @@ fn contents(
                     ui,
                     images,
                 );
+                tints.push(tint);
             }
             // The overflow opens toward the screen: down from a top bar.
             let up = kind == BarKind::Dock || config.top.position == TopPosition::Bottom;
@@ -817,6 +826,11 @@ fn contents(
                 ui,
                 images,
             );
+            for (c, tint) in output.iter_mut().zip(tints) {
+                if let Some(tint) = tint {
+                    c.glyph_color = Some(tint);
+                }
+            }
         }
         Module::Network => {
             let glyph = icon(ui, images);

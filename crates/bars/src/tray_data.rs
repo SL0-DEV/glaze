@@ -514,10 +514,14 @@ impl TrayItem {
         if entry.eq_ignore_ascii_case(&self.pin_key()) || entry.eq_ignore_ascii_case(&self.id) {
             return true;
         }
-        if let Some(guid) = self.guid
-            && parse_guid(entry) == Some(guid)
-        {
-            return true;
+        if let Some(guid) = self.guid {
+            let stripped = entry
+                .strip_prefix("guid:")
+                .or_else(|| entry.strip_prefix("GUID:"))
+                .unwrap_or(entry);
+            if parse_guid(stripped) == Some(guid) {
+                return true;
+            }
         }
         self.exe_name()
             .is_some_and(|exe| entry.eq_ignore_ascii_case(exe))

@@ -1514,6 +1514,136 @@ fn tray_hides_icons_by_default_and_shows_only_user_pinned_icons() {
     );
 }
 
+/// Pinned well-known Windows system tray icons draw Glaze's monochrome kit icons (tinted for
+/// warning/error badges), while unidentified third-party apps keep their own bitmap.
+#[test]
+fn pinned_system_tray_icons_use_monochrome_kit_icons_and_state_tints() {
+    let mut ui = Ui::new().unwrap();
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("glaze-tray-icon-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write_png = |name: &str, base: [u8; 3], badge: Option<[u8; 3]>| -> String {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 2..14 {
+            for x in 2..14 {
+                let rgb = if let Some(b) = badge
+                    && x >= 9
+                    && y >= 9
+                {
+                    b
+                } else {
+                    base
+                };
+                let i = (y * 16 + x) * 4;
+                pixels[i] = rgb[2];
+                pixels[i + 1] = rgb[1];
+                pixels[i + 2] = rgb[0];
+                pixels[i + 3] = 255;
+            }
+        }
+        let path = dir.join(format!("{name}.png"));
+        glaze_ui::golden::write(
+            &Image {
+                width: 16,
+                height: 16,
+                pixels,
+            },
+            &path,
+        )
+        .unwrap();
+        path.display().to_string()
+    };
+    let bt_png = write_png("bt", [0, 120, 255], None);
+    let sec_warn_png = write_png("sec_warn", [40, 140, 240], Some([255, 185, 0]));
+    let app_png = write_png("third_party", [100, 80, 220], None);
+
+    let mut model = model();
+    model.tray = vec![
+        providers::tray_data::TrayItem {
+            id: "g6da68f0600f14e6e81587f1ffd4f9db9".into(),
+            name: "Bluetooth Devices".into(),
+            icon: Some(bt_png),
+            guid: Some(0x6da6_8f06_00f1_4e6e_8158_7f1f_fd4f_9db9),
+            exe: Some(r"C:\Windows\explorer.exe".into()),
+            ..Default::default()
+        },
+        providers::tray_data::TrayItem {
+            id: "gba82e2dcf40547adb032cf0faa0e3933".into(),
+            name: "Windows Security".into(),
+            icon: Some(sec_warn_png),
+            guid: Some(0xba82_e2dc_f405_47ad_b032_cf0f_aa0e_3933),
+            exe: Some(r"C:\Windows\System32\SecurityHealthSystray.exe".into()),
+            ..Default::default()
+        },
+        providers::tray_data::TrayItem {
+            id: "99:1".into(),
+            name: "Third Party App".into(),
+            icon: Some(app_png),
+            exe: Some(r"C:\Apps\ThirdParty\custom.exe".into()),
+            ..Default::default()
+        },
+    ];
+    let mut config = BarsConfig::parse(
+        r#"{
+            "preset": "macos",
+            "tray": {
+                "pinned": [
+                    "guid:6da68f06-00f1-4e6e-8158-7f1ffd4f9db9",
+                    "guid:ba82e2dc-f405-47ad-b032-cf0faa0e3933",
+                    "custom.exe"
+                ]
+            },
+            "top": { "left": [], "center": [], "right": ["tray"] }
+        }"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.top.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    let mut images = view::Images::default();
+    let frame = view::top(1280, &config, &model, &tokens, 1.0, &mut ui, &mut images, None);
+    let icon_ops: Vec<_> = frame
+        .list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Icon { icon, color, .. } if *color != tokens.theme.color.shadow => {
+                Some((*icon, *color))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        icon_ops
+            .iter()
+            .any(|(icon, color)| *icon == glaze_ui::icons::Icon::Bluetooth
+                && *color == tokens.theme.color.label),
+        "Bluetooth must draw monochrome kit Bluetooth icon, got {icon_ops:?}"
+    );
+    assert!(
+        icon_ops
+            .iter()
+            .any(|(icon, color)| matches!(icon, glaze_ui::icons::Icon::Path(p) if p.name == "glaze-tray-shield-alert")
+                && *color == tokens.theme.color.warning),
+        "Windows Security with warning badge must draw warning-tinted shield-alert icon, got {icon_ops:?}"
+    );
+    let image_count = frame
+        .list
+        .ops
+        .iter()
+        .filter(|op| matches!(op, Op::Image { .. }))
+        .count();
+    assert_eq!(
+        image_count, 1,
+        "only the unidentified third-party app should draw as a bitmap Op::Image"
+    );
+}
+
 /// Renders the owner's exact top bar layout at 100% and 150% into `GLAZE_OWNER_SHOTS=<dir>`.
 #[test]
 #[ignore = "writes images: GLAZE_OWNER_SHOTS=<dir>"]

@@ -14,6 +14,7 @@ mod styling;
 mod studio_labels;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tray_icons;
 mod tray_menu;
 pub(crate) mod view;
 
