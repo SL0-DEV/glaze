@@ -1,10 +1,6 @@
-//! The mixer: the output devices (switching the default one only with
-//! `audio.switchOutput`, which uses an undocumented interface), the master volume, and every
-//! app playing on the default output with its own volume and mute (the `mixer` lane, which
-//! reports sessions coming, going and changing).
-//!
-//! On the kit: outputs as rows, the master volume in a Control Center card, the apps in a
-//! scroll view (only the apps scroll; the footer stays put).
+//! The volume mixer: unified Sound header, output devices in a grouped card (switching the
+//! default requires `audio.switchOutput`, else Sound settings), master volume in a slider card
+//! with live percentage, and per-app sliders in a scrollable card with type-to-filter.
 
 use std::time::Instant;
 
@@ -17,12 +13,17 @@ use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, Frame, HitId, Lead, ListRow, Op, Rect, Scroll, TextRole};
 
-use super::kit::{Kit, footer, slider_card, slider_card_height, volume_icon};
+use super::filter::TypeFilter;
+use super::kit::{
+    CARD_INSET, Kit, device_icon, footer, header, header_button, list_card, row_separator,
+    slider_card_height, slider_card_labeled, volume_icon,
+};
 use super::{Cx, Effect, LIST, Panel, Reply};
 
 const MASTER: HitId = 1;
 const MUTE: HitId = 2;
 const SETTINGS: HitId = 3;
+const CLEAR_FILTER: HitId = 4;
 /// Output devices: `DEVICES + index`.
 const DEVICES: HitId = 100;
 /// Sessions: a slider at `LIST + 2 * index`, its mute button at `+ 1`.
@@ -50,6 +51,8 @@ pub struct Mixer {
     error: Option<String>,
     dragging: bool,
     pending: Option<MixerState>,
+    /// Type-to-filter for long app lists.
+    filter: TypeFilter,
     /// The apps list's scroll position (only it scrolls).
     scroll: Scroll,
 }
@@ -60,8 +63,6 @@ impl Mixer {
         cx.lanes
             .mixer(move |lane| Reply::Mixer(lane.read(switchable)));
         Self {
-            // What was last shown, so a reopen keeps its layout (see `quick`); the endpoint
-            // (COM activation, tens of ms cold) is opened once on screen.
             state: LAST.with_borrow(|l| l.0.clone()),
             volume: LAST.with_borrow(|l| l.1),
             switchable,
@@ -69,6 +70,7 @@ impl Mixer {
             error: None,
             dragging: false,
             pending: None,
+            filter: TypeFilter::default(),
             scroll: Scroll::new(&cx.look.theme().motion),
         }
     }
@@ -83,6 +85,7 @@ impl Mixer {
             error: None,
             dragging: false,
             pending: None,
+            filter: TypeFilter::default(),
             scroll: Scroll::default(),
         }
     }
@@ -99,16 +102,32 @@ impl Mixer {
         Some((index, session))
     }
 
-    /// One app: its icon and name with a mute button, over its Control Center slider.
+    /// One app inside the Apps card: icon, name, live percentage, mute toggle, and slider.
     fn app(&self, f: &mut Frame, i: usize, session: &Session, rect: Rect) {
         let c = f.theme.color;
         let slider = SESSIONS + 2 * i as HitId;
-        let (head, bar) = rect.take_top(f.px(26.0), f.px(4.0));
+        let pad_x = f.px(8.0);
+        let inner = Rect {
+            left: rect.left + pad_x,
+            right: rect.right - pad_x,
+            top: rect.top + f.px(4.0),
+            bottom: rect.bottom - f.px(4.0),
+        };
+        let (head, bar) = inner.take_top(f.px(24.0), f.px(6.0));
         let (mute, head) = head.take_right(f.px(26.0), f.px(4.0));
         let level = if session.muted { 0.0 } else { session.level };
         let label = if session.muted { "Unmute" } else { "Mute" };
-        let icon = if session.muted { Icon::Mute } else { Icon::Speaker };
-        f.icon_button(slider + 1, mute, icon, 26.0, label, false);
+        let icon = volume_icon(level, session.muted);
+        header_button(f, slider + 1, mute, icon, 24.0, label, session.muted, true);
+        let pct = if session.muted {
+            "Muted".to_owned()
+        } else {
+            format!("{}%", (level * 100.0).round() as u32)
+        };
+        let pct_style = f.font(TextRole::Footnote);
+        let (pct_w, _) = f.text.measure(&pct, &pct_style);
+        let (pct_rect, head) = head.take_right((pct_w + f.px(4.0)).ceil(), f.px(6.0));
+        f.text_in(pct_rect, &pct, TextRole::Footnote, c.secondary, Align::End);
         let size = f.px(18.0);
         let (lead, name) = head.take_left(size, f.px(8.0));
         match self.icons.get(i).cloned().flatten() {
@@ -118,91 +137,142 @@ impl Mixer {
                 opacity: 1.0,
                 source: None,
             }),
-            None => f.icon(lead, Icon::Apps, 15.0, c.secondary),
+            None => f.icon(
+                lead,
+                if session.system { Icon::Controls } else { Icon::Apps },
+                15.0,
+                c.secondary,
+            ),
         }
         let ink = if session.active { c.label } else { c.secondary };
         f.text_in(name, &session.name, TextRole::Callout, ink, Align::Start);
-        f.slider(slider, bar, level, &session.name, Some(volume_icon(level, session.muted)));
+        f.slider(slider, bar, level, &session.name, Some(icon));
     }
 }
 
-/// An app's block: its name line and its slider, design px.
-const APP: f32 = 26.0 + 4.0 + 28.0;
-const APP_GAP: f32 = 12.0;
+/// An app's row block inside the Apps card: top/bottom pad + name line + slider, design px.
+const APP: f32 = 4.0 + 24.0 + 6.0 + 28.0 + 4.0;
+const APP_GAP: f32 = 6.0;
 
 impl Panel for Mixer {
     fn width(&self) -> f32 {
-        340.0
+        348.0
     }
 
     fn view(&self, kit: &mut Kit) {
         kit.frame(|f, area| {
-            let mut column = Stack::column(area, f.px(2.0));
-            f.section_header(column.next(f.px(24.0)), "Output", None);
-            match &self.state {
-                None => {
-                    let h = f.empty(column.rest(), None, "…", None);
-                    column.next(h);
-                }
-                Some(state) => {
-                    for (i, device) in state.devices.iter().enumerate() {
-                        let row = ListRow {
-                            id: DEVICES + i as HitId,
-                            lead: Lead::Badge(Icon::Speaker, device.default),
-                            title: &device.name,
-                            subtitle: None,
-                            accessory: if device.default {
-                                Accessory::Check
-                            } else {
-                                Accessory::None
-                            },
-                            selected: false,
-                            enabled: true,
-                        };
-                        let h = f.row_height(&row);
-                        f.row(&row, column.next(h));
-                    }
-                }
-            }
-            column.space(f.px(8.0));
+            let c = f.theme.color;
+            let mut column = Stack::column(area, f.px(8.0));
+            header(f, &mut column, "Sound", &[]);
+            self.filter.view(f, &mut column, CLEAR_FILTER);
+
             if let Some(volume) = self.volume {
                 let level = if volume.muted { 0.0 } else { volume.level };
                 let label = if volume.muted { "Unmute" } else { "Mute" };
-                let icon = if volume.muted { Icon::Mute } else { Icon::Speaker };
+                let icon = volume_icon(level, volume.muted);
+                let pct = if volume.muted {
+                    "Muted".to_owned()
+                } else {
+                    format!("{}%", (level * 100.0).round() as u32)
+                };
                 let h = slider_card_height(f);
-                slider_card(
+                slider_card_labeled(
                     f,
                     column.next(h),
-                    "Volume",
-                    &[(MUTE, icon, label)],
-                    (MASTER, level, "Volume", volume_icon(level, volume.muted)),
+                    "Master volume",
+                    Some(&pct),
+                    &[(MUTE, icon, label, volume.muted)],
+                    (MASTER, level, "Volume", icon),
                 );
             }
+
+            // Output devices inside a concentric grouped card.
+            f.section_header(column.next(f.px(22.0)), "Output", None);
+            match &self.state {
+                None => {
+                    let h = f.empty(column.rest(), Some(Icon::Speaker), "Loading audio devices…", None);
+                    column.next(h);
+                }
+                Some(state) if state.devices.is_empty() => {
+                    let h = f.empty(column.rest(), Some(Icon::Mute), "No output devices", None);
+                    column.next(h);
+                }
+                Some(state) => {
+                    let row_h = f.px(f.theme.metrics.row_single);
+                    let total = state.devices.len() as f32 * row_h;
+                    list_card(f, &mut column, total, |f, inner| {
+                        let mut rows = Stack::column(inner, 0.0);
+                        for (i, device) in state.devices.iter().enumerate() {
+                            let rect = rows.next(row_h);
+                            if i > 0 {
+                                row_separator(f, inner, rect.top);
+                            }
+                            let row = ListRow {
+                                id: DEVICES + i as HitId,
+                                lead: Lead::Badge(device_icon(&device.name), device.default),
+                                title: &device.name,
+                                subtitle: None,
+                                accessory: if device.default {
+                                    Accessory::Check
+                                } else {
+                                    Accessory::None
+                                },
+                                selected: false,
+                                enabled: true,
+                            };
+                            f.row(&row, rect);
+                        }
+                    });
+                }
+            }
+
             let sessions = self.state.as_ref().map_or(&[][..], |s| &s.sessions[..]);
-            // The footer's room is kept; the apps get the rest, in a scroll view.
-            let footer_h = f.px(9.0) + f.px(f.theme.metrics.row_single) + f.px(2.0);
-            let error_h = self.error.as_ref().map_or(0.0, |_| 2.0 * f.line(TextRole::Footnote));
+            let filtered: Vec<(usize, &Session)> = sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| self.filter.matches(&s.name))
+                .collect();
+            let footer_h = f.px(9.0) + f.px(f.theme.metrics.row_single) + f.px(8.0);
+            let error_h = self
+                .error
+                .as_ref()
+                .map_or(0.0, |_| 2.0 * f.line(TextRole::Footnote) + f.px(8.0));
             if !sessions.is_empty() {
-                column.space(f.px(8.0));
-                f.section_header(column.next(f.px(24.0)), "Apps", None);
-                let (app, gap) = (f.px(APP), f.px(APP_GAP));
-                let n = sessions.len() as f32;
-                let content = n * app + (n - 1.0) * gap;
-                let room = (column.rest().height() - footer_h - error_h - f.px(4.0)).max(app);
-                let viewport = column.next(content.min(room));
-                let width = viewport.width();
-                f.scroll(viewport, &self.scroll, Instant::now(), |f, at| {
-                    let mut list = Stack::column(Rect::new(at.x, at.y, width, content), gap);
-                    for (i, session) in sessions.iter().enumerate() {
-                        self.app(f, i, session, list.next(app));
-                    }
-                    content
-                });
+                f.section_header(column.next(f.px(22.0)), "Apps", None);
+                if filtered.is_empty() {
+                    let h = f.empty(
+                        column.rest(),
+                        Some(Icon::Search),
+                        "No matching apps",
+                        Some("Press Escape to clear the filter."),
+                    );
+                    column.next(h);
+                } else {
+                    let (app, gap, inset) = (f.px(APP), f.px(APP_GAP), f.px(CARD_INSET));
+                    let n = filtered.len() as f32;
+                    let content = n * app + (n - 1.0) * gap + 2.0 * inset;
+                    let room = (column.rest().height() - footer_h - error_h).max(app + 2.0 * inset);
+                    let viewport = column.next(content.min(room));
+                    let width = viewport.width();
+                    f.scroll(viewport, &self.scroll, Instant::now(), |f, at| {
+                        let card = Rect::new(at.x, at.y, width, content);
+                        f.fill(card, f.px(f.theme.radius.card), c.card);
+                        let inner = card.inflate(-inset);
+                        let mut list = Stack::column(inner, gap);
+                        for (pos, &(idx, session)) in filtered.iter().enumerate() {
+                            let rect = list.next(app);
+                            if pos > 0 {
+                                row_separator(f, inner, rect.top - gap / 2.0);
+                            }
+                            self.app(f, idx, session, rect);
+                        }
+                        content
+                    });
+                }
             }
             if let Some(error) = &self.error {
                 let at = column.next(error_h);
-                let c = f.theme.color;
-                f.paragraph(at.left, at.top, at.width(), error, TextRole::Footnote, c.secondary, 2);
+                f.paragraph(at.left, at.top, at.width(), error, TextRole::Footnote, c.destructive, 2);
             }
             footer(f, &mut column, SETTINGS, "Sound settings");
             area.top + column.used()
@@ -211,6 +281,11 @@ impl Panel for Mixer {
 
     fn activate(&mut self, id: HitId, cx: &mut Cx) -> Effect {
         self.error = None;
+        if id == CLEAR_FILTER {
+            self.filter.clear();
+            self.scroll.reset();
+            return Effect::Redraw;
+        }
         match id {
             MUTE => {
                 let muted = self.volume.is_some_and(|v| v.muted);
@@ -305,6 +380,10 @@ impl Panel for Mixer {
             self.scroll.page(key == VK_NEXT.0, Instant::now());
             return Some(Effect::Redraw);
         }
+        if self.filter.on_key(key) {
+            self.scroll.reset();
+            return Some(Effect::Redraw);
+        }
         None
     }
 
@@ -324,9 +403,11 @@ impl Panel for Mixer {
                     .iter()
                     .map(|s| cx.image(s.icon.as_deref()))
                     .collect();
-                // A remembered list redraws when only its icons came.
                 let changed = self.state.as_ref() != Some(state)
-                    || icons.iter().map(Option::is_some).ne(self.icons.iter().map(Option::is_some));
+                    || icons
+                        .iter()
+                        .map(Option::is_some)
+                        .ne(self.icons.iter().map(Option::is_some));
                 self.icons = icons;
                 self.state = Some(state.clone());
                 changed
