@@ -377,8 +377,8 @@ on the face:
   fills each missing one with its `default` (`Manifest::with_defaults`). When only the options
   change, the shell sends `HostMsg::Options` and the plugin gets **`event::options(face-open)`**
   with all of them, live: the face stays open at its size, and a plugin just redraws it.
-- **Edited from the widget**: right-click a plugin widget, choose **Options…**, and a kit menu
-  built from the schema opens on the widget (`crates/shell/src/widgets/plugin_options.rs`):
+- **Edited from the widget**: right-click a plugin widget, and its widget menu (docs/widgets.md,
+  "The widget menu") lists rows built from the schema (`crates/shell/src/widgets/plugin_options.rs`):
   toggles are check rows, choices radio rows, numbers a few presets between `min` and `max`.
   Text options are edited in Studio. A choice is checked against the schema, saved to
   `widgets.json` and sent at once.
