@@ -225,7 +225,11 @@ fn add_icon(hwnd: HWND) {
     set_tip(&mut nid, &tooltip());
     // SAFETY: `nid` is fully initialized and outlives the calls.
     unsafe {
-        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+        // "TaskbarCreated" also arrives when Glaze's own tray host takes over or hands back
+        // while the icon is still registered. A tray refuses a second add, so refresh it then.
+        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
+            && !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+        {
             log::warn!("could not add the tray icon (is Explorer running?)");
             return;
         }
