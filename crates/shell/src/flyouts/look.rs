@@ -278,14 +278,24 @@ impl Look {
                     glass
                 }
             });
-        let radius = glaze_ui::WINDOW_CORNER_RADIUS;
+        let radius = bar
+            .radius
+            .or(appearance.radius)
+            .unwrap_or(tokens.theme.radius.surface);
+        let card_min = match kit {
+            Style::OneUi => 16.0,
+            Style::Liquid => 10.0,
+            Style::Mono => 8.0,
+            Style::Solid => 6.0,
+            Style::Fluent => 4.0,
+        };
         let mut resolved = tokens.theme.clone();
         resolved.glass = glass;
         if appearance.tint.is_some() || appearance.opacity.is_some() || tokens.fill.is_some() {
             resolved.color.surface = fill;
         }
         resolved.radius.surface = radius;
-        resolved.radius.card = Radii::concentric(radius, resolved.metrics.pad, 6.0);
+        resolved.radius.card = Radii::concentric(radius, resolved.metrics.pad, card_min);
         resolved.font.family = tokens.font.family.clone();
         if let Some(weight) = bar.font.weight {
             for role in &mut resolved.font.roles {
@@ -349,7 +359,7 @@ impl Look {
 
     /// The kit's theme for the flyouts (docs/ui.md "The kit"): the bar's style (the same as the
     /// bar's own, see bars/look.rs), the ink the scheme, and the accent carries over. The body's
-    /// outer radius follows Windows' top-level geometry.
+    /// radius follows the style's token (or explicit look radius), with concentric cards inside it.
     pub fn theme(&self) -> Theme {
         self.resolved.clone()
     }
@@ -357,7 +367,9 @@ impl Look {
     /// Menus share the active family, font, colors and material with the panels.
     pub fn menu_tokens(&self) -> glaze_ui::Tokens {
         glaze_ui::Tokens {
-            radius: glaze_ui::WINDOW_CORNER_RADIUS,
+            radius: self.menu_radius.unwrap_or_else(|| {
+                Radii::concentric(self.radius, 8.0, glaze_ui::WINDOW_CORNER_RADIUS)
+            }),
             icons: self.icons.clone(),
             icon_set: Some(self.resolved.icons.clone()),
             scale: self.scale,
