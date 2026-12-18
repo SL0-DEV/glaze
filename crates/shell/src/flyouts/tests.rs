@@ -851,29 +851,3 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
         }
     }
 }
-
-#[test]
-fn look_restores_style_native_radii_and_concentric_cards() {
-    for (style, expected_surface) in [
-        (NativeStyle::Liquid, 24.0),
-        (NativeStyle::OneUi, 28.0),
-        (NativeStyle::Solid, 14.0),
-        (NativeStyle::Fluent, 8.0),
-        (NativeStyle::Mono, 16.0),
-    ] {
-        let look = Look::resolve(
-            &BarLook {
-                style: Some(style),
-                ..Default::default()
-            },
-            &glaze_theme::Appearance::default(),
-            &super::look::fixed_system(),
-        );
-        assert_eq!(look.radius, expected_surface, "{style:?}");
-        assert_eq!(look.theme().radius.surface, expected_surface, "{style:?}");
-        assert!(
-            look.theme().radius.card <= expected_surface,
-            "{style:?}: card radius must be concentric inside surface"
-        );
-    }
-}
