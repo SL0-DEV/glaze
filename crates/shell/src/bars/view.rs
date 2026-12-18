@@ -553,6 +553,70 @@ fn contents(
                 c.min_width = px(64.0).min(c.width);
             }
         }
+        Module::Window => {
+            if !model.window_title.is_empty() {
+                let has_app = if kind == BarKind::Top {
+                    config.top.left.iter()
+                        .chain(&config.top.center)
+                        .chain(&config.top.right)
+                        .any(|m| *m == ModuleRef::Builtin(Module::App))
+                } else {
+                    config.dock.left.iter()
+                        .chain(&config.dock.right)
+                        .any(|m| *m == ModuleRef::Builtin(Module::App))
+                };
+                add(model.window_title.clone(), Glyph::None, target, ui, images);
+                if let Some(c) = output.last_mut() {
+                    if !explicit_color && has_app {
+                        c.color = theme.color.secondary;
+                    }
+                    c.flexible = true;
+                    c.min_width = px(72.0).min(c.width);
+                }
+            }
+        }
+        Module::NetworkSpeed => {
+            if let Some(speed) = &model.network_speed {
+                let down = network::format_rate(speed.down_bps);
+                let up = network::format_rate(speed.up_bps);
+                let text = format!("↓ {down} · ↑ {up}");
+                let spans = if !explicit_color {
+                    vec![
+                        Span {
+                            text: "↓ ".into(),
+                            color: theme.color.secondary,
+                            weight: (!explicit_weight).then_some(400),
+                        },
+                        Span {
+                            text: down,
+                            color: if speed.down_bps > 0 { color } else { theme.color.secondary },
+                            weight: (!explicit_weight).then_some(if speed.down_bps > 0 { 500 } else { 400 }),
+                        },
+                        Span {
+                            text: " · ".into(),
+                            color: theme.color.tertiary,
+                            weight: None,
+                        },
+                        Span {
+                            text: "↑ ".into(),
+                            color: theme.color.secondary,
+                            weight: (!explicit_weight).then_some(400),
+                        },
+                        Span {
+                            text: up,
+                            color: if speed.up_bps > 0 { color } else { theme.color.secondary },
+                            weight: (!explicit_weight).then_some(if speed.up_bps > 0 { 500 } else { 400 }),
+                        },
+                    ]
+                } else {
+                    vec![]
+                };
+                add(text, Glyph::None, target, ui, images);
+                if let Some(c) = output.last_mut() {
+                    c.spans = spans;
+                }
+            }
+        }
         Module::Clock => {
             let cfg = if kind == BarKind::Top {
                 &config.top.clock
@@ -809,7 +873,24 @@ fn contents(
                 }
                 _ => None,
             },
-            Module::App => Some(model.app_name.clone()),
+            Module::App => Some(
+                if !model.window_title.is_empty()
+                    && !model.window_title.eq_ignore_ascii_case(&model.app_name)
+                {
+                    format!("{} — {}", model.app_name, model.window_title)
+                } else {
+                    model.app_name.clone()
+                },
+            ),
+            Module::Window => (!model.window_title.is_empty())
+                .then(|| model.window_title.clone()),
+            Module::NetworkSpeed => model.network_speed.as_ref().map(|s| {
+                format!(
+                    "Download {} · Upload {} · click for network",
+                    network::format_rate(s.down_bps),
+                    network::format_rate(s.up_bps),
+                )
+            }),
             Module::Clock => {
                 let full = glaze_bars::clock::format(
                     &glaze_bars::config::ClockConfig {
@@ -1777,7 +1858,7 @@ pub(super) fn dock_with_drag(
             },
             |r| f.px(r),
         );
-        let wash = if taskbar {
+        let wash = if taskbar && !(d.indicator != IndicatorStyle::None && edge_pad <= px(8.0)) {
             rect.inflate(f.px(3.0))
         } else {
             rect.inflate(f.px(2.0))
