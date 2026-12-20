@@ -2,7 +2,7 @@
 use super::*;
 use crate::flyouts::{build, look::Look};
 use glaze_integrations::{media, notifications};
-use glaze_ui::{Point, render};
+use glaze_ui::{Point, Ui, render};
 
 fn fixtures() -> Vec<(&'static str, Provider, Data)> {
     vec![
@@ -133,33 +133,10 @@ fn integration_panels_match_goldens_receive_clicks_and_have_no_idle_damage() {
     }
 }
 
-#[test]
-fn integration_bar_modules_match_their_golden_and_route_every_click() {
-    use crate::bars::{look, services::Model, view};
-    use glaze_bars::{BarsConfig, custom::Custom, wake::Waker};
-    STATE.with_borrow_mut(|s| {
-        s.config.notifications.enabled = true;
-        for (_, provider, data) in fixtures() {
-            s.fixtures.insert(
-                provider,
-                Snapshot {
-                    availability: Availability::Live,
-                    data: Some(data),
-                    ..Default::default()
-                },
-            );
-        }
-    });
-    let mut ui = Ui::new().unwrap();
-    let mut config=BarsConfig::parse(r#"{"top":{"left":[],"center":[],"right":["notifications","media"]}}"#).unwrap();
-    config.resolve(Vec::new);
-    let tokens = look::Tokens::resolve(
-        &config.top.look,
-        &glaze_theme::Appearance::default(),
-        &glaze_bars::accent::read(),
-    );
+fn bar_model() -> crate::bars::services::Model {
+    use glaze_bars::{custom::Custom, wake::Waker};
     let (tx, _) = std::sync::mpsc::channel();
-    let model = Model {
+    crate::bars::services::Model {
         foreground: None,
         app_name: String::new(),
         window_title: String::new(),
@@ -185,7 +162,152 @@ fn integration_bar_modules_match_their_golden_and_route_every_click() {
         clock: Default::default(),
         custom: Custom::new(Waker::new(tx, 0)),
         trash_full: false,
+    }
+}
+
+#[test]
+fn dock_notifications_follow_the_app_not_the_last_hit_or_a_sibling_profile() {
+    use crate::bars::{look, view};
+    use glaze_bars::apps::{Item, ItemWindow};
+    let mut ui = Ui::new().unwrap();
+    let mut config = glaze_bars::BarsConfig::parse(
+        r#"{"preset":"macos","dock":{"counter":true,"extras":["trash"]}}"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.dock.look,
+        &glaze_theme::Appearance::default(),
+        &glaze_bars::accent::read(),
+    );
+    let app = Item {
+        key: "pin:work".into(),
+        name: "Work".into(),
+        path: "work.lnk".into(),
+        icon: None,
+        pinned: true,
+        aumid: Some("app.work".into()),
+        exe: Some("browser.exe".into()),
+        windows: [1, 2]
+            .map(|hwnd| ItemWindow {
+                hwnd,
+                title: String::new(),
+                active: false,
+                minimized: false,
+                attention: false,
+            })
+            .to_vec(),
     };
+    let other = Item {
+        key: "app:personal".into(),
+        name: "Personal".into(),
+        aumid: Some("app.personal".into()),
+        path: "personal.lnk".into(),
+        pinned: false,
+        windows: vec![],
+        ..app.clone()
+    };
+    let apps = [app, other];
+    let set = |availability, counts| {
+        STATE.with_borrow_mut(|s| {
+            s.config.notifications.enabled = true;
+            s.foreground_id = apps[0].aumid.clone();
+            s.fixtures.insert(
+                Provider::Notifications,
+                Snapshot {
+                    availability,
+                    data: Some(Data::Notifications(notifications::Snapshot {
+                        counts,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            );
+        })
+    };
+    let mut draw = || {
+        view::dock(
+            &config,
+            &bar_model(),
+            &apps,
+            &tokens,
+            1.0,
+            (1600, 120),
+            &[],
+            &[],
+            &mut ui,
+            &mut view::Images::default(),
+            None,
+        )
+    };
+    let counts = BTreeMap::from([("APP.Work".into(), 123)]);
+    set(Availability::Cached, counts.clone());
+    assert!(dock_badges(&apps).is_empty());
+    set(Availability::Live, counts);
+    assert_eq!(app_title("Work"), "Work · 123");
+    let split = Item {
+        key: "pin:work#2".into(),
+        ..apps[0].clone()
+    };
+    assert_eq!(
+        dock_badges(&[apps[0].clone(), split, apps[1].clone()]),
+        [123, 0, 0]
+    );
+    let frame = draw();
+    let labels: Vec<&str> = frame.list.hits.iter().map(|h| h.label.as_ref()).collect();
+    assert!(labels[0].contains("123 retained"), "{labels:?}");
+    assert!(labels[1..].iter().all(|label| !label.contains("retained")));
+    let has_text = |frame: &view::Frame, value: &str| {
+        frame
+            .list
+            .ops
+            .iter()
+            .any(|op| matches!(op, glaze_ui::Op::Text { text, .. } if text.as_ref() == value))
+    };
+    assert!(has_text(&frame, "99+"));
+    assert!(!has_text(&frame, "2"));
+    set(Availability::Live, BTreeMap::new());
+    let cleared = draw();
+    assert!(!has_text(&cleared, "99+"));
+    assert!(has_text(&cleared, "2"));
+    assert_eq!(app_title("Work"), "Work");
+    assert!(
+        cleared
+            .list
+            .hits
+            .iter()
+            .all(|hit| !hit.label.contains("retained"))
+    );
+}
+
+#[test]
+fn integration_bar_modules_match_their_golden_and_route_every_click() {
+    use crate::bars::{look, view};
+    use glaze_bars::BarsConfig;
+    STATE.with_borrow_mut(|s| {
+        s.config.notifications.enabled = true;
+        for (_, provider, data) in fixtures() {
+            s.fixtures.insert(
+                provider,
+                Snapshot {
+                    availability: Availability::Live,
+                    data: Some(data),
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    let mut ui = Ui::new().unwrap();
+    let mut config =
+        BarsConfig::parse(r#"{"top":{"left":[],"center":[],"right":["notifications","media"]}}"#)
+            .unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(
+        &config.top.look,
+        &glaze_theme::Appearance::default(),
+        &glaze_bars::accent::read(),
+    );
+    let model = bar_model();
     let mut images = view::Images::default();
     let frame = view::top(
         1600,

@@ -191,8 +191,6 @@ enum Glyph {
     Icon(Icon),
     /// A bitmap at its exact device size (tray icons, app icons, icon packs).
     Image(Arc<Image>),
-    /// A glyph of the system icon font that an integration names.
-    Font(&'static str),
     /// A short text icon (an emoji from a custom module), drawn in colour.
     Emoji(String),
 }
@@ -612,19 +610,12 @@ fn contents(
         }
         return output;
     };
-    // Notifications renders its kit bell and compact count badge directly below, using the
-    // integration provider's live count when enabled instead of falling back to plain font text.
-    if *builtin != Module::Notifications
-        && let Some((label, glyph)) = crate::integrations::bar_content(module)
-    {
-        if !label.is_empty() {
-            add(label, Glyph::Font(glyph), target, ui, images);
-            if let Some(c) = output.last_mut() {
-                c.tooltip = Some(c.text.clone());
-            }
-        }
-        return output;
-    }
+    // The bell and its tooltip should describe the same snapshot.
+    let notif_count = if *builtin == Module::Notifications {
+        crate::integrations::notification_count().or(model.notifications)
+    } else {
+        None
+    };
     let icon = |ui: &Ui, images: &mut Images| {
         module_icon(*builtin, model).map_or(Glyph::None, |icon| {
             themed(icon, color, icon_px, ui, images, false)
@@ -951,9 +942,6 @@ fn contents(
         }
         Module::Notifications => {
             let glyph = icon(ui, images);
-            let notif_count = crate::integrations::bar_content(module)
-                .and_then(|(label, _)| label.parse::<usize>().ok())
-                .or(model.notifications);
             let count = notif_count
                 .filter(|&n| n > 0)
                 .map_or_else(String::new, |n| {
@@ -1094,9 +1082,6 @@ fn contents(
                 })
             }
             Module::Notifications => {
-                let notif_count = crate::integrations::bar_content(module)
-                    .and_then(|(label, _)| label.parse::<usize>().ok())
-                    .or(model.notifications);
                 Some(match notif_count {
                     Some(n) if n > 0 => format!(
                         "{n} notification{} (Win+N)",
@@ -1335,16 +1320,6 @@ fn item(
                 image: image.clone(),
                 opacity: 1.0,
                 source: None,
-            });
-        }
-        Glyph::Font(glyph) => {
-            let style = TextStyle::new(&glaze_ui::icons::system_family(f.text), icon_px);
-            let (w, h) = f.text.measure(glyph, &style);
-            f.push(Op::Text {
-                rect: glyph_rect.place(w, h, Align::Center, Align::Center),
-                text: (*glyph).into(),
-                style,
-                color: glyph_ink,
             });
         }
         Glyph::Emoji(emoji) => {
@@ -2186,7 +2161,7 @@ pub(super) fn dock_with_drag(
             .map_or(f32::from(state == State::Pressed), |v| v.1.clamp(0.0, 1.0));
         1.0 - 0.28 * press
     };
-    let mut badges = Vec::new();
+    let badges = crate::integrations::dock_badges(apps);
     for (i, app) in apps.iter().enumerate() {
         let (factor, shift) = zoomed(i);
         let a = along_at(i, shift);
@@ -2379,7 +2354,22 @@ pub(super) fn dock_with_drag(
             };
             f.fill(dot, radius, color);
         }
-        if d.counter && app.windows.len() > 1 && !dragged {
+        let notifications = badges.get(i).copied().unwrap_or_default();
+        let badge_label;
+        let label = if notifications > 0 {
+            if !dragged {
+                notification_badge(&mut f, shown, notifications, fade, dimensions);
+            }
+            badge_label = format!(
+                "{} · {notifications} retained Windows notification{}",
+                app.name,
+                if notifications == 1 { "" } else { "s" }
+            );
+            &badge_label
+        } else {
+            &app.name
+        };
+        if notifications == 0 && d.counter && app.windows.len() > 1 && !dragged {
             let count = app.windows.len().min(99).to_string();
             let badge_style = f.font(TextRole::Caption);
             let badge_w = (f.text.measure(&count, &badge_style).0 + f.px(12.0)).max(f.px(18.0));
@@ -2393,11 +2383,10 @@ pub(super) fn dock_with_drag(
             id,
             rect.union(icon_rect),
             Role::Button,
-            &app.name,
+            label,
             true,
             None,
         );
-        badges.push((i, icon_rect));
     }
     // Live pin-drag insertion bar between dock pins (only while actively dragging).
     let mut drag_at_split = false;
@@ -2536,11 +2525,7 @@ pub(super) fn dock_with_drag(
         f.focus_ring(id, wash, radius);
         f.hit(id, rect, Role::Button, label, true, None);
     }
-    let mut list = f.list;
-    for (i, icon_rect) in badges {
-        crate::integrations::dock_badge(&mut list, ui, &apps[i], icon_rect, scale);
-    }
-    let mut frame = out.finish(list, dimensions);
+    let mut frame = out.finish(f.list, dimensions);
     frame.rest = rest;
     let outset = tokens.shadow_outset(scale);
     if outset > 0.0 {
@@ -2589,6 +2574,31 @@ fn fit(image: &Image, slot: Rect) -> Rect {
         Align::Center,
         Align::Center,
     )
+}
+
+fn notification_badge(f: &mut kit::Frame, icon: Rect, count: usize, fade: f32, size: (u32, u32)) {
+    let text = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let style = TextStyle::new("Segoe UI", f.px(10.0));
+    let (w, h) = f.text.measure(&text, &style);
+    let height = f.px(16.0);
+    let width = height.max((w + f.px(6.0)).ceil());
+    let rect = Rect::new(
+        (icon.right + f.px(2.0) - width).clamp(0.0, (size.0 as f32 - width).max(0.0)),
+        (icon.bottom - height).clamp(0.0, (size.1 as f32 - height).max(0.0)),
+        width,
+        height,
+    );
+    f.fill(rect, height / 2.0, Rgba::rgb8([207, 59, 68], fade));
+    f.push(Op::Text {
+        rect: rect.place(w, h, Align::Center, Align::Center),
+        text: text.into(),
+        style,
+        color: Rgba::rgb8([255, 255, 255], fade),
+    });
 }
 
 /// A hairline across the dock at `at` along it, from `from` to `to` across.

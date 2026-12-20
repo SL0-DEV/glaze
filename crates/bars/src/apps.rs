@@ -91,53 +91,9 @@ pub fn group_key(window: &AppWindow) -> String {
     }
 }
 
-/// What identifies an app's executable across its updates: the path, lowercase, with a
-/// Squirrel or Phoenix version folder folded away (`…\Discord\app-1.0.9188\Discord.exe` is
-/// `…\discord\discord.exe`), which is also what its shortcut starts ([`squirrel_target`]).
-pub fn exe_identity(exe: &str) -> String {
-    let exe = exe.to_lowercase().replace('/', "\\");
-    let parts: Vec<&str> = exe.rsplitn(3, '\\').collect();
-    match parts.as_slice() {
-        [file, version, root]
-            if version.starts_with("app-")
-                || version.strip_prefix("phoenix-").is_some_and(|v| {
-                    v.starts_with(|c: char| c.is_ascii_digit())
-                        && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-                }) => format!("{root}\\{file}"),
-        _ => exe,
-    }
-}
-
-/// The app a Squirrel shortcut starts (Discord, Slack, Teams classic): its target is
-/// `…\Update.exe` with `--processStart "Discord.exe"`, which runs `…\app-<version>\Discord.exe`.
-/// Returns that app's [`exe_identity`] (`…\discord.exe`), or `None` for any other shortcut.
-pub fn squirrel_target(target: &str, args: &str) -> Option<String> {
-    let (dir, file) = target.rsplit_once(['\\', '/'])?;
-    if !file.eq_ignore_ascii_case("update.exe") {
-        return None;
-    }
-    let lower = args.to_lowercase();
-    let at = lower.find("--processstart")? + "--processstart".len();
-    let rest = args[at..].trim_start_matches(['=', ' ']);
-    let name = match rest.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next()?,
-        None => rest.split_whitespace().next()?,
-    };
-    (!name.is_empty()).then(|| format!("{dir}\\{name}").to_lowercase())
-}
-
-/// The AUMID Squirrel registers for an app installed in `…\<Name>\` (Discord, Slack, Teams
-/// classic): `com.squirrel.<name>.<name>`, lowercase. Its toasts carry it even while the app
-/// runs only in the tray, with no window to read an AUMID from.
-pub fn squirrel_aumid(exe: &str) -> Option<String> {
-    let identity = exe_identity(exe);
-    let mut dirs = identity.rsplit('\\').skip(1);
-    let name = match dirs.next()? {
-        // Teams classic runs from `…\Microsoft\Teams\current\Teams.exe`.
-        "current" => dirs.next()?,
-        name => name,
-    };
-    (!name.is_empty() && !name.contains(':')).then(|| format!("com.squirrel.{name}.{name}"))
+/// Preserve every directory. Different installations can share an executable name.
+fn exe_identity(exe: &str) -> String {
+    exe.to_lowercase().replace('/', "\\")
 }
 
 /// Groups windows given in z-order (top first); groups come in the order of their top window.
@@ -182,20 +138,10 @@ pub struct Pin {
 
 impl Pin {
     fn same_id(&self, group: &Group) -> bool {
-        let Some(id) = &self.aumid else { return false };
-        if let Some(window_id) = &group.aumid {
-            return id.eq_ignore_ascii_case(window_id);
-        }
-        // Some AppsFolder items have no target path. Only infer a Squirrel
-        // identity for a versioned install of the matching executable.
-        self.exe.is_none()
-            && group.exe.as_deref().is_some_and(|exe| {
-                let name = file_stem(exe);
-                id.eq_ignore_ascii_case(&format!("com.squirrel.{name}.{name}"))
-                    && !exe_identity(exe).eq_ignore_ascii_case(exe)
-                    && squirrel_aumid(exe)
-                        .is_some_and(|inferred| id.eq_ignore_ascii_case(&inferred))
-            })
+        self.aumid
+            .as_ref()
+            .zip(group.aumid.as_ref())
+            .is_some_and(|(pin, window)| pin.eq_ignore_ascii_case(window))
     }
 }
 
@@ -279,35 +225,29 @@ pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: Vie
         .iter()
         .map(|app| pins.iter().position(|p| p.same_id(&app.group)))
         .collect();
-    let exes: Vec<_> = running
+    let running_exes: Vec<_> = running
         .iter()
         .map(|a| a.group.exe.as_deref().map(exe_identity))
         .collect();
-    for (i, pin) in pins.iter().enumerate() {
-        let Some(exe) = pin.exe.as_deref().map(exe_identity) else {
+    let pin_exes: Vec<_> = pins
+        .iter()
+        .map(|p| p.exe.as_deref().map(exe_identity))
+        .collect();
+    for (j, exe) in running_exes.iter().enumerate() {
+        // Only a unique pin and a unique running group may match by path.
+        // Distinct IDs are opaque, even when one is a prefix of another.
+        if owners[j].is_some()
+            || exe.is_none()
+            || running_exes.iter().filter(|e| *e == exe).count() != 1
+        {
             continue;
-        };
-        let mut candidates = Vec::new();
-        for (j, app) in running.iter().enumerate() {
-            if owners[j].is_some() || exes[j].as_ref() != Some(&exe) {
-                continue;
-            }
-            if app.group.aumid.is_none() {
-                owners[j] = Some(i);
-            } else if pin.aumid.is_none() {
-                candidates.push(j);
-            }
         }
-        // A generic pin may claim one explicit identity. Prefer the base ID over
-        // its qualified children, then first-seen order (never current Z order).
-        if let Some(&j) = candidates.iter().min_by_key(|&&j| {
-            let key = &running[j].group.key;
-            let child = candidates.iter().any(|&k| {
-                key.strip_prefix(&running[k].group.key)
-                    .is_some_and(|suffix| suffix.starts_with('.'))
-            });
-            (child, order.iter().position(|k| k == key))
-        }) {
+        let mut candidates = pin_exes.iter().enumerate().filter(|(_, path)| *path == exe);
+        if let Some((i, _)) = candidates.next()
+            && candidates.next().is_none()
+            && !owners.contains(&Some(i))
+            && (pins[i].aumid.is_none() || running[j].group.aumid.is_none())
+        {
             owners[j] = Some(i);
         }
     }
@@ -327,12 +267,7 @@ pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: Vie
                 icon: pin.icon.clone().or_else(|| owned.iter().find_map(|app| app.icon.clone())),
                 pinned: true,
                 windows: windows_of(&owned),
-                // A Squirrel pin (`Update.exe --processStart Discord.exe`) has no AUMID of its
-                // own; its windows' is what notifications and badges key by.
-                aumid: pin
-                    .aumid
-                    .clone()
-                    .or_else(|| owned.iter().find_map(|app| app.group.aumid.clone())),
+                aumid: pin.aumid.clone().or_else(|| owned.iter().find_map(|app| app.group.aumid.clone())),
                 exe: pin
                     .exe
                     .clone()
@@ -376,6 +311,7 @@ pub fn file_stem(path: &str) -> String {
 /// The running apps, kept current by [`refresh`](Apps::refresh).
 #[derive(Default)]
 pub struct Apps {
+    resolver: crate::identity::Resolver,
     pub groups: Vec<Group>,
     /// First-seen order of the groups (see [`update_order`]).
     pub order: Vec<String>,
@@ -393,9 +329,15 @@ impl Apps {
                 let (facts, pid) = facts(hwnd, ours);
                 taskbar_eligible(&facts).then(|| {
                     let process = seen.entry(pid).or_insert_with(|| {
-                        self.processes.remove(&pid).unwrap_or_else(|| process_identity(pid))
+                        self.processes.remove(&pid).unwrap_or_else(|| {
+                            let mut process = process_identity(pid);
+                            if process.aumid.is_none() {
+                                process.aumid = self.resolver.process(pid);
+                            }
+                            process
+                        })
                     });
-                    read_window(hwnd, process)
+                    read_window(hwnd, process, &self.resolver)
                 })
             })
             .collect();
@@ -405,6 +347,25 @@ impl Apps {
         let changed = groups != self.groups;
         self.groups = groups;
         changed
+    }
+
+    /// A raw executable pin has no shortcut ID. The running process can publish a
+    /// different ID from Windows' best shortcut for the path. Never borrow the
+    /// window ID here, since it can belong to an individual profile or web app.
+    pub fn executable_id(&self, exe: &str) -> Option<&str> {
+        let mut matches = self.processes.values().filter(|p| {
+            p.exe
+                .as_deref()
+                .is_some_and(|path| path.eq_ignore_ascii_case(exe))
+        });
+        let first = matches.next()?.aumid.as_deref()?;
+        matches
+            .all(|p| {
+                p.aumid
+                    .as_deref()
+                    .is_some_and(|id| first.eq_ignore_ascii_case(id))
+            })
+            .then_some(first)
     }
 
     /// The group of `hwnd` (or of the window that owns it).
@@ -496,13 +457,19 @@ fn facts(hwnd: HWND, ours: u32) -> (Facts, u32) {
     }
 }
 
-fn read_window(hwnd: HWND, process: &ProcessIdentity) -> AppWindow {
+fn read_window(
+    hwnd: HWND,
+    process: &ProcessIdentity,
+    resolver: &crate::identity::Resolver,
+) -> AppWindow {
     AppWindow {
         hwnd: hwnd.0 as isize,
         title: window_title(hwnd),
         // SAFETY: a read-only query.
         minimized: unsafe { IsIconic(hwnd) }.as_bool(),
-        aumid: window_aumid(hwnd).or_else(|| process.aumid.clone()),
+        aumid: resolver.window(hwnd)
+            .or_else(|| window_aumid(hwnd))
+            .or_else(|| process.aumid.clone()),
         exe: process.exe.clone(),
         monitor: window_monitor(hwnd),
     }
@@ -646,6 +613,15 @@ mod tests {
     const FRAME_HOST: &str = r"c:\windows\system32\applicationframehost.exe";
 
     #[test]
+    fn different_installations_of_the_same_binary_do_not_share_an_identity() {
+        let windows = vec![
+            window(1, None, Some(r"C:\Tools\app-work\editor.exe")),
+            window(2, None, Some(r"C:\Tools\app-personal\editor.exe")),
+        ];
+        assert_eq!(group(windows).len(), 2);
+    }
+
+    #[test]
     fn groups_by_aumid_then_by_exe() {
         let groups = group(vec![
             window(1, None, Some(CHROME)),
@@ -784,65 +760,44 @@ mod tests {
         assert!(items.iter().all(|i| i.windows.is_empty()));
     }
 
-    /// Discord's pin is `Update.exe --processStart Discord.exe`; its windows run from a version
-    /// folder, some with the shortcut's AUMID and some without. All of them group under the pin.
     #[test]
-    fn squirrel_apps_group_with_their_pinned_shortcut() {
-        let root = r"c:\users\me\appdata\local\discord";
-        let pin_exe = squirrel_target(&format!(r"{root}\Update.exe"), r#"--processStart "Discord.exe""#);
-        assert_eq!(pin_exe.as_deref(), Some(r"c:\users\me\appdata\local\discord\discord.exe"));
-        assert_eq!(
-            squirrel_target(r"C:\Slack\Update.exe", "--processStart slack.exe --process-start-args x"),
-            Some(r"c:\slack\slack.exe".into())
-        );
-        assert_eq!(squirrel_target(r"C:\Tools\setup.exe", "--processStart a.exe"), None);
-        assert_eq!(squirrel_target(r"C:\X\Update.exe", "--check"), None);
-
-        let running_exe = format!(r"{root}\app-1.0.9188\Discord.exe");
-        let groups = group(vec![
-            window(20, Some("com.squirrel.Discord.Discord"), Some(running_exe.as_str())),
-            window(21, None, Some(running_exe.to_lowercase().as_str())),
-            window(22, None, Some(CHROME)),
-        ]);
-        let mut order = Vec::new();
-        update_order(&mut order, &groups);
-        let apps: Vec<Running> = groups.into_iter().map(|g| running(g, "x")).collect();
+    fn a_shell_pin_needs_no_executable_and_keeps_its_id_after_close() {
+        let apps = vec![running(
+            group(vec![window(
+                1,
+                Some("vendor.shell"),
+                Some(r"c:\app\host.exe"),
+            )])
+            .remove(0),
+            "Files",
+        )];
         let pins = [Pin {
-            path: r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Discord Inc\Discord.lnk".into(),
-            name: "Discord".into(),
-            exe: pin_exe,
-            ..Pin::default()
+            path: "Files.lnk".into(),
+            aumid: Some("Vendor.Shell".into()),
+            ..Default::default()
         }];
-        let items = dock_items(&pins, &apps, &order, View::default());
-        let summary: Vec<(&str, bool, usize)> =
-            items.iter().map(|i| (i.name.as_str(), i.pinned, i.windows.len())).collect();
-        assert_eq!(summary, [("Discord", true, 2), ("x", false, 1)]);
+        let items = dock_items(&pins, &apps, &[], View::default());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].windows[0].hwnd, 1);
+        let stopped = dock_items(&pins, &[], &[], View::default());
+        assert_eq!(stopped[0].aumid, items[0].aumid);
     }
 
     #[test]
-    fn discord_apps_folder_pin_claims_the_running_phoenix_executable() {
-        let exe = r"c:\users\me\appdata\local\discord\phoenix-2.0.101989\Discord.exe";
-        let pins = [Pin {
-            path: r"shell:AppsFolder\com.squirrel.Discord.Discord".into(),
-            aumid: Some("com.squirrel.Discord.Discord".into()),
-            exe: Some(r"c:\users\me\appdata\local\discord\discord.exe".into()),
-            ..Pin::default()
-        }];
-        let apps: Vec<_> = group(vec![window(1, None, Some(exe))])
-            .into_iter()
-            .map(|g| running(g, "Discord"))
-            .collect();
-        for pin in [
-            pins[0].clone(),
-            Pin {
-                exe: None,
-                ..pins[0].clone()
-            },
-        ] {
-            let items = dock_items(&[pin], &apps, &[], View::default());
-            assert_eq!(items.len(), 1);
-            assert_eq!(items[0].windows.len(), 1);
+    fn a_raw_executable_uses_a_shared_process_app_id_only_when_unambiguous() {
+        let mut apps = Apps::default();
+        for pid in [1, 2] {
+            apps.processes.insert(
+                pid,
+                ProcessIdentity {
+                    exe: Some(CHROME.into()),
+                    aumid: Some("browser".into()),
+                },
+            );
         }
+        assert_eq!(apps.executable_id(CHROME), Some("browser"));
+        apps.processes.get_mut(&2).unwrap().aumid = Some("other".into());
+        assert_eq!(apps.executable_id(CHROME), None);
     }
 
     #[test]
@@ -855,7 +810,7 @@ mod tests {
         .into_iter()
         .map(|g| running(g, "Browser"))
         .collect();
-        let pins = [
+        let mut pins = [
             Pin {
                 path: CHROME.into(),
                 exe: Some(CHROME.into()),
@@ -868,6 +823,11 @@ mod tests {
                 ..Pin::default()
             },
         ];
+        let ambiguous = dock_items(&pins, &apps, &[], View::default());
+        assert!(ambiguous[0].windows.is_empty());
+        assert_eq!(ambiguous[1].windows[0].hwnd, 1);
+        assert_eq!(ambiguous.len(), 4);
+        pins[0].aumid = Some("Browser".into());
         let items = dock_items(&pins, &apps, &[], View::default());
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].windows[0].hwnd, 3);
@@ -921,32 +881,20 @@ mod tests {
         );
     }
 
-    /// Notification badges key by AUMID: a grouped Squirrel pin carries its windows' one, and
-    /// with no window (tray only) the one Squirrel registers from its install folder.
     #[test]
-    fn grouped_squirrel_pins_keep_the_identity_their_notifications_use() {
-        let exe = r"c:\users\me\appdata\local\discord\app-1.0.9188\Discord.exe";
-        let groups = group(vec![window(20, Some("com.squirrel.Discord.Discord"), Some(exe))]);
-        let apps: Vec<Running> = groups.into_iter().map(|g| running(g, "Discord")).collect();
+    fn no_id_is_invented_for_a_lookalike_folder() {
+        let apps = vec![running(
+            group(vec![window(1, None, Some(r"c:\writer\app-1.0\writer.exe"))]).remove(0),
+            "Writer",
+        )];
         let pins = [Pin {
-            path: r"C:\Discord.lnk".into(),
-            exe: squirrel_target(r"c:\users\me\appdata\local\discord\Update.exe", "--processStart Discord.exe"),
-            ..Pin::default()
+            path: "Writer.lnk".into(),
+            aumid: Some("com.squirrel.writer.writer".into()),
+            ..Default::default()
         }];
         let items = dock_items(&pins, &apps, &[], View::default());
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].aumid.as_deref(), Some("com.squirrel.Discord.Discord"));
-        let tray_only = dock_items(&pins, &[], &[], View::default());
-        let id = tray_only[0].exe.as_deref().and_then(squirrel_aumid);
-        assert_eq!(id.as_deref(), Some("com.squirrel.discord.discord"));
-        assert_eq!(
-            squirrel_aumid(r"c:\users\me\appdata\local\slack\app-4.41.0\slack.exe").as_deref(),
-            Some("com.squirrel.slack.slack")
-        );
-        assert_eq!(
-            squirrel_aumid(r"c:\users\me\appdata\local\microsoft\teams\current\Teams.exe").as_deref(),
-            Some("com.squirrel.teams.teams")
-        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].aumid, None);
     }
 
     #[test]

@@ -416,11 +416,14 @@ subscriptions. User pause does not remove the user's taskbar.
 
 ## Dock behavior
 
-Pins come first. Running groups retain first-seen order. The dock uses the window's AppUserModelID,
-then its process package ID, then its executable path. Exact IDs take precedence over path matches.
-Profiles sharing a browser executable keep their own icons and launch shortcuts when Windows provides them.
+Pins come first. Running groups retain first-seen order. The dock asks the Windows shell for the
+AppUserModelID of each shortcut and each window, including shortcuts without a filesystem target.
+A direct executable pin can use a shared process AppUserModelID even when its windows have separate profile IDs.
+If the shell resolver is unavailable, the dock can still read shortcut and window properties and
+package identities. A missing ID allows an unambiguous full-path match. Different IDs stay separate.
+Profiles sharing an executable keep their own icons and launch shortcuts when Windows provides them.
 `running` accepts true, false or monitor. `split` makes one item per window. Pins default to Windows'
-pinned shortcuts, with Explorer when none exist. The icon worker resolves shortcuts, app names and icons.
+pinned shortcuts. The icon worker resolves shortcuts, app names and icons.
 
 - Left activates the most recent window, minimizes an already-active one and activates the next
   eligible window, or launches an app with no windows. Middle launches another instance. Wheel

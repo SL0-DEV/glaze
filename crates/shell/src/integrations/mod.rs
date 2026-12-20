@@ -12,8 +12,7 @@ mod tests;
 
 use glaze_bars::{Module, ModuleRef};
 use glaze_integrations::{Availability, Data, Hub, Lease, Provider, Snapshot, config::Config};
-use glaze_ui::FileWatch;
-use glaze_ui::{DisplayList, Op, Rect, Rgba, TextStyle, Ui};
+use glaze_ui::{FileWatch, Rect};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -187,14 +186,39 @@ pub fn fact(wparam: usize, lparam: isize) {
         media::changed(true);
     }
 }
-pub fn latest(provider: Provider) -> Option<Snapshot> {
-    STATE.with_borrow(|s| {
-        #[cfg(test)]
-        if let Some(state) = s.fixtures.get(&provider) {
-            return Some(state.clone());
+impl State {
+    fn live_notifications<T>(
+        &self,
+        read: impl FnOnce(&glaze_integrations::notifications::Snapshot) -> T,
+    ) -> Option<T> {
+        if !self.config.notifications.enabled {
+            return None;
         }
-        s.bars.get(&provider).map(Lease::snapshot)
-    })
+        let project = |snapshot: &Snapshot| match snapshot {
+            Snapshot {
+                availability: Availability::Live,
+                data: Some(Data::Notifications(n)),
+                ..
+            } => Some(read(n)),
+            _ => None,
+        };
+        #[cfg(test)]
+        if let Some(snapshot) = self.fixtures.get(&Provider::Notifications) {
+            return project(snapshot);
+        }
+        self.bars
+            .get(&Provider::Notifications)?
+            .with_snapshot(project)
+    }
+
+    fn app_id<'a>(&'a self, app: &'a glaze_bars::apps::Item) -> Option<&'a str> {
+        app.aumid.as_deref().or_else(|| {
+            let ids = &self.config.notifications.app_ids;
+            ids.get(&app.key)
+                .or_else(|| ids.get(&app.path.to_lowercase()))
+                .map(String::as_str)
+        })
+    }
 }
 
 /// Called by the shell after messages, before presenting. Reading unchanged cached state does no IO.
@@ -293,18 +317,13 @@ pub fn foreground(group: Option<&glaze_bars::apps::Group>) {
 }
 pub fn app_title(name: &str) -> String {
     let count = STATE.with_borrow(|s| {
-        s.foreground_id.as_ref().and_then(|id| {
-            s.bars
-                .get(&Provider::Notifications)
-                .map(Lease::snapshot)
-                .and_then(|snapshot| match snapshot {
-                    Snapshot {
-                        availability: Availability::Live,
-                        data: Some(Data::Notifications(n)),
-                        ..
-                    } => n.counts.get(id).copied(),
-                    _ => None,
-                })
+        let id = s.foreground_id.as_ref()?;
+        s.live_notifications(|n| {
+            n.counts
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(id))
+                .map(|(_, count)| count)
+                .sum::<usize>()
         })
     });
     match count {
@@ -312,36 +331,9 @@ pub fn app_title(name: &str) -> String {
         _ => name.into(),
     }
 }
-pub fn bar_content(module: &ModuleRef) -> Option<(String, &'static str)> {
-    let provider = provider(module)?;
-    if !provider.enabled(&config()) {
-        return if provider == Provider::Notifications {
-            None
-        } else {
-            Some((String::new(), ""))
-        };
-    }
-    let snapshot = latest(provider);
-    let live = snapshot
-        .as_ref()
-        .filter(|s| s.availability == Availability::Live);
-    let text = match live.and_then(|s| s.data.as_ref()) {
-        Some(Data::Notifications(s)) => format!("{}", s.cards.len()),
-        _ => match provider {
-            Provider::Notifications => "Notifications",
-            Provider::Media => "Media",
-            Provider::Calendar => "Calendar",
-        }
-        .into(),
-    };
-    Some((
-        text,
-        match provider {
-            Provider::Notifications => "\u{ea8f}",
-            Provider::Media => "\u{e768}",
-            Provider::Calendar => "\u{e787}",
-        },
-    ))
+
+pub fn notification_count() -> Option<usize> {
+    STATE.with_borrow(|s| s.live_notifications(|n| n.cards.len()))
 }
 
 pub fn module_click(module: &ModuleRef, anchor: Rect, monitor: &glaze_desktop::Monitor) -> bool {
@@ -367,85 +359,35 @@ pub fn notification_center(cx: &mut crate::flyouts::Cx) -> Box<dyn crate::flyout
     Box::new(panels::NotificationCenter::new(cx))
 }
 
-pub fn dock_badge(
-    list: &mut DisplayList,
-    ui: &mut Ui,
-    app: &glaze_bars::apps::Item,
-    icon: Rect,
-    scale: f32,
-) {
-    let Some(state) =
-        latest(Provider::Notifications).filter(|s| s.availability == Availability::Live)
-    else {
-        return;
-    };
-    let Some(Data::Notifications(state)) = state.data else {
-        return;
-    };
-    // The item's AUMID (grouping's identity), else Squirrel's from its exe (Discord, Slack and
-    // Teams classic in the tray), matched as Windows does: case-insensitively.
-    let ids: Vec<String> = app_id(app)
-        .into_iter()
-        .chain(app.exe.as_deref().and_then(glaze_bars::apps::squirrel_aumid))
-        .collect();
-    let count: usize = state
-        .counts
-        .iter()
-        .filter(|(key, _)| ids.iter().any(|id| id.eq_ignore_ascii_case(key)))
-        .map(|(_, n)| *n)
-        .sum();
-    if count == 0 {
-        return;
-    }
-    if let Some(hit) = list.hits.last_mut() {
-        hit.label = format!(
-            "{} · {count} retained Windows notification{}",
-            hit.label,
-            if count == 1 { "" } else { "s" }
-        )
-        .into();
-    }
-    let rect = Rect::new(
-        icon.right - 14.0 * scale,
-        icon.bottom - 16.0 * scale,
-        16.0 * scale,
-        16.0 * scale,
-    );
-    list.ops.push(Op::Fill {
-        rect,
-        radius: 8.0 * scale,
-        color: Rgba::rgb8([207, 59, 68], 1.0),
-    });
-    let text = count.min(99).to_string();
-    let style = TextStyle::new("Segoe UI", 10.0 * scale);
-    let (w, h) = ui.text.measure(&text, &style);
-    list.ops.push(Op::Text {
-        rect: Rect::new(
-            rect.left + (rect.width() - w) / 2.0,
-            rect.top + (rect.height() - h) / 2.0,
-            w,
-            h,
-        ),
-        text: text.into(),
-        style,
-        color: Rgba::rgb8([255, 255, 255], 1.0),
-    });
-}
-fn app_id(app: &glaze_bars::apps::Item) -> Option<String> {
-    app.aumid.clone().or_else(|| {
-        STATE.with_borrow(|s| {
-            s.config
-                .notifications
-                .app_ids
-                .get(&app.key)
-                .or_else(|| s.config.notifications.app_ids.get(&app.path.to_lowercase()))
-                .cloned()
+/// Use one live snapshot for the entire dock. A split app or an alias pin gets
+/// its retained notifications on the first tile only.
+pub fn dock_badges(apps: &[glaze_bars::apps::Item]) -> Vec<usize> {
+    STATE.with_borrow(|s| {
+        s.live_notifications(|n| {
+            if n.counts.is_empty() {
+                return Vec::new();
+            }
+            let ids: Vec<_> = apps.iter().map(|app| s.app_id(app)).collect();
+            let mut badges = vec![0; apps.len()];
+            for (key, count) in &n.counts {
+                if !key.is_empty()
+                    && let Some(index) = ids
+                        .iter()
+                        .position(|id| id.is_some_and(|id| id.eq_ignore_ascii_case(key)))
+                {
+                    badges[index] += count;
+                }
+            }
+            badges
         })
+        .unwrap_or_default()
     })
 }
 pub fn open_app(app: &glaze_bars::apps::Item, anchor: Rect, monitor: &glaze_desktop::Monitor) {
-    let id = app_id(app).unwrap_or_default();
-    STATE.with_borrow_mut(|s| s.app = Some((id, app.name.clone())));
+    STATE.with_borrow_mut(|s| {
+        let id = s.app_id(app).unwrap_or_default().to_owned();
+        s.app = Some((id, app.name.clone()));
+    });
     crate::flyouts::open(crate::flyouts::Kind::AppActions, anchor, monitor);
 }
 pub fn app_panel() -> Box<dyn crate::flyouts::Panel> {

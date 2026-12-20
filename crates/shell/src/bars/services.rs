@@ -481,12 +481,13 @@ impl Services {
                     .and_then(|_| self.icons.get(&Source::Path(p.path.clone())))
                     .cloned()
                     .unwrap_or_default();
-                let exe = p
-                    .path
-                    .to_lowercase()
-                    .ends_with(".exe")
-                    .then(|| p.path.to_lowercase());
-                let aumid = p.path.strip_prefix("shell:AppsFolder\\").map(str::to_owned);
+                let path = p.path.to_lowercase();
+                let exe = path.ends_with(".exe").then_some(path);
+                let aumid = exe.as_deref()
+                    .and_then(|exe| self.apps.executable_id(exe))
+                    .map(str::to_owned)
+                    .or(d.aumid)
+                    .or_else(|| p.path.strip_prefix("shell:AppsFolder\\").map(str::to_owned));
                 Pin {
                     name: p
                         .name
@@ -495,7 +496,7 @@ impl Services {
                         .unwrap_or_else(|| apps::file_stem(&p.path)),
                     path: p.path.clone(),
                     icon: d.icon,
-                    aumid: d.aumid.or(aumid),
+                    aumid,
                     exe: d.exe.or(exe),
                 }
             })
@@ -617,9 +618,6 @@ pub fn default_pins() -> Vec<services::config::Pinned> {
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
         .collect();
     paths.sort();
-    if paths.is_empty() {
-        paths.push(PathBuf::from(r"C:\Windows\explorer.exe"));
-    }
     paths
         .into_iter()
         .map(|p| services::config::Pinned {

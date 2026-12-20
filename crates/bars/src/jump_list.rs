@@ -446,15 +446,11 @@ pub fn load(app: &crate::apps::Item) -> Vec<Section> {
             .ends_with(".exe")
             .then(|| app.path.clone())
     });
-    let id = app.aumid.clone().or(shortcut_id).or_else(|| {
-        exe.as_ref().map(|path| {
-            if path.to_lowercase().ends_with("\\explorer.exe") {
-                "Microsoft.Windows.Explorer".into()
-            } else {
-                implicit_id(path)
-            }
-        })
-    });
+    let id = app
+        .aumid
+        .clone()
+        .or(shortcut_id)
+        .or_else(|| exe.as_deref().map(implicit_id));
     let Some(id) = id else {
         return vec![];
     };

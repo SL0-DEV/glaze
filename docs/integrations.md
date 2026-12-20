@@ -137,6 +137,13 @@ or if registration fails, it logs one snapshot-mode line per process and continu
 open/Refresh/dismiss. Persistent badge display still requires `notifications.liveVerified` and
 actual `Availability::Live`; denied/unavailable never becomes a zero count.
 
+The dock matches retained Windows notifications to the same AppUserModelID used for grouping.
+The first tile for an ID shows its count, including when a pinned app has no open windows.
+Split windows share one badge. Separate profile IDs have separate counts. The badge displays
+`99+` above 99 and keeps the full count in the app's accessibility label. Clearing the last
+notification restores the optional window counter. A notification count can differ from an
+app's internal unread total.
+
 Microsoft documents [the capability, UI-thread consent and both event mechanisms](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener).
 Its [matching unpackaged failure report](https://github.com/microsoft/WindowsAppSDK/issues/6172)
 reproduces `0x80070490` while reads and access requests succeed. The

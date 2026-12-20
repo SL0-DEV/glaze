@@ -34,6 +34,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
 use crate::apps::file_stem;
+use crate::identity::Resolver;
 use crate::wake::{Msg, Waker};
 
 /// Enough source pixels for a magnified 48 DIP icon at 150% scaling.
@@ -208,8 +209,9 @@ fn spawn(waker: Waker, dir: PathBuf) -> Sender<Source> {
                     .ok();
             let _ = std::fs::create_dir_all(&dir);
             let mut implicit = HashMap::new();
+            let resolver = Resolver::default();
             for source in rx {
-                let described = describe(&source, wic.as_ref(), &dir, &mut implicit);
+                let described = describe(&source, wic.as_ref(), &dir, &mut implicit, &resolver);
                 waker.send(Msg::Described(source, described));
             }
         });
@@ -224,9 +226,10 @@ fn describe(
     wic: Option<&IWICImagingFactory>,
     dir: &Path,
     implicit: &mut HashMap<String, PathBuf>,
+    resolver: &Resolver,
 ) -> Described {
     match source {
-        Source::Path(path) => describe_path(path, wic, dir),
+        Source::Path(path) => describe_path(path, wic, dir, resolver),
         Source::App { aumid, exe } => {
             let via_start = aumid.as_ref().and_then(|aumid| {
                 let path = format!(r"shell:AppsFolder\{aumid}");
@@ -247,18 +250,24 @@ fn describe(
                     *implicit = shortcut_ids(known_folder(&FOLDERID_ImplicitAppShortcuts));
                 }
                 let path = implicit.get(&id)?;
-                let profile = describe_path(&path.to_string_lossy(), wic, dir);
+                let profile = describe_path(&path.to_string_lossy(), wic, dir, resolver);
                 (profile.aumid.as_ref()?.eq_ignore_ascii_case(&id)).then_some(profile)
             };
             via_start.or_else(via_profile)
-                .or_else(|| exe.as_ref().map(|exe| describe_path(exe, wic, dir)))
+                .or_else(|| exe.as_ref().map(|exe| describe_path(exe, wic, dir, resolver)))
                 .unwrap_or_default()
         }
     }
 }
 
-fn describe_path(path: &str, wic: Option<&IWICImagingFactory>, dir: &Path) -> Described {
+fn describe_path(
+    path: &str,
+    wic: Option<&IWICImagingFactory>,
+    dir: &Path,
+    resolver: &Resolver,
+) -> Described {
     let lower = path.to_lowercase();
+    let item = shell_item(path);
     let mut described = Described {
         path: Some(path.to_owned()),
         name: Some(file_stem(path)),
@@ -272,15 +281,15 @@ fn describe_path(path: &str, wic: Option<&IWICImagingFactory>, dir: &Path) -> De
     } else if lower.ends_with(".lnk") {
         let (target, aumid) = resolve_link(path);
         described.exe = target.filter(|t| t.ends_with(".exe"));
-        described.aumid = aumid;
+        described.aumid = item.as_ref().and_then(|item| resolver.shortcut(item)).or(aumid);
     } else if lower.ends_with(".exe") {
+        described.aumid = resolver.executable(path);
         described.exe = Some(lower.clone());
         described.name = version_description(path).or(described.name);
     }
-    if let Some(item) = shell_item(path) {
+    if let Some(item) = item {
         if lower.starts_with(r"shell:appsfolder\") {
-            // Desktop programs like Discord register an ID but omit it on their
-            // windows. The shell entry supplies the actual executable to match.
+            // Keep the target as a fallback when a window has no application ID.
             described.exe = link_target(&item);
         }
         if !lower.ends_with(".exe") {
@@ -344,16 +353,6 @@ pub(crate) fn resolve_link(path: &str) -> (Option<String>, Option<String>) {
                 String::from_utf16_lossy(&buffer[..len]).to_lowercase()
             })
             .filter(|t| !t.is_empty());
-        // A Squirrel app's shortcut starts `Update.exe --processStart App.exe`: the app is that.
-        let mut args = [0u16; 1024];
-        let target = match (target, link.GetArguments(&mut args).ok()) {
-            (Some(target), Some(())) => {
-                let len = args.iter().position(|&c| c == 0).unwrap_or(args.len());
-                let args = String::from_utf16_lossy(&args[..len]);
-                Some(crate::apps::squirrel_target(&target, &args).unwrap_or(target))
-            }
-            (target, _) => target,
-        };
         // The file's shell property handler also supplies implicit identities (Explorer's
         // namespace shortcut has no filesystem target or stored ShellLink AppID).
         let aumid = SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(
@@ -584,6 +583,55 @@ impl Default for AppIconResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read-only opt-in check for real shortcuts and windows, including shell namespace pins.
+    #[test]
+    #[ignore = "set GLAZE_TEST_PIN to a pinned shortcut and GLAZE_TEST_WINDOW_CLASS to an open window's class"]
+    fn live_pin_owns_its_window() {
+        use crate::apps::{Apps, Pin, Running, View, class_name, dock_items};
+        let _com = glaze_desktop::desktop_view::Com::init();
+        let path = std::env::var("GLAZE_TEST_PIN").unwrap();
+        let class = std::env::var("GLAZE_TEST_WINDOW_CLASS").unwrap();
+        let d = describe_path(&path, None, Path::new(""), &Resolver::default());
+        let pin = Pin {
+            path,
+            exe: d.exe,
+            aumid: d.aumid,
+            ..Default::default()
+        };
+        assert!(pin.aumid.is_some(), "missing shortcut ID");
+        let mut apps = Apps::default();
+        apps.refresh();
+        let mut expected = Vec::new();
+        for group in &apps.groups {
+            for w in &group.windows {
+                if class_name(windows::Win32::Foundation::HWND(w.hwnd as _)) == class {
+                    expected.push(w.hwnd);
+                }
+            }
+        }
+        assert!(
+            !expected.is_empty(),
+            "open a window of the requested class first"
+        );
+        let running: Vec<_> = apps
+            .groups
+            .into_iter()
+            .map(|group| Running {
+                group,
+                name: String::new(),
+                icon: None,
+                path: String::new(),
+            })
+            .collect();
+        let items = dock_items(&[pin], &running, &apps.order, View::default());
+        for hwnd in expected {
+            assert!(
+                items[0].windows.iter().any(|w| w.hwnd == hwnd),
+                "pin did not own its open window"
+            );
+        }
+    }
 
     #[test]
     fn cache_names_are_stable_and_distinct() {

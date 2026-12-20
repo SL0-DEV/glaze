@@ -263,6 +263,11 @@ impl Lease {
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().unwrap().clone()
     }
+    /// Read a small projection without cloning cards, messages or artwork.
+    /// The snapshot lock is held during the callback, so do no I/O or hub calls.
+    pub fn with_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
+        read(&self.snapshot.lock().unwrap())
+    }
     pub fn retry(&self) {
         if let Some(hub) = self.hub.upgrade()
             && let Some(slot) = hub.slots.lock().unwrap().get(&self.provider)
