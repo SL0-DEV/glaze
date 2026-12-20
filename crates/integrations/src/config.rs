@@ -69,7 +69,7 @@ pub struct Discord {
     pub channel_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Notifications {
     pub enabled: bool,
@@ -80,6 +80,18 @@ pub struct Notifications {
     pub live_verified: bool,
     /// Executable/pin identity -> Windows AUMID, for apps that do not publish window AUMIDs.
     pub app_ids: BTreeMap<String, String>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_text: true,
+            discord_previews: false,
+            live_verified: false,
+            app_ids: BTreeMap::new(),
+        }
+    }
 }
 
 fn ignore_legacy_t3<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
@@ -191,5 +203,22 @@ impl Config {
             ensure!(uri.authority().is_some_and(|a| !a.as_str().contains('@')) && uri.query().is_none() && !routine.url.contains('#'), "webhook credentials belong in Credential Manager, not the URL");
         }
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn notification_text_defaults_on_and_respects_an_explicit_opt_out() {
+        let defaults = Config::default().notifications;
+        assert!(!defaults.enabled);
+        assert!(defaults.show_text);
+        let enabled = Config::parse(r#"{"notifications":{"enabled":true}}"#).unwrap();
+        assert!(enabled.notifications.show_text);
+        let private =
+            Config::parse(r#"{"notifications":{"enabled":true,"showText":false}}"#).unwrap();
+        assert!(!private.notifications.show_text);
     }
 }

@@ -18,7 +18,7 @@ unknown fields (including `token`, `password`, and `key`) are rejected. File lim
 {
   "notifications": {
     "enabled": false,
-    "showText": false,
+    "showText": true,
     "liveVerified": false,
     "appIds": {}
   },
@@ -51,7 +51,7 @@ apply). Put these names in a top zone or taskbar dock side. No custom command mo
 | Settings | Meaning / Studio control |
 |---|---|
 | Every `enabled` | Integration toggle. Turning off cancels current consumers. |
-| `notifications.showText` | Explicit opt-in to retain/display toast title/body. Off shows app identity and a generic card. |
+| `notifications.showText` | Show notification titles and messages by default once notification access is enabled. Turn off to show only the app and a generic card. |
 | `notifications.liveVerified` | Qualification switch, default false. Enable only after packaged listener event delivery is proved with another app foreground. Otherwise the center reads on open/Refresh; no persistent live badge is displayed. |
 | `notifications.appIds` | Exact dock group key or lowercase launch path → Windows AUMID. Used only when the dock item has no AUMID; no name/pixel inference. |
 | `t3.endpoint` | Explicit local `/ws` endpoint; no port scan. Runtime discovery on this machine found 3773, but other installations may differ. |

@@ -1159,13 +1159,7 @@ impl Flyouts {
         let max_height = (open.monitor.work.height as f32 - 2.0 * GAP * s).max(120.0 * s);
         let glass = glaze_ui::glass::style();
         let state = (open.hover, open.pressed, open.focus);
-        // On glass, never shrink while open (the glass would be rebuilt: a flash); the next
-        // open takes the new size.
-        let keep = if glass.is_some() {
-            open.size.1 as f32
-        } else {
-            0.0
-        };
+        let keep = retained_height(open.kind, glass.is_some(), open.size.1);
         let (list, size) = build_animated(
             open.panel.as_ref(),
             &mut ui.text,
@@ -1609,9 +1603,17 @@ pub fn build(
     build_at_least(panel, text, look, s, max_height, state, glass, 0.0)
 }
 
-/// [`build`], never shorter than `min_height` (device px): an open flyout keeps its height when
-/// its content shrinks (a notification dismissed), because a smaller window makes the engine
-/// rebuild its glass at the new size, which shows as a flash.
+fn retained_height(kind: Kind, glass: bool, previous: u32) -> f32 {
+    // Other glass flyouts keep their footprint during transient data updates.
+    // Dismissing or collapsing a notification group should resize the whole panel.
+    if glass && kind != Kind::Notifications {
+        previous as f32
+    } else {
+        0.0
+    }
+}
+
+/// [`build`], never shorter than `min_height` device pixels.
 #[allow(clippy::too_many_arguments)]
 pub fn build_at_least(
     panel: &dyn Panel,

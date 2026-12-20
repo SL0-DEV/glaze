@@ -1,4 +1,4 @@
-﻿//! The notification center: Windows' toasts from the shared integration lease,
+//! The notification center: Windows' toasts from the shared integration lease,
 //! grouped by app with the newest group first. A group of several is a
 //! stack (its newest card, a count badge, and the cards under it peeking out) until clicked open.
 //! Each card dismisses with its × or swipe, a group with its own clear button, everything with
@@ -1075,6 +1075,32 @@ mod tests {
         center.list = Some(list);
         center.now = now;
         center
+    }
+
+    #[test]
+    fn clearing_notifications_shrinks_the_open_glass_panel_to_its_empty_size() {
+        use crate::flyouts::{Kind, build_at_least, retained_height};
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let look = Look::default();
+        let mut height = |center: &Center, previous| {
+            let keep = retained_height(Kind::Notifications, true, previous);
+            let (_, size) = build_at_least(
+                center,
+                &mut ui.text,
+                &look,
+                1.0,
+                900.0,
+                (None, None, None),
+                true,
+                keep,
+            );
+            size.1
+        };
+        let full = height(&many(), 0);
+        let empty = Center::fixture(Data::Notifications(Default::default()));
+        let cleared = height(&empty, full);
+        assert_eq!(cleared, height(&empty, 0));
+        assert!(cleared < full);
     }
 
     /// The scroll bug: wheel over the list scrolled whole cards, resized the flyout, and the
