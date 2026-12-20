@@ -7,7 +7,8 @@ function Get-GlazeInstallDirectory {
     $entry = Get-ItemProperty -LiteralPath $key -Name InstallLocation
     $directory = Assert-ChildPath $entry.InstallLocation (Join-Path $env:LOCALAPPDATA 'Programs')
     $state = Read-InstallState $directory
-    if ($state.isolated -or $state.local -ne $env:LOCALAPPDATA -or $state.version -ne '0.1.0') {
+    if ($state.isolated -or $state.local -ne $env:LOCALAPPDATA -or
+        [version]$state.version -lt [version]'0.1.0' -or [version]$state.version -gt [version]$GlazeVersion) {
         throw "Cannot update this Glaze installation: $directory"
     }
     Assert-PlainTree $directory
@@ -20,7 +21,15 @@ function New-GlazeUpdate([string]$Directory, [string]$From, [string[]]$Only, [st
         # Reuse the installer layout, including themes, effects, native plugin
         # commands, app-local runtimes and the signed Windows identity.
         $root = & "$PSScriptRoot\build-release.ps1" -From $From -OutputDirectory $Work -ForLocalInstall $Directory -StageOnly
-        return Join-Path $root 'payload'
+        $payload = Join-Path $root 'payload'
+        # Only a full update advances the installed version. Keep the user's
+        # identity ownership, shortcut and profile paths in their local record.
+        $state = Read-InstallState $Directory
+        if ($state.version -ne $GlazeVersion) {
+            $state.version = $GlazeVersion
+            $state | ConvertTo-Json | Set-Content -LiteralPath "$payload\glaze-install.json" -Encoding UTF8
+        }
+        return $payload
     }
 
     $payload = Join-Path $Work 'payload'
@@ -73,6 +82,10 @@ function Install-GlazeUpdate([string]$Directory, [string]$Payload, [string]$Work
         }
         if (Test-Path -LiteralPath "$Payload\identity") {
             & "$PSScriptRoot\..\package\register.ps1" -PackagePath "$Directory\identity\glaze.Desktop.msix" -ExternalLocation $Directory -Development
+        }
+        if ($changed.Contains('glaze-install.json') -and $Directory -eq (Get-GlazeInstallDirectory)) {
+            $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glaze'
+            Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $GlazeVersion
         }
     } catch {
         foreach ($relative in $changed) {

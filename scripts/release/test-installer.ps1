@@ -10,7 +10,7 @@ if (Test-Path -LiteralPath $TestRoot) { throw 'Choose a new test directory.' }
 New-Item -ItemType Directory -Path $TestRoot | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Archive).Path, $TestRoot)
-$source = Join-Path $TestRoot 'Glaze-0.1.0-windows-x64'
+$source = Join-Path $TestRoot $GlazeArchiveName
 $profile = Join-Path $TestRoot 'profile'
 $install = Join-Path $profile 'Local\Programs\Glaze'
 function Must-Refuse([scriptblock]$Action, [string]$Name) {

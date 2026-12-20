@@ -11,6 +11,12 @@ param(
 )
 . "$PSScriptRoot\release-common.ps1"
 $repo = Get-FullPath (Join-Path $PSScriptRoot '..\..')
+$workspace = Get-Content -LiteralPath "$repo\Cargo.toml" -Raw
+$appx = [xml](Get-Content -LiteralPath "$repo\scripts\package\AppxManifest.xml" -Raw)
+if ($workspace -notmatch '(?ms)^\[workspace\.package\]\s+version\s*=\s*"([^"]+)"' -or
+    $Matches[1] -ne $GlazeVersion -or $appx.Package.Identity.Version -ne "$GlazeVersion.0") {
+    throw 'Workspace, Windows manifest and installer versions must match before packaging.'
+}
 foreach ($required in 'LICENSE','THIRD-PARTY-NOTICES.md','THIRD-PARTY-NOTICES-crates.md','themes\CREDITS.md','themes\catalog.json') {
     if (-not (Test-Path -LiteralPath (Join-Path $repo $required) -PathType Leaf)) {
         throw "Required release licence/credit file is missing: $required"
@@ -19,7 +25,7 @@ foreach ($required in 'LICENSE','THIRD-PARTY-NOTICES.md','THIRD-PARTY-NOTICES-cr
 $From = (Resolve-Path -LiteralPath $From).Path
 $OutputDirectory = Get-FullPath $OutputDirectory
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$name = 'Glaze-0.1.0-windows-x64'
+$name = $GlazeArchiveName
 $stage = Join-Path $OutputDirectory ($name + '-' + [Guid]::NewGuid().ToString('N'))
 $root = Join-Path $stage $name
 $payload = Join-Path $root 'payload'
@@ -108,7 +114,7 @@ try {
     foreach ($file in 'release.md','release-test.md') {
         Copy-Item -LiteralPath (Join-Path $repo "docs\$file") -Destination $docs
     }
-    foreach ($file in 'restore.md','release-notes-v0.1.0.md') {
+    foreach ($file in 'restore.md',"release-notes-v$GlazeVersion.md") {
         if (Test-Path -LiteralPath (Join-Path $repo "docs\$file")) {
             Copy-Item -LiteralPath (Join-Path $repo "docs\$file") -Destination $docs
         }
@@ -119,8 +125,8 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath $repo -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|THIRD[-_]PARTY|CHANGELOG)' }) {
         Copy-Item -LiteralPath $file.FullName -Destination $payload
     }
-    @'
-Glaze 0.1.0 for Windows x64
+    @"
+Glaze $GlazeVersion for Windows x64
 
 Extract this entire zip, then double-click install.cmd (do not run as administrator).
 Installs to %LOCALAPPDATA%\Programs\Glaze. No Rust, SDK, repo checkout or paid certificate needed.
@@ -128,11 +134,11 @@ Read payload\docs\release.md for certificate trust, SmartScreen and identity fal
 Uninstall from Windows Settings > Apps, or the installed uninstall.cmd. Settings are kept by default.
 If Windows blocks the download, inspect its source and SHA256 first; do not disable SmartScreen.
 Run payload\docs\release-test.md on a second PC before calling this release qualified.
-'@ | Set-Content -LiteralPath (Join-Path $root 'READ-ME.txt') -Encoding UTF8
+"@ | Set-Content -LiteralPath (Join-Path $root 'READ-ME.txt') -Encoding UTF8
     $files = @(Get-ChildItem -LiteralPath $payload -File -Recurse | ForEach-Object {
         [ordered]@{ path = $_.FullName.Substring($payload.Length + 1); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
     })
-    [ordered]@{ product = 'Glaze'; version = '0.1.0'; architecture = 'x64'; files = $files } |
+    [ordered]@{ product = 'Glaze'; version = $GlazeVersion; architecture = 'x64'; files = $files } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'release-files.json') -Encoding UTF8
     if ($StageOnly) {
         # The caller owns the staging directory and removes it after the swap.

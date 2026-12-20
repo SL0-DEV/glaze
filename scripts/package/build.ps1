@@ -14,7 +14,7 @@ try {
     $manifest = Get-PackageManifest
     if (-not $Version -and $ExternalLocation) {
         $installed = Get-AppxPackage -Name $manifest.Package.Identity.Name
-        if ($installed) {
+        if ($installed -and [version]$installed.Version -ge [version]$manifest.Package.Identity.Version) {
             [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null
             $manager = New-Object Windows.Management.Deployment.PackageManager
             $current = $manager.FindPackageForUser('', $installed.PackageFullName)

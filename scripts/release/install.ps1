@@ -9,7 +9,7 @@ param(
 . "$PSScriptRoot\release-common.ps1"
 
 if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Build -lt 19041) {
-    throw 'Glaze 0.1.0 requires 64-bit Windows 10 2004 or Windows 11.'
+    throw 'Glaze requires 64-bit Windows 10 2004 or Windows 11.'
 }
 if ($Isolated) {
     if (-not $ProfileRoot -or -not $InstallDirectory) { throw '-Isolated requires -ProfileRoot and -InstallDirectory.' }
@@ -31,7 +31,7 @@ $InstallDirectory = Assert-ChildPath $InstallDirectory $(if ($Isolated) { $Profi
 $payload = Join-Path $PSScriptRoot 'payload'
 Assert-PlainTree $payload
 $inventory = Get-Content -LiteralPath (Join-Path $payload 'release-files.json') -Raw | ConvertFrom-Json
-if ($inventory.version -ne '0.1.0') { throw 'Unexpected release version.' }
+if ($inventory.version -ne $GlazeVersion) { throw 'Unexpected release version.' }
 foreach ($file in $inventory.files) {
     $path = Assert-ChildPath (Join-Path $payload $file.path) $payload
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
@@ -54,7 +54,7 @@ if (-not $Isolated -and (Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Window
 New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
 Copy-Item -Path (Join-Path $payload '*') -Destination $InstallDirectory -Recurse -Force
 $state = [ordered]@{
-    product = 'Glaze'; version = '0.1.0'; directory = $InstallDirectory; isolated = [bool]$Isolated
+    product = 'Glaze'; version = $GlazeVersion; directory = $InstallDirectory; isolated = [bool]$Isolated
     profileRoot = $ProfileRoot; roaming = $env:APPDATA; local = $env:LOCALAPPDATA
     identity = $false; certificate = ''; certificateImported = $false; shortcut = ''
 }
@@ -76,7 +76,7 @@ if (-not $Isolated) {
     New-Item -Path $key -Force | Out-Null
     $uninstall = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $InstallDirectory 'uninstall.ps1') + '"'
     foreach ($entry in @{
-        DisplayName = 'Glaze'; DisplayVersion = '0.1.0'; Publisher = 'Glaze'; InstallLocation = $InstallDirectory
+        DisplayName = 'Glaze'; DisplayVersion = $GlazeVersion; Publisher = 'Glaze'; InstallLocation = $InstallDirectory
         DisplayIcon = (Join-Path $InstallDirectory 'glaze-studio.exe'); UninstallString = $uninstall
         InstallDate = (Get-Date -Format 'yyyyMMdd')
     }.GetEnumerator()) {
@@ -124,14 +124,14 @@ if (-not $Isolated) {
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($state.shortcut)
     $shortcut.TargetPath = Join-Path $InstallDirectory 'glaze-studio.exe'
     $shortcut.WorkingDirectory = $InstallDirectory
-    $shortcut.Description = 'Glaze 0.1.0 Studio'
+    $shortcut.Description = 'Glaze Studio'
     $shortcut.Save()
     Save-State
 }
 # Cache is machine-specific: compile the bundled WASM here, never ship this PC's AOT cache.
 try { Invoke-GlazeCommand (Join-Path $InstallDirectory 'glaze-plugins.exe') @('--compile', ('"' + (Join-Path $InstallDirectory 'plugins') + '"')) -TimeoutSeconds 300 | Out-Host }
 catch { Write-Warning "Plugin precompile failed; plugins retry on first use: $($_.Exception.Message)" }
-Write-Host "Glaze 0.1.0 installed at $InstallDirectory"
+Write-Host "Glaze $GlazeVersion installed at $InstallDirectory"
 if ($Isolated) { Write-Host 'Isolated payload install: Windows integration was intentionally skipped.' }
 elseif (-not $NoLaunch) {
     Start-Process -FilePath (Join-Path $InstallDirectory 'glaze-core.exe') -WorkingDirectory $InstallDirectory

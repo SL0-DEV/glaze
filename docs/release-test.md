@@ -1,4 +1,4 @@
-# Glaze 0.1.0: ten-minute second-PC check
+# Glaze 0.1.1: ten-minute second-PC check
 
 Use a second x64 Windows 11 PC or an existing VM as an ordinary user. Do not install Rust,
 Visual Studio, or the Windows SDK. Keep Developer Mode off for the ordinary-user pass.
@@ -6,17 +6,17 @@ Have the release zip and its independently published SHA256. This checklist make
 desktop changes; save your work first. Record Windows build, GPU/driver, screen count,
 DPI/scaling and whether WebView2 is installed. Do not record private notification content.
 
-1. **0–1 min — Download and trust.** Verify `Get-FileHash .\Glaze-0.1.0-windows-x64.zip`.
+1. **0–1 min — Download and trust.** Verify `Get-FileHash .\Glaze-0.1.1-windows-x64.zip`.
    Extract the whole zip. Record any SmartScreen/Smart App Control warning and publisher;
    do not disable protection or policies. Run `install.cmd` without elevation.
 2. **1–2 min — Installation.** Confirm `%LOCALAPPDATA%\Programs\Glaze` contains apps,
    CRT DLLs, `themes`, `effects`, `plugins`, identity, docs and uninstaller. Confirm Glaze
-   0.1.0 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
+   0.1.1 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
    `Get-AppxPackage glaze.Desktop`, and `Cert:\CurrentUser\TrustedPeople` leaf added by
    the install. A failed self-signed identity should leave Glaze running with live
    notification access unavailable; it must not request admin or enable Developer Mode.
 3. **2–4 min — First run.** Confirm onboarding and sensible defaults with no personal
-   configuration bundled. Choose a starter, open Studio, check About says 0.1.0. Reopen
+   configuration bundled. Choose a starter, open Studio, check About says 0.1.1. Reopen
    Studio from Start. Verify `%APPDATA%\glaze\config.json` parses, the selected theme
    resolves inside the installed content/user theme folder, and settings persist after
    closing/reopening Studio. Check logs in `%LOCALAPPDATA%\glaze` for errors/crash loops.

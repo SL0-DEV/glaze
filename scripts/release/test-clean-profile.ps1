@@ -57,7 +57,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $extracted = Join-Path $TestRoot 'extracted'
     [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Archive).Path, $extracted)
-    $package = Join-Path $extracted 'Glaze-0.1.0-windows-x64'
+    $package = Join-Path $extracted $GlazeArchiveName
     & "$package\install.ps1" -InstallDirectory $install -ProfileRoot $profile -Isolated
     $config = Get-Content -LiteralPath (Join-Path $env:APPDATA 'glaze\config.json') -Raw | ConvertFrom-Json
     if (@($config.PSObject.Properties).Count -ne 0) { throw 'First-run config must inherit all Config defaults.' }
