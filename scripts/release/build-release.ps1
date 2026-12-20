@@ -4,7 +4,10 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\dist'),
     [string]$CrtDirectory,
     [string]$CertificateThumbprint,
-    [string]$TimestampUrl
+    [string]$TimestampUrl,
+    # Local deployments may move an existing Windows identity to the install directory.
+    [string]$ForLocalInstall,
+    [switch]$StageOnly
 )
 . "$PSScriptRoot\release-common.ps1"
 $repo = Get-FullPath (Join-Path $PSScriptRoot '..\..')
@@ -37,7 +40,10 @@ try {
     New-Item -ItemType Directory -Path $plugins | Out-Null
     foreach ($manifest in Get-ChildItem -Path (Join-Path $repo 'plugins\*\plugin.json') -File) {
         $plugin = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-        $destination = Join-Path $plugins $plugin.id
+        # The SDK examples register a hotkey and a menu item. Keep them in release
+        # qualification archives, but out of the developer's live desktop.
+        if ($ForLocalInstall -and $plugin.id -in 'hello','hello-ts') { continue }
+        $destination = Assert-ChildPath (Join-Path $plugins $plugin.id) $plugins
         New-Item -ItemType Directory -Path $destination | Out-Null
         Copy-Item -LiteralPath $manifest.FullName -Destination $destination
         foreach ($property in 'component','command') {
@@ -81,7 +87,7 @@ try {
     & "$PSScriptRoot\audit-imports.ps1" -Directory $payload -Output (Join-Path $payload 'runtime-imports.json')
     $identity = Join-Path $payload 'identity'
     New-Item -ItemType Directory -Path $identity | Out-Null
-    & "$repo\scripts\package\build.ps1" -OutputDirectory $identity -Version '0.1.0.0' `
+    & "$repo\scripts\package\build.ps1" -OutputDirectory $identity -ExternalLocation $ForLocalInstall `
         -CertificateThumbprint $CertificateThumbprint -TimestampUrl $TimestampUrl | Out-Host
     foreach ($file in 'register.ps1','unregister.ps1','common.ps1','AppxManifest.xml') {
         Copy-Item -LiteralPath (Join-Path $repo "scripts\package\$file") -Destination $identity
@@ -128,6 +134,11 @@ Run payload\docs\release-test.md on a second PC before calling this release qual
     })
     [ordered]@{ product = 'Glaze'; version = '0.1.0'; architecture = 'x64'; files = $files } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'release-files.json') -Encoding UTF8
+    if ($StageOnly) {
+        # The caller owns the staging directory and removes it after the swap.
+        $stage = $null
+        return $root
+    }
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = Join-Path $OutputDirectory ($name + '.zip')
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
@@ -145,6 +156,8 @@ Run payload\docs\release-test.md on a second PC before calling this release qual
     "$hash  $name.zip" | Set-Content -LiteralPath ($zip + '.sha256') -Encoding ASCII
     Write-Host "$zip ($((Get-Item -LiteralPath $zip).Length) bytes), SHA256 $hash"
 } finally {
-    $stage = Assert-ChildPath $stage $OutputDirectory
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if ($stage) {
+        $stage = Assert-ChildPath $stage $OutputDirectory
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
 }

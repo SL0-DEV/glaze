@@ -24,8 +24,23 @@ install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
 Quit any running Glaze before installing. The installer refuses to replace an existing
 installation or redirect a live development identity. To replace v0.1, uninstall it while
-keeping settings, then install again. This first release has no automatic updater.
+keeping settings, then install again. The application does not download updates.
 The extracted zip folder may be deleted after a successful install.
+
+## Updating a local development installation
+
+When moving an existing development identity from a checkout to a per-user installation,
+pass `-ForLocalInstall "$env:LOCALAPPDATA\Programs\Glaze"` to the release packager.
+It chooses the next identity revision when the location changes and omits the SDK examples.
+Run the resulting installer once, with Glaze stopped.
+
+Subsequent `scripts/live.ps1` and `scripts/deploy-local.ps1` deployments check the Windows
+uninstall entry against `glaze-install.json` and update the installed files in place. Use
+`scripts/live.ps1 -Release` to rebuild and deploy the release profile, or add
+`-Only glaze-shell` for a single component. Full deployments stage a fresh payload before
+stopping core. Partial updates keep the other components and package registration intact.
+Failed file swaps restore the previous files. The Start menu shortcut, startup preference
+and user profile remain in place. Use `-NoDeploy` on the live script to skip deployment.
 
 ## Uninstall and recovery
 

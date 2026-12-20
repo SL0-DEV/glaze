@@ -17,7 +17,7 @@ $guests = @(
 )
 if (-not (rustup target list --installed | Select-String -SimpleMatch "wasm32-wasip2")) { rustup target add wasm32-wasip2 }
 foreach ($guest in $guests) {
-  cargo build --release --target wasm32-wasip2 --manifest-path "$repo\$($guest.Crate)\Cargo.toml" --target-dir $Target
+  & "$PSScriptRoot\cargo1.ps1" build --release --target wasm32-wasip2 --manifest-path "$repo\$($guest.Crate)\Cargo.toml" --target-dir $Target
   if ($LASTEXITCODE) { throw "building $($guest.Crate) failed" }
   Copy-Item -LiteralPath "$Target\wasm32-wasip2\release\$($guest.Wasm)" -Destination "$repo\$($guest.Into)" -Force
   Write-Host "$($guest.Into): $([math]::Round((Get-Item "$repo\$($guest.Into)").Length / 1KB)) KB"

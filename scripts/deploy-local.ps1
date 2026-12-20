@@ -1,4 +1,4 @@
-# Swaps a fresh release build into the repo's target\release and restarts Glaze,
+# Updates the per-user install (or the checkout's target\release) and restarts Glaze,
 # with Glaze down only for the copy (build first, elsewhere):
 #   $env:CARGO_TARGET_DIR = "C:\glaze-targets\main"; cargo build --release --workspace
 #   powershell -NoProfile -File scripts/deploy-local.ps1 [-From C:\glaze-targets\main\release]
@@ -9,7 +9,10 @@ param([string]$From = "C:\glaze-targets\main\release", [string[]]$Only, [switch]
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $lock = (Join-Path $env:LOCALAPPDATA "Temp\glaze-tools\desktop.lock")
-$destination = Join-Path $repo 'target\release'
+. "$PSScriptRoot\release\local-update.ps1"
+$installed = Get-GlazeInstallDirectory
+$destination = if ($installed) { $installed } else { Join-Path $repo 'target\release' }
+Write-Host "Deploying to $destination"
 $names = "glaze-core", "glaze-wallpaper", "glaze-shell", "glaze-studio"
 $optional = "glaze-files", "glaze-index", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
 # `powershell -File` passes "a,b" as one string.
@@ -17,7 +20,12 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() 
 function Test-Selected([string]$Name) { -not $Only -or $Only -contains $Name }
 function Start-DesktopCore {
   # Deploy is often run from an elevated terminal; the desktop must stay at medium integrity.
-  Start-Process -FilePath 'runas.exe' -ArgumentList '/trustlevel:0x20000', "`"$destination\glaze-core.exe`"" -WorkingDirectory $destination -WindowStyle Hidden
+  $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+  if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Start-Process -FilePath 'runas.exe' -ArgumentList '/trustlevel:0x20000', "`"$destination\glaze-core.exe`"" -WorkingDirectory $destination -WindowStyle Hidden
+  } else {
+    Start-Process -FilePath "$destination\glaze-core.exe" -WorkingDirectory $destination -WindowStyle Hidden
+  }
 }
 # Validate and sign before stopping a working desktop. No Rust build is started by deployment.
 function Assert-FreshBinary([string]$Name) {
@@ -61,34 +69,9 @@ foreach ($exe in $names + $optional) {
   if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe")) { Assert-FreshBinary $exe }
 }
 if ($ValidateOnly) { return }
-$identity = if (-not $Only) { & "$PSScriptRoot\package\build.ps1" -ExternalLocation $destination }
+$identity = if (-not $Only -and -not $installed) { & "$PSScriptRoot\package\build.ps1" -ExternalLocation $destination }
 
-# A long-running owner may still be live: never steal its directory based on age.
-$lockDeadline = (Get-Date).AddMinutes(2)
-while (-not (New-Item -ItemType Directory $lock -ErrorAction SilentlyContinue)) {
-  if ((Get-Date) -ge $lockDeadline) { throw "Desktop lock is busy: $lock" }
-  Start-Sleep 5
-}
-try {
-  # Inspect origins before every restart; another worktree may own the current desktop.
-  Get-Process glaze-* -ErrorAction SilentlyContinue | Select-Object ProcessName, Id, Path | Format-Table -AutoSize
-  Add-Type @'
-using System; using System.Runtime.InteropServices;
-public static class DeployQuit { [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint t, uint m, IntPtr w, IntPtr l); }
-'@
-  # WM_QUIT to core: it stops its children and restores the desktop and taskbar.
-  foreach ($c in Get-Process glaze-core -ErrorAction SilentlyContinue) {
-    foreach ($t in $c.Threads) { [DeployQuit]::PostThreadMessage([uint32]$t.Id, 0x12, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-  }
-  # An open Studio window belongs to the user: leave it running and skip its exe (locked) this time.
-  $stopped = $names
-  if (Get-Process glaze-studio -ErrorAction SilentlyContinue) {
-    Write-Warning "Studio is open; leaving it running (its exe is swapped below)"
-    $stopped = $names | Where-Object { $_ -ne "glaze-studio" }
-  }
-  $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Process $stopped -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-  if (Get-Process $stopped -ErrorAction SilentlyContinue) { throw "Glaze did not stop" }
+function Copy-CheckoutBuild {
   $copy = @($stopped | Where-Object { Test-Selected $_ })
 
   New-Item -ItemType Directory -Force $destination | Out-Null
@@ -172,14 +155,81 @@ public static class DeployQuit { [DllImport("user32.dll")] public static extern 
   if ($identity) {
     & "$PSScriptRoot\package\register.ps1" -PackagePath $identity -ExternalLocation $destination -Development
   }
+}
+
+# A long-running owner may still be live: never steal its directory based on age.
+$lockDeadline = (Get-Date).AddMinutes(2)
+$tools = Split-Path $lock -Parent
+New-Item -ItemType Directory -Force -Path $tools | Out-Null
+$restart = $false
+$work = $null
+$swapping = $false
+while (-not (New-Item -ItemType Directory $lock -ErrorAction SilentlyContinue)) {
+  if ((Get-Date) -ge $lockDeadline) { throw "Desktop lock is busy: $lock" }
+  Start-Sleep 5
+}
+try {
+  # Inspect origins before every restart; another worktree may own the current desktop.
+  Get-Process glaze-* -ErrorAction SilentlyContinue | Select-Object ProcessName, Id, Path | Format-Table -AutoSize
+  if ((Get-GlazeInstallDirectory) -ne $installed) { throw 'Glaze installation changed while waiting for the desktop lock.' }
+  if ($installed) {
+    $work = Join-Path $tools ('update-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $payload = New-GlazeUpdate -Directory $installed -From $From -Only $Only -Work $work
+  }
+  Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class DeployQuit { [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint t, uint m, IntPtr w, IntPtr l); }
+'@
+  # WM_QUIT to core: it stops its children and restores the desktop and taskbar.
+  $cores = @(Get-Process glaze-core -ErrorAction SilentlyContinue)
+  if ($installed -and ($cores | Where-Object { $_.Path -ne "$installed\glaze-core.exe" })) {
+    throw 'Another copy of Glaze is running. Its desktop was left untouched.'
+  }
+  $restart = $true
+  foreach ($c in $cores) {
+    foreach ($t in $c.Threads) { [DeployQuit]::PostThreadMessage([uint32]$t.Id, 0x12, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  }
+  # Leave an open Studio running on its current image until the next launch.
+  $stopped = $names
+  if (Get-Process glaze-studio -ErrorAction SilentlyContinue) {
+    if (Test-Selected "glaze-studio") { Write-Warning "Restart Studio to pick up this update." }
+    $stopped = $names | Where-Object { $_ -ne "glaze-studio" }
+  }
+  $deadline = (Get-Date).AddSeconds(20)
+  while ((Get-Process $stopped -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+  if (Get-Process $stopped -ErrorAction SilentlyContinue) { throw "Glaze did not stop" }
+  if ($installed) {
+    $swapping = $true
+    Install-GlazeUpdate -Directory $installed -Payload $payload -Work $work
+    $swapping = $false
+    if (Test-Selected 'glaze-plugins') {
+      Start-Process -FilePath "$destination\glaze-plugins.exe" -ArgumentList '--compile', "`"$destination\plugins`"" -Wait -WindowStyle Hidden
+    }
+  } else {
+    Copy-CheckoutBuild
+  }
   Start-DesktopCore
   Start-Sleep 6
+  if (-not (Get-Process glaze-core -ErrorAction SilentlyContinue | Where-Object Path -eq "$destination\glaze-core.exe")) {
+    throw "Core did not start in $destination"
+  }
   Get-Process glaze-* | Select-Object ProcessName, Id, @{ n = 'MB'; e = { [math]::Round($_.WorkingSet64 / 1MB) } } | Format-Table -AutoSize
 } finally {
   # A failed registration/copy must still bring back core (unpackaged snapshots remain supported).
-  if (-not (Get-Process glaze-core -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath "$destination\glaze-core.exe")) {
-    Start-DesktopCore
+  try {
+    if ($restart -and -not (Get-Process glaze-core -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath "$destination\glaze-core.exe")) {
+      Start-DesktopCore
+    }
+    if ($work -and $swapping) { Write-Warning "Update failed. Preserved recovery files in $work" }
+    elseif ($work -and (Test-Path -LiteralPath $work)) {
+      . "$PSScriptRoot\release\release-common.ps1"
+      $work = Assert-ChildPath $work $tools
+      Assert-PlainTree $work
+      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  } finally {
+    if ([IO.Path]::GetFullPath($lock) -ne (Join-Path $env:LOCALAPPDATA 'Temp\glaze-tools\desktop.lock')) { throw 'Invalid desktop lock path' }
+    [IO.Directory]::Delete($lock)
   }
-  if ([IO.Path]::GetFullPath($lock) -ne (Join-Path $env:LOCALAPPDATA 'Temp\glaze-tools\desktop.lock')) { throw 'Invalid desktop lock path' }
-  [IO.Directory]::Delete($lock)
 }

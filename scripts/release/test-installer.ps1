@@ -37,6 +37,27 @@ if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::T
 }
 Write-Host 'PASS malformed configuration kept byte for byte'
 Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } 'existing installation'
+# Exercise the same partial update as live.ps1, entirely inside this fixture.
+. "$PSScriptRoot\local-update.ps1"
+$build = Join-Path $TestRoot 'build'
+New-Item -ItemType Directory -Path $build | Out-Null
+foreach ($file in 'glaze-shell.exe','weather.exe') { Set-Content -LiteralPath "$build\$file" -Value "updated $file" }
+$work = Join-Path $TestRoot 'swap'
+$payload = New-GlazeUpdate -Directory $install -From $build -Only @('glaze-shell','weather') -Work $work
+$shellHash = (Get-FileHash -LiteralPath "$install\glaze-shell.exe").Hash
+$locked = [IO.File]::OpenRead("$install\plugins\weather\weather.exe")
+try {
+    Must-Refuse { Install-GlazeUpdate $install $payload $work } 'locked plugin during update'
+    if ((Get-FileHash -LiteralPath "$install\glaze-shell.exe").Hash -ne $shellHash) { throw 'Failed update changed the shell.' }
+} finally { $locked.Dispose() }
+Install-GlazeUpdate $install $payload $work
+$updated = Get-Content -LiteralPath "$install\release-files.json" -Raw | ConvertFrom-Json
+foreach ($file in 'glaze-shell.exe','plugins\weather\weather.exe') {
+    $expected = (Get-FileHash -LiteralPath (Join-Path $build (Split-Path $file -Leaf))).Hash
+    if ((Get-FileHash -LiteralPath "$install\$file").Hash -ne $expected -or
+        ($updated.files | Where-Object path -eq $file).sha256 -ne $expected) { throw "Update missed $file" }
+}
+Write-Host 'PASS partial update and rollback preserved the installation'
 # Exercise the real recovery gate with a controlled command that exits 1. Hide the real
 # process inventory only in this test scope; the fixture never invokes real recovery/registry work.
 $core = Join-Path $install 'glaze-core.exe'
