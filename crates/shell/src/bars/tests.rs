@@ -490,6 +490,68 @@ fn islands_leave_the_gaps_click_through_and_minute_clock_damages_only_its_module
 }
 
 #[test]
+fn a_magnification_sweep_keeps_all_dock_items_on_screen() {
+    let mut config = BarsConfig::parse(
+        r#"{"preset":"macos","dock":{"extras":["desktop","trash"],"pinned":[]}}"#,
+    )
+    .unwrap();
+    config.resolve(Vec::new);
+    let mut ui = Ui::new().unwrap();
+    let model = model();
+    let tokens = look::Tokens::resolve(
+        &config.dock.look,
+        &Appearance::default(),
+        &providers::accent::read(),
+    );
+    let mut images = view::Images::default();
+    let apps: Vec<_> = apps()
+        .into_iter()
+        .cycle()
+        .take(20)
+        .enumerate()
+        .map(|(i, mut app)| {
+            app.key = i.to_string();
+            app.pinned = i < 6;
+            app
+        })
+        .collect();
+    for width in [1280, 1024] {
+        let mut draw = |zoom: &[(f32, f32)]| {
+            view::dock(
+                &config,
+                &model,
+                &apps,
+                &tokens,
+                1.0,
+                (width, 100),
+                zoom,
+                &[],
+                &mut ui,
+                &mut images,
+                None,
+            )
+        };
+        let base = draw(&[]);
+        assert_eq!(base.list.hits.len(), apps.len() + 2);
+        for &pointer in &base.rest {
+            let frame = draw(&motion::magnify(&base.rest, pointer, 48.0, 1.65, 144.0));
+            assert_eq!(
+                frame.list.hits.len(),
+                base.list.hits.len(),
+                "pointer at {pointer}"
+            );
+            assert!(
+                frame
+                    .list
+                    .hits
+                    .iter()
+                    .all(|h| h.rect.left >= 0.0 && h.rect.right <= frame.size.0 as f32)
+            );
+        }
+    }
+}
+
+#[test]
 fn docks_on_all_edges_and_taskbar_module_clicks_have_alpha() {
     let mut ui = Ui::new().unwrap();
     let model = model();

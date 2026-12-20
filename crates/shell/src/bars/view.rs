@@ -1867,22 +1867,7 @@ pub(super) fn dock_with_drag(
     } else {
         inner_pad
     };
-    let plate_radius = if taskbar || tokens.explicit_radius || theme.style == glaze_ui::Style::Fluent
-    {
-        px(tokens.radius)
-    } else {
-        px(tokens.radius).max((size * 0.225 + side_pad).round().min(px(20.0)))
-    };
     let gap = px(d.spacing.unwrap_or(6.0) as f32);
-    let length = if taskbar {
-        px(if titled {
-            d.button.unwrap_or(168.0)
-        } else {
-            d.button.unwrap_or(d.size() + 16.0)
-        } as f32)
-    } else {
-        size
-    };
     // Islands: one plate per group (pinned, running, extras), apart by a gap of wallpaper.
     let islands = d.islands && !taskbar && !tokens.bare;
     // macOS's dividers: between the kept apps and the others, and before the trash. A divider
@@ -1917,12 +1902,36 @@ pub(super) fn dock_with_drag(
             .sum::<f32>()
     };
     let sides = [side_width(0), side_width(1)];
+    let along = if horizontal { extent.0 } else { extent.1 } as f32;
+    // Keep all apps and extras on a narrow display. On a floating dock the
+    // configured size is an upper bound, with the same size for every slot.
+    let slots = apps.len() + d.extras.len();
+    let size = if !taskbar && slots > 0 {
+        let fixed = sides[0] + sides[1] + 2.0 * side_pad + dividers + (slots - 1) as f32 * gap;
+        size.min(((along - fixed) / slots as f32).floor().max(1.0))
+    } else {
+        size
+    };
+    let plate_radius =
+        if taskbar || tokens.explicit_radius || theme.style == glaze_ui::Style::Fluent {
+            px(tokens.radius)
+        } else {
+            px(tokens.radius).max((size * 0.225 + side_pad).round().min(px(20.0)))
+        };
+    let length = if taskbar {
+        px(if titled {
+            d.button.unwrap_or(168.0)
+        } else {
+            d.button.unwrap_or(d.size() + 16.0)
+        } as f32)
+    } else {
+        size
+    };
     let base = apps.len() as f32 * (length + gap)
         + d.extras.len() as f32 * (size + gap)
         + 2.0 * side_pad
         - gap
         + dividers;
-    let along = if horizontal { extent.0 } else { extent.1 } as f32;
     // Off unless asked for: no zoom, no room kept for one.
     let magnified = if d.magnify.enabled {
         d.magnify.scale as f32
@@ -1998,7 +2007,20 @@ pub(super) fn dock_with_drag(
         .map(|i| along_at(i, 0.0) + length / 2.0)
         .chain((0..d.extras.len()).map(|e| first_extra + e as f32 * (size + gap) + size / 2.0))
         .collect();
-    let zoomed = |k: usize| zoom.get(k).copied().unwrap_or((1.0, 0.0));
+    // On a crowded dock the lens must fit in the space left at both ends.
+    // Limit scale and displacement together so the outer icons never pop out.
+    let room = (start - sides[0])
+        .min(envelope - start - base - sides[1])
+        .max(0.0);
+    let growth = zoom
+        .iter()
+        .map(|&(s, x)| x.abs() + (s - 1.0) * size * 0.5)
+        .fold(0.0_f32, f32::max);
+    let strength = if growth > room { room / growth } else { 1.0 };
+    let zoomed = |k: usize| {
+        let (s, x) = zoom.get(k).copied().unwrap_or((1.0, 0.0));
+        (1.0 + (s - 1.0) * strength, x * strength)
+    };
     // Where slot `k`'s icon spans along the dock, magnified and pushed.
     let span = |k: usize| {
         let (factor, shift) = zoomed(k);
@@ -2017,7 +2039,7 @@ pub(super) fn dock_with_drag(
         .iter()
         .enumerate()
         .map(|(i, app)| {
-            let factor = zoom.get(i).map_or(1.0, |z| z.0);
+            let factor = zoomed(i).0;
             if factor <= 1.001 {
                 for &bucket in &buckets[1..] {
                     app_icon(ui, images, app, c.label, bucket);
@@ -2094,7 +2116,9 @@ pub(super) fn dock_with_drag(
     if taskbar || sides[0] > 0.0 || sides[1] > 0.0 {
         for (i, zone) in groups.iter().enumerate().take(2) {
             let mut a = if i == 0 {
-                if taskbar && d.align == ItemsAlign::Start {
+                if !taskbar {
+                    panel_start + side_pad
+                } else if d.align == ItemsAlign::Start {
                     side_pad
                 } else {
                     start + side_pad - sides[0]
@@ -2102,7 +2126,7 @@ pub(super) fn dock_with_drag(
             } else if taskbar {
                 envelope - sides[1] - side_pad
             } else {
-                start + base - side_pad
+                panel_start + panel_length - sides[1] - side_pad
             };
             if islands && sides[i] > 0.0 {
                 panel(
@@ -2124,9 +2148,47 @@ pub(super) fn dock_with_drag(
             }
         }
     }
+    // Layered windows pass clicks through completely transparent pixels. Keep a
+    // continuous hit area above the plate as the pointer crosses icon cutouts
+    // and the narrow gaps between magnified neighbors.
+    if !taskbar && !islands {
+        for k in 0..rest.len() {
+            let reach = (size * (zoomed(k).0 - 1.0)).round() - inner_pad;
+            if reach > 0.0 {
+                let (left, right) = span(k);
+                let from = if k == 0 {
+                    left
+                } else {
+                    (span(k - 1).1 + left) * 0.5
+                };
+                let to = if k + 1 == rest.len() {
+                    right
+                } else {
+                    (right + span(k + 1).0) * 0.5
+                };
+                let across = if forward {
+                    plate_top + plate_thickness
+                } else {
+                    plate_top - reach
+                };
+                f.fill(
+                    convert(from.floor(), across, to.ceil() - from.floor(), reach),
+                    0.0,
+                    Rgba::HIT,
+                );
+            }
+        }
+    }
+    let press_opacity = |id, state| {
+        let press = tokens
+            .interaction
+            .get(&id)
+            .map_or(f32::from(state == State::Pressed), |v| v.1.clamp(0.0, 1.0));
+        1.0 - 0.28 * press
+    };
     let mut badges = Vec::new();
     for (i, app) in apps.iter().enumerate() {
-        let (factor, shift) = zoom.get(i).copied().unwrap_or((1.0, 0.0));
+        let (factor, shift) = zoomed(i);
         let a = along_at(i, shift);
         let rect = convert(a, edge, length, size);
         if rect.right > dimensions.0 as f32
@@ -2153,7 +2215,9 @@ pub(super) fn dock_with_drag(
         let id = out.add(Target::Dock(app.clone()));
         let active = app.windows.iter().any(|w| w.active);
         let state = f.state(id, true);
-        let wash = if taskbar && !(d.indicator != IndicatorStyle::None && edge_pad <= px(8.0)) {
+        let wash = if !taskbar {
+            icon_rect.inflate(f.px(2.0))
+        } else if !(d.indicator != IndicatorStyle::None && edge_pad <= px(8.0)) {
             rect.inflate(f.px(3.0))
         } else {
             rect.inflate(f.px(2.0))
@@ -2165,7 +2229,7 @@ pub(super) fn dock_with_drag(
                         .min(f.px(theme.radius.small + 2.0))
                 } else {
                     // Concentric with the squircle icon tile inside the 2 px wash inflate.
-                    (size * 0.225 + f.px(2.0)).round()
+                    (s * 0.225 + f.px(2.0)).round()
                 }
             },
             |r| f.px(r).min(wash.height() / 2.0),
@@ -2180,14 +2244,13 @@ pub(super) fn dock_with_drag(
             let rest = if active { c.hover } else { Rgba::TRANSPARENT };
             f.fill(wash, radius, rest);
             item_wash(&mut f, wash, radius, tokens, visual);
-        } else if state != State::Rest {
+        } else if state != State::Rest || tokens.interaction.contains_key(&id) {
             // Floating dock icons stay clean at rest (running/active state is the indicator dot);
             // hover/press draw a quiet concentric wash inside the padding.
             item_wash(&mut f, wash, radius, tokens, visual);
         }
         // A pressed icon sinks a little and darkens, as the Dock's do; the rest is the
         // magnification and the name's tooltip.
-        let pressed = state == State::Pressed;
         let dragged = drag.is_some_and(|d| d.key == app.key);
         let sink = icon_rect.width() * (1.0 - visual.scale) / 2.0;
         let shown = icon_rect.inflate(-sink.round());
@@ -2206,7 +2269,7 @@ pub(super) fn dock_with_drag(
                 f.push(Op::Image {
                     rect: fit(image, shown),
                     image: image.clone(),
-                    opacity: fade * if pressed { 0.72 } else { 1.0 },
+                    opacity: fade * press_opacity(id, state),
                     source: None,
                 });
             }
@@ -2423,7 +2486,7 @@ pub(super) fn dock_with_drag(
             },
             |r| f.px(r).min(wash.height() / 2.0),
         );
-        if state != State::Rest {
+        if state != State::Rest || tokens.interaction.contains_key(&id) {
             item_wash(&mut f, wash, radius, tokens, visual);
         }
         let sink = (rect.width() * (1.0 - visual.scale) / 2.0).round();
@@ -2433,7 +2496,7 @@ pub(super) fn dock_with_drag(
                 f.push(Op::Image {
                     rect: fit(image, shown),
                     image: image.clone(),
-                    opacity: if state == State::Pressed { 0.72 } else { 1.0 },
+                    opacity: press_opacity(id, state),
                     source: None,
                 });
             }
@@ -2464,7 +2527,7 @@ pub(super) fn dock_with_drag(
                 f.icon(
                     shown,
                     *icon,
-                    d.size() as f32 * glyph_ratio * zoomed(k).0 * visual.scale,
+                    (size / scale) * glyph_ratio * zoomed(k).0 * visual.scale,
                     ink,
                 );
             }

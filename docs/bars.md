@@ -94,7 +94,7 @@ overrides. Theme `bars.appearance` supplies the appearance under `bars.json`'s a
 Dock right-click menus read the app's native Windows jump list on a worker when opened.
 Pinned destinations, Recent/Frequent, custom categories and Tasks are flat sections with muted,
 non-interactive headers above the app's
-launch, Pin/Unpin and Close commands. Shell links retain their complete serialized target,
+launch, Pin/Unpin, Close and optional End task commands. Shell links retain their complete serialized target,
 arguments, working directory and shell properties; Windows executes them. Missing lists show
 only the basic commands. AutomaticDestinations are read as memory-backed OLE storage, including
 DestList versions 1–4 and 6; CustomDestinations use bounded shell-link framing. Destination paths
@@ -108,9 +108,9 @@ and size. The second delivery updates open rows without replaying opening motion
 280 design-pixel width and ellipsize long labels. They omit per-window rows and redundant New
 window commands (the app launch row and native Tasks provide those actions).
 
-Bar menus attach to the rendered icon and stay outside the current visible bar bounds, including
-magnified icons and reveal transforms. They open away from each dock edge with a six-pixel scaled
-gap, clamp to the monitor work area, and retain that edge as asynchronous rows arrive. Tray and
+Bar menus attach to the rendered icon, accounting for magnification and reveal transforms.
+Dock menus keep their opening position as the pointer moves away. They open away from each dock
+edge with a six-pixel scaled gap, clamp to the monitor work area, and retain that edge as asynchronous rows arrive. Tray and
 bar flyout menus use the same placement. Empty categories are omitted, matching [Windows taskbar
 guidance](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar-extensions).
 
@@ -416,20 +416,24 @@ subscriptions. User pause does not remove the user's taskbar.
 
 ## Dock behavior
 
-Pins come first; running groups retain first-seen order. App grouping/eligibility is the existing
-WinEvent-driven `apps` service (AUMID, otherwise process image). `running` accepts true, false or
-monitor; `split` makes one item per window. Pins default to Windows' pinned shortcuts, with Explorer
-when none exist. Shortcut identity, app names and icons are resolved on the existing icon worker.
+Pins come first. Running groups retain first-seen order. The dock uses the window's AppUserModelID,
+then its process package ID, then its executable path. Exact IDs take precedence over path matches.
+Profiles sharing a browser executable keep their own icons and launch shortcuts when Windows provides them.
+`running` accepts true, false or monitor. `split` makes one item per window. Pins default to Windows'
+pinned shortcuts, with Explorer when none exist. The icon worker resolves shortcuts, app names and icons.
 
 - Left activates the most recent window, minimizes an already-active one and activates the next
   eligible window, or launches an app with no windows. Middle launches another instance. Wheel
   up/down cycles across a grouped app's windows when more than one is open.
-- Right opens the native command menu with windows, New window, Pin/Unpin and Close.
+- Right-click opens the app's jump list and taskbar commands. With Windows' taskbar **End task**
+  setting enabled, eligible running apps also offer **End task**. This force-quits the processes
+  owning the selected windows. Unsaved work in other windows or profiles sharing a process can be lost.
 - Drag reorders pins with a live accent insertion bar (dimming the dragged tile and fading further
   when pulled past the unpin threshold), pins a running item and unpins an item pulled well off the
   dock. Split-off windows do not edit pins. Edits preserve the rest of `bars.json`.
 - Running/active/attention indicators, count badges and optional taskbar titles are drawn natively.
-- Magnification uses the former page's cosine falloff and continuous neighbor displacement. Springs
+- Magnification moves icon edges continuously with a cosine falloff. Icons and dividers outside
+  the magnified region stay still as the pointer crosses a gap. Springs
   settle with an exact final frame. The shell's high-resolution ticker is armed only during motion.
 - Launch and attention motion are bounded (launch ends on the first window or after four seconds).
 - Hover previews retain the configured delay, live DWM thumbnails, window activation and close

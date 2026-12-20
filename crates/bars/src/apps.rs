@@ -11,6 +11,7 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{
@@ -64,7 +65,7 @@ pub struct AppWindow {
     pub hwnd: isize,
     pub title: String,
     pub minimized: bool,
-    /// The window's `PKEY_AppUserModel_ID`.
+    /// An explicit window ID (e.g. a browser profile) takes priority over the process package.
     pub aumid: Option<String>,
     /// The process image, lowercase.
     pub exe: Option<String>,
@@ -91,13 +92,18 @@ pub fn group_key(window: &AppWindow) -> String {
 }
 
 /// What identifies an app's executable across its updates: the path, lowercase, with a
-/// Squirrel version folder folded away (`…\Discord\app-1.0.9188\Discord.exe` is
+/// Squirrel or Phoenix version folder folded away (`…\Discord\app-1.0.9188\Discord.exe` is
 /// `…\discord\discord.exe`), which is also what its shortcut starts ([`squirrel_target`]).
 pub fn exe_identity(exe: &str) -> String {
     let exe = exe.to_lowercase().replace('/', "\\");
     let parts: Vec<&str> = exe.rsplitn(3, '\\').collect();
     match parts.as_slice() {
-        [file, version, root] if version.starts_with("app-") => format!("{root}\\{file}"),
+        [file, version, root]
+            if version.starts_with("app-")
+                || version.strip_prefix("phoenix-").is_some_and(|v| {
+                    v.starts_with(|c: char| c.is_ascii_digit())
+                        && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                }) => format!("{root}\\{file}"),
         _ => exe,
     }
 }
@@ -175,14 +181,21 @@ pub struct Pin {
 }
 
 impl Pin {
-    /// The same AppUserModelID, else the same executable across updates ([`exe_identity`]).
-    fn matches(&self, group: &Group) -> bool {
-        let same = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
-        let exe = |e: &Option<String>| e.as_deref().map(exe_identity);
-        match (&self.aumid, &group.aumid) {
-            (Some(_), Some(_)) => same(&self.aumid, &group.aumid),
-            _ => same(&exe(&self.exe), &exe(&group.exe)),
+    fn same_id(&self, group: &Group) -> bool {
+        let Some(id) = &self.aumid else { return false };
+        if let Some(window_id) = &group.aumid {
+            return id.eq_ignore_ascii_case(window_id);
         }
+        // Some AppsFolder items have no target path. Only infer a Squirrel
+        // identity for a versioned install of the matching executable.
+        self.exe.is_none()
+            && group.exe.as_deref().is_some_and(|exe| {
+                let name = file_stem(exe);
+                id.eq_ignore_ascii_case(&format!("com.squirrel.{name}.{name}"))
+                    && !exe_identity(exe).eq_ignore_ascii_case(exe)
+                    && squirrel_aumid(exe)
+                        .is_some_and(|inferred| id.eq_ignore_ascii_case(&inferred))
+            })
     }
 }
 
@@ -246,10 +259,10 @@ pub struct View<'a> {
 pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: View) -> Vec<Item> {
     use crate::config::Running as Show;
     let here = |w: &AppWindow| view.running != Show::Monitor || w.monitor == view.monitor;
-    let windows_of = |groups: &[&Group]| -> Vec<ItemWindow> {
-        groups
+    let windows_of = |apps: &[&Running]| -> Vec<ItemWindow> {
+        apps
             .iter()
-            .flat_map(|g| &g.windows)
+            .flat_map(|app| &app.group.windows)
             .filter(|w| here(w))
             .map(|w| ItemWindow {
                 hwnd: w.hwnd,
@@ -260,44 +273,78 @@ pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: Vie
             })
             .collect()
     };
-    let mut claimed = vec![false; running.len()];
+    // Reserve exact IDs before considering paths. Otherwise an earlier generic pin
+    // can take a later profile's windows, or every PWA sharing the browser's exe.
+    let mut owners: Vec<_> = running
+        .iter()
+        .map(|app| pins.iter().position(|p| p.same_id(&app.group)))
+        .collect();
+    let exes: Vec<_> = running
+        .iter()
+        .map(|a| a.group.exe.as_deref().map(exe_identity))
+        .collect();
+    for (i, pin) in pins.iter().enumerate() {
+        let Some(exe) = pin.exe.as_deref().map(exe_identity) else {
+            continue;
+        };
+        let mut candidates = Vec::new();
+        for (j, app) in running.iter().enumerate() {
+            if owners[j].is_some() || exes[j].as_ref() != Some(&exe) {
+                continue;
+            }
+            if app.group.aumid.is_none() {
+                owners[j] = Some(i);
+            } else if pin.aumid.is_none() {
+                candidates.push(j);
+            }
+        }
+        // A generic pin may claim one explicit identity. Prefer the base ID over
+        // its qualified children, then first-seen order (never current Z order).
+        if let Some(&j) = candidates.iter().min_by_key(|&&j| {
+            let key = &running[j].group.key;
+            let child = candidates.iter().any(|&k| {
+                key.strip_prefix(&running[k].group.key)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+            });
+            (child, order.iter().position(|k| k == key))
+        }) {
+            owners[j] = Some(i);
+        }
+    }
     let mut items: Vec<Item> = pins
         .iter()
-        .map(|pin| {
-            let groups: Vec<&Group> = running
+        .enumerate()
+        .map(|(i, pin)| {
+            let owned: Vec<_> = running
                 .iter()
-                .zip(claimed.iter_mut())
-                .filter(|(app, claimed)| !**claimed && pin.matches(&app.group))
-                .map(|(app, claimed)| {
-                    *claimed = true;
-                    &app.group
-                })
+                .zip(&owners)
+                .filter_map(|(app, &owner)| (owner == Some(i)).then_some(app))
                 .collect();
             Item {
                 key: pin_key(&pin.path),
                 name: pin.name.clone(),
                 path: pin.path.clone(),
-                icon: pin.icon.clone(),
+                icon: pin.icon.clone().or_else(|| owned.iter().find_map(|app| app.icon.clone())),
                 pinned: true,
-                windows: windows_of(&groups),
+                windows: windows_of(&owned),
                 // A Squirrel pin (`Update.exe --processStart Discord.exe`) has no AUMID of its
                 // own; its windows' is what notifications and badges key by.
                 aumid: pin
                     .aumid
                     .clone()
-                    .or_else(|| groups.iter().find_map(|g| g.aumid.clone())),
+                    .or_else(|| owned.iter().find_map(|app| app.group.aumid.clone())),
                 exe: pin
                     .exe
                     .clone()
-                    .or_else(|| groups.iter().find_map(|g| g.exe.clone())),
+                    .or_else(|| owned.iter().find_map(|app| app.group.exe.clone())),
             }
         })
         .collect();
     if view.running != Show::None {
         let mut rest: Vec<&Running> = running
             .iter()
-            .zip(&claimed)
-            .filter(|(app, claimed)| !**claimed && app.group.windows.iter().any(here))
+            .zip(&owners)
+            .filter(|(app, owner)| owner.is_none() && app.group.windows.iter().any(here))
             .map(|(app, _)| app)
             .collect();
         rest.sort_by_key(|app| order.iter().position(|k| *k == app.group.key));
@@ -307,7 +354,7 @@ pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: Vie
             path: app.path.clone(),
             icon: app.icon.clone(),
             pinned: false,
-            windows: windows_of(&[&app.group]),
+            windows: windows_of(&[app]),
             aumid: app.group.aumid.clone(),
             exe: app.group.exe.clone(),
         }));
@@ -332,7 +379,7 @@ pub struct Apps {
     pub groups: Vec<Group>,
     /// First-seen order of the groups (see [`update_order`]).
     pub order: Vec<String>,
-    exes: HashMap<u32, Option<String>>,
+    processes: HashMap<u32, ProcessIdentity>,
 }
 
 impl Apps {
@@ -345,13 +392,14 @@ impl Apps {
             .filter_map(|hwnd| {
                 let (facts, pid) = facts(hwnd, ours);
                 taskbar_eligible(&facts).then(|| {
-                    let exe = self.exes.remove(&pid).unwrap_or_else(|| process_image(pid));
-                    seen.insert(pid, exe.clone());
-                    read_window(hwnd, exe)
+                    let process = seen.entry(pid).or_insert_with(|| {
+                        self.processes.remove(&pid).unwrap_or_else(|| process_identity(pid))
+                    });
+                    read_window(hwnd, process)
                 })
             })
             .collect();
-        self.exes = seen;
+        self.processes = seen;
         let groups = group(windows);
         update_order(&mut self.order, &groups);
         let changed = groups != self.groups;
@@ -448,14 +496,14 @@ fn facts(hwnd: HWND, ours: u32) -> (Facts, u32) {
     }
 }
 
-fn read_window(hwnd: HWND, exe: Option<String>) -> AppWindow {
+fn read_window(hwnd: HWND, process: &ProcessIdentity) -> AppWindow {
     AppWindow {
         hwnd: hwnd.0 as isize,
         title: window_title(hwnd),
         // SAFETY: a read-only query.
         minimized: unsafe { IsIconic(hwnd) }.as_bool(),
-        aumid: window_aumid(hwnd),
-        exe,
+        aumid: window_aumid(hwnd).or_else(|| process.aumid.clone()),
+        exe: process.exe.clone(),
         monitor: window_monitor(hwnd),
     }
 }
@@ -491,11 +539,10 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// The process image path, lowercase. A running exe renamed aside (`deploy-local.ps1` moves an
-/// open Studio's to `<name>.exe.old-<stamp>`) is reported at its new name; it reads as the
-/// original exe in the same folder, so its icon and identity stay the app's.
-fn process_image(pid: u32) -> Option<String> {
-    process_image_path(pid).map(|path| renamed_aside(&path).unwrap_or(path))
+#[derive(Default)]
+struct ProcessIdentity {
+    exe: Option<String>,
+    aumid: Option<String>,
 }
 
 /// `x.exe` for `x.exe.old-<anything>`.
@@ -504,10 +551,13 @@ fn renamed_aside(path: &str) -> Option<String> {
     Some(format!("{exe}.exe"))
 }
 
-fn process_image_path(pid: u32) -> Option<String> {
-    // SAFETY: a limited query handle, closed before returning; the buffer outlives the call.
+/// Packaged desktop apps can have only a process AppID, with no window property.
+fn process_identity(pid: u32) -> ProcessIdentity {
+    // SAFETY: both queries share a limited handle; buffers outlive the calls.
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return ProcessIdentity::default();
+        };
         let mut buffer = [0u16; 1024];
         let mut len = buffer.len() as u32;
         let ok = QueryFullProcessImageNameW(
@@ -516,9 +566,17 @@ fn process_image_path(pid: u32) -> Option<String> {
             PWSTR(buffer.as_mut_ptr()),
             &mut len,
         );
+        let exe = ok.ok().map(|()| {
+            let path = String::from_utf16_lossy(&buffer[..len as usize]).to_lowercase();
+            renamed_aside(&path).unwrap_or(path)
+        });
+        len = buffer.len() as u32;
+        let id = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buffer.as_mut_ptr())));
         let _ = CloseHandle(process);
-        ok.ok()?;
-        Some(String::from_utf16_lossy(&buffer[..len as usize]).to_lowercase())
+        // The AppID query includes the terminating NUL in its length.
+        let aumid =
+            (id.is_ok() && len > 1).then(|| String::from_utf16_lossy(&buffer[..len as usize - 1]));
+        ProcessIdentity { exe, aumid }
     }
 }
 
@@ -759,6 +817,62 @@ mod tests {
         let summary: Vec<(&str, bool, usize)> =
             items.iter().map(|i| (i.name.as_str(), i.pinned, i.windows.len())).collect();
         assert_eq!(summary, [("Discord", true, 2), ("x", false, 1)]);
+    }
+
+    #[test]
+    fn discord_apps_folder_pin_claims_the_running_phoenix_executable() {
+        let exe = r"c:\users\me\appdata\local\discord\phoenix-2.0.101989\Discord.exe";
+        let pins = [Pin {
+            path: r"shell:AppsFolder\com.squirrel.Discord.Discord".into(),
+            aumid: Some("com.squirrel.Discord.Discord".into()),
+            exe: Some(r"c:\users\me\appdata\local\discord\discord.exe".into()),
+            ..Pin::default()
+        }];
+        let apps: Vec<_> = group(vec![window(1, None, Some(exe))])
+            .into_iter()
+            .map(|g| running(g, "Discord"))
+            .collect();
+        for pin in [
+            pins[0].clone(),
+            Pin {
+                exe: None,
+                ..pins[0].clone()
+            },
+        ] {
+            let items = dock_items(&[pin], &apps, &[], View::default());
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].windows.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_generic_browser_pin_cannot_swallow_distinct_profiles_or_steal_an_exact_match() {
+        let apps: Vec<_> = group(vec![
+            window(1, Some("Browser.UserData.Profile2"), Some(CHROME)),
+            window(2, Some("Browser.UserData.Profile3"), Some(CHROME)),
+            window(3, Some("Browser"), Some(CHROME)),
+        ])
+        .into_iter()
+        .map(|g| running(g, "Browser"))
+        .collect();
+        let pins = [
+            Pin {
+                path: CHROME.into(),
+                exe: Some(CHROME.into()),
+                ..Pin::default()
+            },
+            Pin {
+                path: "Work.lnk".into(),
+                exe: Some(CHROME.into()),
+                aumid: Some("Browser.UserData.Profile2".into()),
+                ..Pin::default()
+            },
+        ];
+        let items = dock_items(&pins, &apps, &[], View::default());
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].windows[0].hwnd, 3);
+        assert_eq!(items[1].windows[0].hwnd, 1);
+        assert_eq!(items[2].windows[0].hwnd, 2);
     }
 
     #[test]

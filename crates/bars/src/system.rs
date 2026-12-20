@@ -3,6 +3,9 @@
 //! Window activation runs on the bar's input thread. The user's click gives the process
 //! foreground rights to pass to the app; the bar itself remains nonactivating.
 
+mod end_task;
+pub use end_task::EndTask;
+
 use std::time::Instant;
 
 use serde::Serialize;

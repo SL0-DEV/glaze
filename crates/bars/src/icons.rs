@@ -1,4 +1,4 @@
-//! App names, shortcut identities and 64 px PNG icons, resolved on an STA worker and cached
+//! App names, shortcut identities and PNG icons, resolved on an STA worker and cached
 //! on disk. Native callers receive file paths; there is no virtual host or browser cache.
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
     IWICImagingFactory, WICBitmapEncoderNoCache,
 };
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -23,19 +23,21 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, IPersistFile, STGM_READ,
 };
-use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName};
+use windows::Win32::UI::Shell::PropertiesSystem::{
+    GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
+};
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_Programs, IShellItem, IShellItemImageFactory, IShellLinkW,
-    KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY,
-    SIIGBF_ICONONLY, ShellLink,
+    FOLDERID_CommonPrograms, FOLDERID_ImplicitAppShortcuts, FOLDERID_Programs, IShellItem,
+    IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
+    SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
 use crate::apps::file_stem;
 use crate::wake::{Msg, Waker};
 
-/// The virtual host the icon cache is mapped to.
-const ICON_SIZE: i32 = 64;
+/// Enough source pixels for a magnified 48 DIP icon at 150% scaling.
+const ICON_SIZE: i32 = 128;
 
 /// Resolves toast app identities using the same shell images and PNG cache as dock icons.
 /// Construct on a COM-initialized worker; Start Menu shortcuts are indexed only on a miss.
@@ -63,7 +65,9 @@ impl AppIconResolver {
         let from_path = |path: &str| {
             shell_item(path).and_then(|item| icon(&item, &path.to_lowercase(), wic, dir))
         };
-        let shortcuts = self.shortcuts.get_or_init(start_menu_app_ids);
+        let shortcuts = self
+            .shortcuts
+            .get_or_init(|| shortcut_ids(start_menu_dirs()));
         shortcuts
             .get(&aumid.to_lowercase())
             .and_then(|path| {
@@ -78,22 +82,24 @@ impl AppIconResolver {
 pub fn start_menu_dirs() -> Vec<PathBuf> {
     [FOLDERID_Programs, FOLDERID_CommonPrograms]
         .iter()
-        .filter_map(|id| {
-            // SAFETY: the returned string is ours to free.
-            unsafe {
-                let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-                let text = path.to_string().ok();
-                CoTaskMemFree(Some(path.0.cast()));
-                text.map(PathBuf::from)
-            }
-        })
+        .filter_map(known_folder)
         .collect()
 }
 
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: the returned string is ours to free.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text.map(PathBuf::from)
+    }
+}
+
 /// Match System.AppUserModel.ID, never a display-name guess; user shortcuts take precedence.
-fn start_menu_app_ids() -> HashMap<String, PathBuf> {
+fn shortcut_ids(roots: impl IntoIterator<Item = PathBuf>) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
-    for root in start_menu_dirs() {
+    for root in roots {
         let mut dirs = vec![root];
         while let Some(dir) = dirs.pop() {
             let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -201,8 +207,9 @@ fn spawn(waker: Waker, dir: PathBuf) -> Sender<Source> {
                     .inspect_err(|e| log::warn!("no icons (WIC): {e}"))
                     .ok();
             let _ = std::fs::create_dir_all(&dir);
+            let mut implicit = HashMap::new();
             for source in rx {
-                let described = describe(&source, wic.as_ref(), &dir);
+                let described = describe(&source, wic.as_ref(), &dir, &mut implicit);
                 waker.send(Msg::Described(source, described));
             }
         });
@@ -212,7 +219,12 @@ fn spawn(waker: Waker, dir: PathBuf) -> Sender<Source> {
     tx
 }
 
-fn describe(source: &Source, wic: Option<&IWICImagingFactory>, dir: &Path) -> Described {
+fn describe(
+    source: &Source,
+    wic: Option<&IWICImagingFactory>,
+    dir: &Path,
+    implicit: &mut HashMap<String, PathBuf>,
+) -> Described {
     match source {
         Source::Path(path) => describe_path(path, wic, dir),
         Source::App { aumid, exe } => {
@@ -227,7 +239,18 @@ fn describe(source: &Source, wic: Option<&IWICImagingFactory>, dir: &Path) -> De
                     exe: exe.clone(),
                 })
             });
-            via_start
+            // A browser's non-default profiles often have no AppsFolder entry. Explorer
+            // keeps their icon, display name and launch arguments in per-AppID shortcuts.
+            let via_profile = || {
+                let id = aumid.as_ref()?.to_lowercase();
+                if !implicit.contains_key(&id) {
+                    *implicit = shortcut_ids(known_folder(&FOLDERID_ImplicitAppShortcuts));
+                }
+                let path = implicit.get(&id)?;
+                let profile = describe_path(&path.to_string_lossy(), wic, dir);
+                (profile.aumid.as_ref()?.eq_ignore_ascii_case(&id)).then_some(profile)
+            };
+            via_start.or_else(via_profile)
                 .or_else(|| exe.as_ref().map(|exe| describe_path(exe, wic, dir)))
                 .unwrap_or_default()
         }
@@ -255,12 +278,32 @@ fn describe_path(path: &str, wic: Option<&IWICImagingFactory>, dir: &Path) -> De
         described.name = version_description(path).or(described.name);
     }
     if let Some(item) = shell_item(path) {
+        if lower.starts_with(r"shell:appsfolder\") {
+            // Desktop programs like Discord register an ID but omit it on their
+            // windows. The shell entry supplies the actual executable to match.
+            described.exe = link_target(&item);
+        }
         if !lower.ends_with(".exe") {
             described.name = display_name(&item).or(described.name);
         }
         described.icon = wic.and_then(|wic| icon(&item, &lower, wic, dir));
     }
     described
+}
+
+fn link_target(item: &IShellItem) -> Option<String> {
+    // SAFETY: the property is a shell-allocated string, copied before freeing.
+    unsafe {
+        let target = item
+            .cast::<IShellItem2>()
+            .ok()?
+            .GetString(&PKEY_Link_TargetParsingPath)
+            .ok()?;
+        let path = target.to_string().ok();
+        CoTaskMemFree(Some(target.0.cast()));
+        path.map(|p| p.to_lowercase())
+            .filter(|p| p.ends_with(".exe"))
+    }
 }
 
 pub(crate) fn shell_item(path: &str) -> Option<IShellItem> {
@@ -388,7 +431,7 @@ fn file_cache_name(key: &str) -> String {
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()),
         )
     });
-    cache_name(&format!("{key}:{version:?}"))
+    cache_name(&format!("{key}:{version:?}:{ICON_SIZE}"))
 }
 
 /// Stores ready-made PNG bytes in the cache (named by their content) and returns the URL.

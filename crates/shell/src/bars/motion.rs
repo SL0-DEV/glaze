@@ -204,39 +204,31 @@ impl Value {
     }
 }
 
-/// Extra icon width pushes neighbors apart, anchored continuously under the pointer.
+/// Map both edges through the integral of the cosine falloff. Beyond the
+/// lens the displacement is constant, even as the pointer crosses a divider.
 pub fn magnify(centers: &[f32], pointer: f32, size: f32, max: f32, radius: f32) -> Vec<(f32, f32)> {
-    let mut before = 0.0;
-    let mut values: Vec<_> = centers
+    let Some((&first, &last)) = centers.first().zip(centers.last()) else {
+        return Vec::new();
+    };
+    let pointer = pointer.clamp(first, last);
+    let radius = radius.max(1.0);
+    let half = size * 0.5;
+    let unit = radius / std::f32::consts::PI;
+    let integral = |x: f32| {
+        let d = x.clamp(-radius, radius);
+        d + unit * (d / unit).sin()
+    };
+    // A centered icon reaches exactly the user's requested scale.
+    let gain = (max - 1.0) * half / integral(half).max(f32::EPSILON);
+    centers
         .iter()
         .map(|&center| {
-            let d = ((center - pointer).abs() / radius.max(1.0)).min(1.0);
-            let scale = 1.0 + (max - 1.0) * (1.0 + (std::f32::consts::PI * d).cos()) / 2.0;
-            let extra = (scale - 1.0) * size;
-            let shift = before + extra / 2.0;
-            before += extra;
-            (scale, shift)
+            let d = center - pointer;
+            let left = gain * integral(d - half);
+            let right = gain * integral(d + half);
+            (1.0 + (right - left) / size.max(1.0), (left + right) * 0.5)
         })
-        .collect();
-    let anchor = centers
-        .windows(2)
-        .position(|c| pointer >= c[0] && pointer < c[1])
-        .map(|i| {
-            let t = (pointer - centers[i]) / (centers[i + 1] - centers[i]);
-            values[i].1 + (values[i + 1].1 - values[i].1) * t
-        })
-        .unwrap_or_else(|| {
-            if pointer < centers.first().copied().unwrap_or(0.0) {
-                values.first()
-            } else {
-                values.last()
-            }
-            .map_or(0.0, |v| v.1)
-        });
-    for (_, shift) in &mut values {
-        *shift -= anchor;
-    }
-    values
+        .collect()
 }
 
 #[cfg(test)]
@@ -295,11 +287,34 @@ mod tests {
         assert!(!value.step(now + std::time::Duration::from_secs(60)));
     }
     #[test]
+    fn crossing_a_gap_does_not_nudge_distant_icons_or_dividers() {
+        let centers = [24., 78., 139., 193., 247., 301., 355., 416., 470.];
+        let from = magnify(&centers, 78., 48., 1.65, 144.);
+        for pointer in 79..=193 {
+            let zoom = magnify(&centers, pointer as f32, 48., 1.65, 144.);
+            for i in [7, 8] {
+                assert_eq!(zoom[i], from[i], "distant divider moved at {pointer}");
+            }
+            for i in 1..centers.len() {
+                let right = centers[i - 1] + zoom[i - 1].1 + 24. * zoom[i - 1].0;
+                let left = centers[i] + zoom[i].1 - 24. * zoom[i].0;
+                assert!(left - right >= 5.99);
+            }
+        }
+    }
+
+    #[test]
     fn zoom_pushes_neighbors_and_keeps_pointer_anchor() {
         let values = magnify(&[24.0, 78.0, 132.0], 78.0, 48.0, 1.5, 144.0);
         assert!((values[1].0 - 1.5).abs() < 0.001);
         assert!(values[0].1 < 0.0 && values[2].1 > 0.0);
         assert!(values[1].1.abs() < 0.001);
         assert_eq!(magnify(&[], 0.0, 48.0, 1.5, 144.0), []);
+        let edge = magnify(&[24.0, 78.0, 132.0], 0.0, 48.0, 1.5, 144.0);
+        assert_eq!(
+            edge[0],
+            (1.5, 0.0),
+            "the first icon should stay under the pointer"
+        );
     }
 }

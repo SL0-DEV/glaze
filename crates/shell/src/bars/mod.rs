@@ -79,6 +79,7 @@ enum Command {
     Jump(providers::jump_list::Launch),
     Close(isize),
     CloseAll(Vec<isize>),
+    EndTask(system::EndTask),
     Launch(String),
     Pin(Pinned),
     Unpin(String),
@@ -752,50 +753,59 @@ impl Bars {
         if services::take_due(&mut self.preview_close, now) {
             self.preview = None;
         }
+        for bar in &mut self.bars {
+            bar.studio_session(self.studio_active);
+        }
+        if let Err(e) = self.paint(ui, now) {
+            log::error!("painting bars: {e:#}");
+        }
+        at = tick_spent("paint", at);
+        // Check the latest painted hit after any layout or zoom change.
         if self.preview_due.as_ref().is_some_and(|p| p.0 <= now) {
             let (_, index, key) = self.preview_due.take().unwrap();
             self.show_preview(ui, index, &key);
         }
-        at = tick_spent("preview", at);
-        for bar in &mut self.bars { bar.studio_session(self.studio_active); }
-        if let Err(e) = self.paint(ui, now) {
-            log::error!("painting bars: {e:#}");
+        // A dock menu stays where it opened. Reanchoring it to a moving
+        // magnified icon makes the entire menu slide under the pointer.
+        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.is_open())
+            && let Some((source, hit)) = self.menu_anchor
+            && let Some((attachment, _)) = self.bars.iter()
+                .find(|b| b.kind != BarKind::Dock && b.surface.id() == source)
+                .and_then(|b| b.menu_attachment_for(hit, None))
+        {
+            let _ = menu.reanchor(ui, attachment);
         }
-        if self.menu.as_ref().is_some_and(Menu::is_open)
-            && let Some((source,hit))=self.menu_anchor
-            && let Some((attachment,_))=self.bars.iter().find(|b|b.surface.id()==source).and_then(|b|b.menu_attachment_for(hit,None))
-            && let Some(menu)=&mut self.menu {let _=menu.reanchor(ui,attachment);}
-        tick_spent("paint", at);
+        tick_spent("preview", at);
     }
 
-    /// Shows app `key`'s window previews over its icon on bar `index`: swapped into the open
-    /// popup at once, else in a new one. Cancels the pending open/close and hides the tooltip.
+    /// A delayed preview belongs to the app still under the pointer.
     fn show_preview(&mut self, ui: &mut Ui, index: usize, key: &str) {
-        self.preview_due = None;
+        if self.press.is_some() || self.menu.as_ref().is_some_and(Menu::is_open) {
+            return;
+        }
+        let Some(b) = self
+            .bars
+            .get(index)
+            .filter(|b| !b.hidden && b.config.dock.preview.enabled)
+        else {
+            return;
+        };
+        let Some(hit) = b.pointer.and_then(|at| b.frame.list.hit_at(at)) else {
+            return;
+        };
+        let Some(Target::Dock(app)) = b.frame.targets.get(hit.id as usize - 1) else {
+            return;
+        };
+        if app.key != key || app.windows.is_empty() {
+            return;
+        }
+        let app = app.clone();
         self.preview_close = None;
         self.tooltip_due = None;
         if let Some(tip) = &mut self.tooltip {
             tip.hide();
             tip.release();
         }
-        let Some(b) = self.bars.get(index).filter(|b| !b.hidden) else {
-            return;
-        };
-        let Some((i, app)) = b
-            .frame
-            .targets
-            .iter()
-            .enumerate()
-            .find_map(|(i, t)| match t {
-                Target::Dock(app) if app.key == key => Some((i, app.clone())),
-                _ => None,
-            })
-        else {
-            return;
-        };
-        let Some(hit) = b.frame.list.hits.iter().find(|h| h.id == i as u32 + 1) else {
-            return;
-        };
         let origin = b.origin();
         let anchor = hit.rect.offset(origin.0 as f32, origin.1 as f32);
         let (tokens, scale, vertical) = (b.tokens.clone(), b.scale(), !b.horizontal());
@@ -821,6 +831,11 @@ impl Bars {
 
     /// Delayed hover work has no recurring timer and never runs on pointer-down.
     fn hover_tick(&mut self, ui: &mut Ui, now: Instant) {
+        if self.press.is_some() || self.menu.as_ref().is_some_and(Menu::is_open) {
+            self.tooltip_due = None;
+            self.warm_due = None;
+            return;
+        }
         if self.warm_due.is_some_and(|t| t.0 <= now) {
             let (_, index, hit) = self.warm_due.take().unwrap();
             if let Some(b) = self
@@ -1386,6 +1401,14 @@ impl Bars {
             e => e,
         };
         let event = &event;
+        if matches!(event, Event::Press(..) | Event::DoubleClick(..)) {
+            self.preview_due = None;
+            self.preview = None;
+            self.jump_pending = None;
+            if let Some(menu) = &mut self.menu {
+                menu.close();
+            }
+        }
         if matches!(
             event,
             Event::Leave | Event::Press(..) | Event::Key(_) | Event::Deactivated
@@ -1489,7 +1512,7 @@ impl Bars {
                 let b = &mut self.bars[index];
                 b.pointer = Some(p.at);
                 b.hide_at = None;
-                let hit = b.frame.target(p.at).map(|(id, _)| id);
+                let hit = b.frame.list.hit_at(p.at).map(|h| h.id);
                 if hit != b.hover {
                     b.hover = hit;
                     b.dirty = true;
@@ -1522,9 +1545,12 @@ impl Bars {
                 let delay = Duration::from_millis(b.config.dock.preview.delay as u64);
                 if b.config.dock.preview.enabled
                     && self.press.is_none()
+                    && b.pressed.is_none()
                     && !self.menu.as_ref().is_some_and(Menu::is_open)
                 {
-                    if let Some((_, Target::Dock(app))) = b.frame.target(p.at) {
+                    if let Some(Target::Dock(app)) =
+                        hit.and_then(|id| b.frame.targets.get(id as usize - 1))
+                    {
                         self.preview_close = None;
                         if app.windows.is_empty() {
                             // An app with no windows here has no previews: the previous app's,
@@ -1533,14 +1559,16 @@ impl Bars {
                             if self.preview.is_some() {
                                 self.preview_close = Some(now + Duration::from_millis(280));
                             }
-                        } else if self.preview.as_ref().is_some_and(|v| v.key != app.key) {
-                            // Open previews follow the pointer to the next app at once, in the
-                            // same popup.
-                            self.show_preview(ui, index, &app.key);
-                        } else if self.preview.is_none()
-                            && self.preview_due.as_ref().is_none_or(|v| v.2 != app.key)
-                        {
-                            self.preview_due = Some((now + delay, index, app.key));
+                        } else if self.preview.as_ref().is_some_and(|v| v.key == app.key) {
+                            self.preview_due = None;
+                        } else if self.preview_due.as_ref().is_none_or(|v| v.1 != index || v.2 != app.key) {
+                            // Keep switches quick without flashing every intervening preview.
+                            let delay = if self.preview.is_some() {
+                                delay.min(Duration::from_millis(100))
+                            } else {
+                                delay
+                            };
+                            self.preview_due = Some((now + delay, index, app.key.clone()));
                         }
                     } else {
                         self.preview_due = None;
@@ -1586,6 +1614,15 @@ impl Bars {
                     self.press = None;
                 }
             }
+            Event::Press(p, Button::Right) if self.bars[index].kind == BarKind::Dock => {
+                let b = &mut self.bars[index];
+                if let Some(hit) = b.frame.list.hit_at(p.at) {
+                    b.pressed = Some(hit.id);
+                    b.hover = Some(hit.id);
+                    b.focus = None;
+                    b.dirty = true;
+                }
+            }
             Event::Press(p, Button::Left) => {
                 if let Some((hit, target)) = self.bars[index].frame.target(p.at) {
                     // Shown pressed in this same pass. The bar never takes the foreground on
@@ -1611,9 +1648,7 @@ impl Bars {
             }
             Event::Release(p, button) => {
                 for b in &mut self.bars {
-                    if b.pressed.take().is_some() || b.dock_drag.take().is_some() {
-                        b.dirty = true;
-                    }
+                    b.clear_press();
                 }
                 let target = if *button == Button::Left {
                     let press = self.press.take();
@@ -1640,11 +1675,7 @@ impl Bars {
             }
             Event::CaptureLost => {
                 self.press = None;
-                if self.bars[index].pressed.take().is_some()
-                    || self.bars[index].dock_drag.take().is_some()
-                {
-                    self.bars[index].dirty = true;
-                }
+                self.bars[index].clear_press();
             }
             Event::Wheel(p, delta) => {
                 if *delta != 0
@@ -1963,6 +1994,10 @@ impl Bars {
                                 Command::CloseAll(item.windows.iter().map(|w| w.hwnd).collect()),
                             ).with_icon(glaze_ui::MenuIcon::Glyph('\u{E711}')));
                         }
+                        if let Some(task) = system::EndTask::for_windows(&item.windows) {
+                            entries.push(Entry::action("End task", Command::EndTask(task))
+                                .with_icon(glaze_ui::MenuIcon::Glyph('\u{E71A}')));
+                        }
                         let tokens = self.bars[index].tokens.menu(&ui.text);
                         let (tx, rx) = std::sync::mpsc::channel();
                         let app = item.clone();
@@ -2143,6 +2178,7 @@ impl Bars {
     }
     fn command(&mut self, command: Command) {
         match command {
+            Command::EndTask(task) => task.run(),
             Command::Close(w) => system::close(system::hwnd(w)),
             Command::CloseAll(windows) => {
                 for w in windows {
@@ -2422,10 +2458,7 @@ impl Bars {
             if b.kind == BarKind::Dock {
                 let monitor = providers::apps::window_monitor(b.surface.hwnd());
                 let items = self.services.dock_items(&b.config, monitor);
-                if items != b.items {
-                    b.items = items;
-                    b.dirty = true;
-                }
+                b.update_items(items);
             }
         }
     }

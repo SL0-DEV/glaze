@@ -65,7 +65,7 @@ pub struct Bar {
     pub frame: Frame,
     pub items: Vec<Item>,
     pub hover: Option<u32>,
-    /// The item under a held left button (drawn pressed while the pointer stays on it).
+    /// The item under a held button (drawn pressed while the pointer stays on it).
     pub pressed: Option<u32>,
     pub focus: Option<u32>,
     /// Active pin-reorder drag state for live insertion feedback in the dock view.
@@ -598,11 +598,40 @@ impl Bar {
             }
         }
     }
+    pub fn update_items(&mut self, items: Vec<Item>) {
+        if self.items == items {
+            return;
+        }
+        // Interaction IDs refer to slots. A newly opened or moved app must
+        // never inherit the previous occupant's animation or drag highlight.
+        if self
+            .items
+            .iter()
+            .map(|a| &a.key)
+            .ne(items.iter().map(|a| &a.key))
+        {
+            self.interactions.clear();
+            self.tokens.interaction.clear();
+            self.hover = None;
+            self.focus = None;
+            self.clear_press();
+        }
+        self.items = items;
+        self.dirty = true;
+    }
+
+    pub fn clear_press(&mut self) {
+        if self.pressed.is_some() || self.dock_drag.is_some() {
+            self.pressed = None;
+            self.dock_drag = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn leave(&mut self, now: Instant) {
         self.pointer = None;
         self.hover = None;
-        self.pressed = None;
-        self.dock_drag = None;
+        self.clear_press();
         self.dirty = true;
         if self.auto_hides() {
             self.hide_at = Some(now + Duration::from_secs(1));
@@ -641,13 +670,14 @@ impl Bar {
         }
         if now.saturating_duration_since(self.zoomed_at) < self.frame_interval {
             // A tick is due within the frame; the pointer's latest place is drawn then.
+            self.zoom_due = true;
             *moving = true;
             return false;
         }
         self.zoom_due = false;
         self.zoomed_at = now;
-        let size = self.config.dock.size() as f32 * self.scale();
-        let presence = self.presence.value.clamp(0.0, 1.2);
+        let size = (self.config.dock.size() as f32 * self.scale()).round();
+        let presence = self.presence.value.clamp(0.0, 1.0);
         let max = 1.0 + (self.config.dock.magnify.scale as f32 - 1.0) * presence;
         let rest = &self.frame.rest;
         let next = match self.along {
@@ -808,7 +838,7 @@ impl Bar {
                 focus: self.focus,
                 focus_visible: self.focus.is_some(),
             };
-            self.frame = if self.kind == BarKind::Top {
+            let frame = if self.kind == BarKind::Top {
                 view::top(
                     self.band.width as u32,
                     &self.config,
@@ -820,7 +850,6 @@ impl Bar {
                     Some(&hot),
                 )
             } else {
-                let zoom = self.zoom.clone();
                 view::dock_with_drag(
                     &self.config,
                     model,
@@ -828,7 +857,7 @@ impl Bar {
                     &self.tokens,
                     scale,
                     (self.band.width as u32, self.band.height as u32),
-                    &zoom,
+                    &self.zoom,
                     &hops,
                     ui,
                     images,
@@ -836,6 +865,11 @@ impl Bar {
                     self.dock_drag.as_ref(),
                 )
             };
+            if self.presence.value > 0.0 && frame.rest != self.frame.rest {
+                self.zoom_due = true;
+                moving = true;
+            }
+            self.frame = frame;
             self.focus = self
                 .focus
                 .filter(|id| self.frame.list.hits.iter().any(|h| h.id == *id));
