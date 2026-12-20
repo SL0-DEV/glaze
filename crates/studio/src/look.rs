@@ -1,9 +1,7 @@
 //! The user's look (`config.json` › `look`, D2) is what Look edits. Windows styling is read from
-//! it directly (core layers `look.windows` over the wallpaper's). The shell still reads its look
-//! from `bars.json` (`look`, `appearance`) and `widgets.json` (`appearance`), so each look edit
-//! also writes the keys those files use, in the same undo step: a style switch, a material drag
-//! or a colour shows on the desktop at once. Only the keys behind the look paths an edit touched
-//! are written, so anything else in those files is left alone.
+//! it directly (core layers `look.windows` over the wallpaper's). The shell also reads
+//! `bars.json` (`look`, `appearance`) and `widgets.json` (`appearance`). Keep their projected
+//! values in sync in the same undo step, including when a family override is removed.
 
 use glaze_config::Look;
 use glaze_config::look::{FamilyLook, Icons, Material, Scheme, Style, Tone};
@@ -18,6 +16,28 @@ struct Key {
     path: &'static str,
     from: &'static str,
     value: Option<Value>,
+}
+
+impl Key {
+    fn affected_by(&self, path: &str) -> bool {
+        let overlaps = |a: &str, b: &str| {
+            a == b || a.strip_prefix(b).is_some_and(|tail| tail.starts_with('/'))
+                || b.strip_prefix(a).is_some_and(|tail| tail.starts_with('/'))
+        };
+        let family = if self.doc == DocId::Bars { "/look/bars" } else { "/look/widgets" };
+        let matches = |source: &str| {
+            overlaps(path, source) || path.strip_prefix(family).is_some_and(|tail| {
+                overlaps(tail, source.trim_start_matches("/look"))
+            })
+        };
+        if self.from == "/look/style" || self.from.starts_with("/look/material/") {
+            // Flat tint and widget opacity depend on style as well as clarity.
+            matches(self.from)
+                || (matches!(self.path, "/look/tint" | "/appearance/opacity") && matches("/look/style"))
+        } else {
+            overlaps(path, self.from)
+        }
+    }
 }
 
 /// The shell-file ops that follow `ops` on the user's look.
@@ -40,12 +60,12 @@ pub fn projection_after(docs: &Docs, ops: &[Op]) -> Vec<Op> {
         .unwrap_or_default();
     keys(&look)
         .into_iter()
-        .filter(|k| {
-            touched
-                .iter()
-                .any(|t| t.starts_with(k.from) || k.from.starts_with(*t))
-        })
+        .filter(|k| touched.iter().any(|t| k.affected_by(t)))
         .filter(|k| docs.error(k.doc).is_none())
+        // No style projects a bare widget. Preserve that deliberate choice
+        // until the Widgets background control itself changes it.
+        .filter(|k| !(k.doc == DocId::Widgets && k.path == "/appearance/surface"
+            && docs.doc(k.doc).raw.pointer(k.path).and_then(Value::as_str) == Some("none")))
         .map(|k| Op {
             doc: k.doc,
             path: k.path.into(),
@@ -166,7 +186,7 @@ fn keys(look: &Look) -> Vec<Key> {
             doc: DocId::Widgets,
             path: "/appearance/opacity",
             from: "/look/material/clarity",
-            value: clear(&widgets.1),
+            value: if widgets.0 == Some(Style::Solid) { Some(json!(1.0)) } else { clear(&widgets.1) },
         },
         Key {
             doc: DocId::Widgets,
@@ -298,6 +318,45 @@ mod tests {
     }
 
     #[test]
+    fn family_changes_update_the_active_projection_and_reset_to_the_global_style() {
+        let docs = Docs::fixture([
+            r#"{"look":{"style":"liquid","material":{"clarity":0.8}}}"#,
+            r#"{"look":{"style":"liquid"}}"#, "{}", "{}",
+        ]);
+        let ops = projection_after(&docs, &[op("/look/bars/style", json!("fluent"))]);
+        assert!(ops.iter().all(|o| o.doc == DocId::Bars));
+        let mut bars = docs.doc(DocId::Bars).raw.clone();
+        for op in &ops { apply_op(&mut bars, op); }
+        assert_eq!(bars["look"]["style"], "fluent");
+        assert_eq!(bars["look"]["family"], "fluent");
+        assert_eq!(bars["look"]["tint"], json!(0.2));
+
+        let docs = Docs::fixture([
+            r#"{"look":{"style":"liquid","bars":{"style":"fluent"}}}"#,
+            &bars.to_string(), "{}", "{}",
+        ]);
+        let reset = Op { doc: DocId::Config, path: "/look/bars/style".into(), value: None };
+        for op in projection_after(&docs, &[reset]) { apply_op(&mut bars, &op); }
+        assert_eq!(bars["look"]["style"], "liquid");
+        assert!(bars.pointer("/look/family").is_none());
+        assert!(bars.pointer("/look/tint").is_none());
+    }
+
+    #[test]
+    fn widget_material_projects_independently_without_overwriting_a_bare_surface() {
+        let docs = Docs::fixture(["{}", "{}", r#"{"appearance":{"surface":"none"}}"#, "{}"]);
+        let ops = projection_after(&docs, &[op("/look/widgets", json!({
+            "style":"fluent", "material":{"blur":7.0}
+        }))]);
+        assert!(ops.iter().all(|o| o.doc == DocId::Widgets));
+        let mut widgets = docs.doc(DocId::Widgets).raw.clone();
+        for op in &ops { apply_op(&mut widgets, op); }
+        assert_eq!(widgets["appearance"]["surface"], "none");
+        assert_eq!(widgets["appearance"]["style"], "minimal");
+        assert_eq!(widgets["appearance"]["blur"].as_f64(), Some(7.0));
+    }
+
+    #[test]
     fn styles_map_onto_what_the_shell_draws_and_families_override() {
         let docs = Docs::fixture(["{}", r#"{ "version": 1 }"#, "{}", "{}"]);
         let ops = projection_after(
@@ -311,6 +370,7 @@ mod tests {
         assert_eq!(get(DocId::Bars, "/look/style"), Some(json!("fluent")));
         assert_eq!(get(DocId::Bars, "/look/family"), Some(json!("fluent")));
         assert_eq!(get(DocId::Widgets, "/appearance/surface"), Some(json!("solid")));
+        assert_eq!(get(DocId::Widgets, "/appearance/opacity"), Some(json!(1.0)));
         // Back to the wallpaper's: the keys are removed.
         let reset = projection_after(&docs, &[Op { doc: DocId::Config, path: "/look/style".into(), value: None }]);
         assert!(reset.iter().filter(|o| o.path == "/look/style").all(|o| o.value.is_none()));

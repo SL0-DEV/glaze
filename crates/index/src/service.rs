@@ -682,17 +682,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                             paths: changed,
                         } => {
                             if roots.contains(&root) {
-                                if quiet.paused() {
-                                    directories.extend(
-                                        changed
-                                            .into_iter()
-                                            .filter_map(|p| p.parent().map(Path::to_owned)),
-                                    );
-                                } else {
-                                    paths.extend(
-                                        changed.into_iter().filter(|p| !p.starts_with(&cache)),
-                                    );
-                                }
+                                paths.extend(changed.into_iter().filter(|p| !p.starts_with(&cache)));
                             }
                         }
                         Change::Directories {
@@ -729,6 +719,15 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     pending_paths.extend(paths);
                     pending_overflows.extend(overflows);
                     pending_directories.extend(directories);
+                    // Small edits retain their precise names until resume.
+                    // Collapse large bursts back to bounded directory replay.
+                    if quiet.paused() && pending_paths.len() > watch::MAX_DIRTY {
+                        pending_directories.extend(
+                            std::mem::take(&mut pending_paths)
+                                .into_iter()
+                                .filter_map(|path| path.parent().map(Path::to_owned)),
+                        );
+                    }
                     if pending_paths.len() > 128_000 {
                         pending_overflows.extend(
                             roots
@@ -755,7 +754,11 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     }
                     continue;
                 }
-                paths.append(&mut pending_paths);
+                if !pending_paths.is_empty() {
+                    let rules = rules.read().expect("index rules");
+                    pending_paths.retain(|path| rules.notify(path));
+                    paths.append(&mut pending_paths);
+                }
                 // Replay belongs to catch-up too; retain its one-thread budget through
                 // the durable checkpoint before certifying any volume as recent.
                 let _replay_budget = completed.as_ref().map(|_| crate::budget::Budget::enter());
@@ -1379,6 +1382,7 @@ mod tests {
         }
         let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
         let mut directories = BTreeSet::new();
+        let mut modified = BTreeSet::new();
         let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(watch);
         for change in std::iter::once(first).chain(rx.try_iter()) {
@@ -1390,13 +1394,12 @@ mod tests {
                     assert_eq!(watched, root);
                     directories.extend(paths);
                 }
+                Change::Paths { paths, .. } => modified.extend(paths),
                 other => panic!("unexpected paused notification: {other:?}"),
             }
         }
-        // Directory last-write notifications may dirty its parent as well as the files'
-        // direct parent. Both remain below the watched volume; replay ancestors only once.
-        assert!(!directories.is_empty());
-        assert!(directories.iter().all(|path| path.starts_with(&project)));
+        assert_eq!(directories, BTreeSet::from([scratch.clone()]));
+        assert!(modified.iter().all(|path| path.starts_with(&scratch)));
         assert!(quiet.paused());
         let sizes = state
             .read()

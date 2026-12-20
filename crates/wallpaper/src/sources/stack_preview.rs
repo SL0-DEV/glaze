@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use glaze_theme::LoadedTheme;
+use glaze_theme::{Fit, ImageWallpaper, LoadedTheme, Wallpaper};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -103,7 +103,7 @@ pub fn run(args: PreviewArgs) -> Result<()> {
             reload = false;
             // Drop the old source (and its effect watches) before loading the new one.
             source = None;
-            match LoadedTheme::load(&args.theme).and_then(|theme| super::load(&gpu, &theme, &[])) {
+            match LoadedTheme::load(&args.theme).and_then(|theme| preview_source(&gpu, &theme)) {
                 Ok(loaded) => source = Some(loaded),
                 Err(e) => log::error!("preview: {e:#}"),
             }
@@ -140,6 +140,22 @@ pub fn run(args: PreviewArgs) -> Result<()> {
             }
         }
     }
+}
+
+fn preview_source(gpu: &Gpu, theme: &LoadedTheme) -> Result<Box<dyn Source>> {
+    // Native surfaces have no offscreen frame. Match the Studio gallery
+    // instead of starting a web runtime or external app without a desktop.
+    if matches!(theme.theme.wallpaper, Wallpaper::Web(_) | Wallpaper::App(_)) {
+        let source = ["preview.png", "preview.jpg", "preview.jpeg", "preview.webp"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|file| theme.asset(file).is_file())
+            .context("a web or app wallpaper needs a preview image for offscreen rendering")?;
+        return Ok(Box::new(super::image::ImageSource::new(
+            gpu, theme, &ImageWallpaper { source, fit: Fit::Cover },
+        )?));
+    }
+    super::load(gpu, theme, &[])
 }
 
 /// Draws one frame of `source` at `size` with the cursor at `mouse` (pixels) and returns the

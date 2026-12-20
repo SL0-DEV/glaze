@@ -323,29 +323,7 @@ impl Bars {
         self.services.model.foreground.unwrap_or(0)
     }
     pub fn timeout(&self) -> u32 {
-        [
-            self.config_due,
-            self.display_due,
-            self.reservation_due,
-            self.recovery_due,
-            self.maximized_due,
-            self.explorer_due,
-            self.rehide_due,
-            self.services.deadline(),
-            self.preview_due.as_ref().map(|p| p.0),
-            self.preview_close,
-            self.tooltip_due.map(|t| t.0),
-            self.warm_due.map(|t| t.0),
-            self.bars.iter().filter_map(|b| b.hide_at).min(),
-            self.bars
-                .iter()
-                .filter_map(|b| b.maximized.deadline())
-                .min(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .map_or(u32::MAX, |at| {
+        self.next_deadline().map_or(u32::MAX, |(at, _)| {
             services::wait_ms(at.saturating_duration_since(Instant::now()))
         })
     }
@@ -366,6 +344,9 @@ impl Bars {
     }
     /// Which deadline [`timeout`](Self::timeout) waits for, for the shell loop's wake counts.
     pub fn timeout_source(&self) -> &'static str {
+        self.next_deadline().map_or("bars", |(_, source)| source)
+    }
+    fn next_deadline(&self) -> Option<(Instant, &'static str)> {
         [
             (self.config_due, "bars.config"),
             (self.display_due, "bars.display"),
@@ -379,22 +360,12 @@ impl Bars {
             (self.preview_close, "bars.preview_close"),
             (self.tooltip_due.map(|t| t.0), "bars.tooltip"),
             (self.warm_due.map(|t| t.0), "bars.warm"),
-            (
-                self.bars.iter().filter_map(|b| b.hide_at).min(),
-                "bars.hide",
-            ),
-            (
-                self.bars
-                    .iter()
-                    .filter_map(|b| b.maximized.deadline())
-                    .min(),
-                "bars.maximized",
-            ),
+            (self.bars.iter().filter_map(Bar::hide_deadline).min(), "bars.hide"),
+            (self.bars.iter().filter_map(Bar::maximized_deadline).min(), "bars.maximized"),
         ]
         .into_iter()
         .filter_map(|(at, name)| Some((at?, name)))
         .min_by_key(|d| d.0)
-        .map_or("bars", |d| d.1)
     }
     pub fn config_changed(&mut self) {
         self.config_due = Some(Instant::now() + Duration::from_millis(100));

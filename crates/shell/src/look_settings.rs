@@ -53,6 +53,31 @@ pub fn icons(look: &Look, text: &Text) -> Option<IconSet> {
     })
 }
 
+/// Resolve Studio's design cards from the same layers as the desktop. The
+/// sample has no live plugin patches or per-monitor backdrop to adapt to.
+pub fn preview_bar(
+    desktop: &Look,
+    skin: &glaze_theme::Skin,
+    config: &glaze_bars::BarsConfig,
+    dock: bool,
+    system: &accent::System,
+    text: &Text,
+) -> crate::preview::bars::Tokens {
+    use crate::bars::look;
+    let (key, mut own) = if dock {
+        ("dock", config.dock.look.clone())
+    } else {
+        ("top", config.top.look.clone())
+    };
+    let mut base = config.appearance.over(&skin.appearance.clone().unwrap_or_default());
+    look::appearance_layer(config, key, &mut own, &base);
+    look::glass_layer(config, key, &mut own, skin.glass);
+    bar(desktop, Family::Bars, config, key, &mut own, &mut base, system, text);
+    let mut tokens = look::Tokens::resolve_settings(&own, &base, system, desktop, text);
+    tokens.explicit_radius |= look::explicit_look(config, key, "/radius");
+    tokens
+}
+
 /// The user's appearance over a wallpaper's. Tone/shadow affect only bare wallpaper text.
 /// `auto` uses the wallpaper's resolved tone (and ultimately the OS scheme).
 pub fn appearance(
@@ -124,19 +149,51 @@ pub fn bar(
     text: &Text,
 ) {
     let own = |p| crate::bars::look::explicit_look(config, key, p);
+    let material = family(look, surface).map_or(look.material, |f| f.material.over(&look.material));
+    let chosen = if surface == Family::Bars && own("/style") {
+        bar.style
+    } else {
+        style(look, surface)
+    };
+    if let Some(style) = chosen {
+        bar.style = Some(style);
+        // A glass design's translucent tint is a default, not an override of Solid's body.
+        if style == NativeStyle::Solid && !own("/tint") { bar.tint = None; }
+    }
+
+    // Resolve the body before choosing ink. A design's bare-label tone and shadow
+    // must not leak onto a plate (or vice versa) when a material changes.
+    let own_body = own("/transparent");
+    let own_fill = own("/background");
+    if own_fill {
+        if !own_body {
+            bar.transparent = None;
+        }
+        if matches!(bar.background, Some(glaze_bars::style::Fill::Blur(_) | glaze_bars::style::Fill::Wallpaper(_))) {
+            base.surface = Some(glaze_theme::Surface::Glass);
+        }
+    } else if !own_body || bar.transparent != Some(true) {
+        if matches!(chosen, Some(NativeStyle::Solid | NativeStyle::Mono)) {
+            bar.transparent = Some(false);
+            bar.background = None;
+        } else if material.tint.is_some() || own_body {
+            // A chosen glass body replaces even an opaque design or wallpaper.
+            // Live glass also works when covered windows pause wallpaper rendering.
+            bar.transparent = Some(false);
+            bar.background = Some(glaze_bars::style::Fill::Blur(
+                glaze_bars::style::BlurFill { brightness: 1.0, blur: 0.0 },
+            ));
+            if own_body {
+                base.surface = Some(glaze_theme::Surface::Glass);
+            }
+        }
+    }
     let bare = bar.transparent.unwrap_or_else(|| match bar.background {
         Some(glaze_bars::style::Fill::None) => true,
         Some(_) => false,
         None => base.surface == Some(glaze_theme::Surface::None),
     });
     *base = appearance(look, surface, base, bare, system);
-    if (surface != Family::Bars || !own("/style"))
-        && let Some(style) = style(look, surface)
-    {
-        bar.style = Some(style);
-        // A glass design's translucent tint is a default, not an override of Solid's body.
-        if style == NativeStyle::Solid && !own("/tint") { bar.tint = None; }
-    }
     if look.shape.corners.is_some() && !own("/radius") {
         bar.radius = None;
     }
@@ -155,32 +212,6 @@ pub fn bar(
     }
     if look.shape.edge.is_some() && !own("/border") {
         bar.border = Default::default();
-    }
-    let material = family(look, surface).map_or(look.material, |f| f.material.over(&look.material));
-    if !own("/transparent") {
-        if own("/background") {
-            // A chosen body replaces a design's transparent rail, including background: none.
-            bar.transparent = None;
-        } else if material.tint.is_some() {
-            bar.transparent = Some(false);
-        } else if matches!(
-            style(look, surface),
-            Some(NativeStyle::Solid | NativeStyle::Mono)
-        ) {
-            bar.transparent = Some(false);
-            bar.background = None;
-        }
-    }
-    if material.tint.is_some() && bar.transparent != Some(true) && !own("/background") {
-        // A reserved top strip never overlaps maximized apps, even when they pause the
-        // wallpaper. Use live glass for the chosen tint, as for a dock over an app; a
-        // wallpaper plate would remain invisible until the desktop is uncovered.
-        bar.background = Some(glaze_bars::style::Fill::Blur(
-            glaze_bars::style::BlurFill {
-                brightness: 1.0,
-                blur: 0.0,
-            },
-        ));
     }
     for (path, value, target) in [
         ("/glass/clarity", material.clarity, &mut bar.glass.clarity),

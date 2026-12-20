@@ -14,7 +14,7 @@ struct Paper {
     time: f32,         // seconds; stops while the wallpaper is hidden
     frame: u32,
     clock_hours: f32,  // local wall-clock hour, 0..24 (fractional), read each frame
-    _pad: f32,
+    layer_mix: f32,    // final full-size normal pass only, otherwise 1
 }
 
 // Immediate data (DX12 root constants): set in the draw itself, so a frame uploads no buffer.
@@ -110,5 +110,12 @@ fn glaze_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn glaze_fx(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return effect(pos.xy, pos.xy / paper.resolution);
+    let uv = pos.xy / paper.resolution;
+    let value = effect(pos.xy, uv);
+    if paper.layer_mix < 1.0 {
+        // Composite against the layer input, which can differ from a previous pass.
+        let over = clamp(value.rgb, vec3f(0.0), vec3f(1.0));
+        return vec4f(mix(sample_layer_input(uv).rgb, over, paper.layer_mix), 1.0);
+    }
+    return value;
 }

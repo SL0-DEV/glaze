@@ -458,6 +458,14 @@ impl Bar {
     pub fn shows_content(&self) -> bool {
         !self.hidden && self.enabled() && self.slide.value < 0.999
     }
+    // Only arm deadlines their consumers can service. An expired deadline
+    // that paint skips during a game otherwise turns the next wait into a poll.
+    pub fn hide_deadline(&self) -> Option<Instant> {
+        self.hide_at.filter(|_| !self.hidden && self.enabled())
+    }
+    pub fn maximized_deadline(&self) -> Option<Instant> {
+        self.maximized.deadline().filter(|_| !self.studio_only && self.studio_base.is_none())
+    }
     fn enabled(&self) -> bool {
         self.studio_base.is_none() && !self.studio_only
             || if self.kind == BarKind::Top { self.config.top.enabled } else { self.config.dock.enabled }
@@ -1324,6 +1332,7 @@ mod tests {
         assert!(bar.surface.is_visible());
         let leave = now + Duration::from_secs(2);
         bar.leave(leave);
+        assert_eq!(bar.hide_deadline(), Some(leave + Duration::from_secs(1)));
         bar.paint(&mut ui, &model, &mut images, leave + Duration::from_millis(999), false).unwrap();
         assert!(bar.surface.is_visible());
         bar.paint(&mut ui, &model, &mut images, leave + Duration::from_secs(1), false).unwrap();
@@ -1333,6 +1342,23 @@ mod tests {
         bar.recover(bar.monitor.work, now);
         assert!(bar.auto_hides());
         assert!(bar.reservation.is_none());
+        // A game starts in the one-second grace period. On returning, the
+        // overdue hide must run immediately without having woken the loop.
+        bar.reveal(leave);
+        bar.leave(leave);
+        bar.hidden = true;
+        let later = leave + Duration::from_secs(2);
+        bar.paint(&mut ui, &model, &mut images, later, false).unwrap();
+        assert_eq!(bar.hide_deadline(), None);
+        bar.hidden = false;
+        assert!(bar.hide_deadline().is_some_and(|at| at <= later));
+        bar.paint(&mut ui, &model, &mut images, later, false).unwrap();
+        assert_eq!(bar.hide_deadline(), None);
+        assert!(!bar.surface.is_visible());
+        bar.maximized.observe(true, later);
+        assert!(bar.maximized_deadline().is_some());
+        bar.studio_only = true;
+        assert_eq!(bar.maximized_deadline(), None);
     }
 
     #[test]

@@ -2,6 +2,68 @@ use super::*;
 use glaze_ui::calendar::Date;
 use glaze_ui::{DisplayList, Op, Point, golden, render};
 
+/// Exercises the real desktop-child surfaces without moving the user's mouse.
+/// Run under the desktop lock with fresh APPDATA and LOCALAPPDATA directories.
+#[test]
+#[ignore = "live desktop, requires isolated profile and GLAZE_WIDGET_EDIT_FIXTURE"]
+fn add_then_edit_through_the_desktop_grid() -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
+    let path = files::layout()?;
+    anyhow::ensure!(
+        std::env::var_os("GLAZE_WIDGET_EDIT_FIXTURE").is_some() && !path.exists(),
+        "requires an empty widget profile"
+    );
+    glaze_desktop::enable_dpi_awareness();
+    Layout::default().save(&path)?;
+    let mut ui = Ui::new()?;
+    let window = inbox::Inbox::new()?;
+    let mut host = Widgets::new(&mut ui, window.hwnd(), &[])?;
+    let screens = host.monitors.len();
+    assert!(screens > 0);
+    for (i, (widget, option)) in [("system-monitor", "vary"), ("now-playing", "tint")]
+        .into_iter().enumerate()
+    {
+        let monitor = i % screens;
+        let area = host.monitors[monitor].work;
+        request_add_at((area.x + 120, area.y + 150));
+        let mut msg = MSG::default();
+        // SAFETY: reads our own inbox's posted command into a writable local.
+        unsafe {
+            assert!(PeekMessageW(&mut msg, Some(window.hwnd()), WM_ADD_AT, WM_ADD_AT, PM_REMOVE).as_bool());
+            DispatchMessageW(&msg);
+        }
+        while let Some(msg) = inbox::next() {
+            host.handle(&mut ui, msg);
+        }
+        let picker = host.picker.as_ref().expect("gallery");
+        assert_eq!(picker.monitor, monitor);
+        let index = edit::filter(&picker.choices, "").iter().position(|c| c.id == widget).unwrap();
+        host.pick(&mut ui, Some(index));
+        assert!(host.picker.is_none() && host.editing);
+        let id = host.selected.clone().expect("new selection");
+        let entry = &host.entries[&id];
+        assert_eq!(entry.monitor, monitor);
+        assert!(entry.surface.is_visible() && entry.painted);
+        let (x, y) = entry.surface.origin();
+        let grid = host.grids.iter().find(|g| g.monitor == monitor).unwrap().surface.id();
+        let pointer = glaze_ui::Pointer { at: Point::default(), screen: (x + 30, y + 30) };
+        host.on_event(&mut ui, grid, &Event::Release(pointer, Button::Right));
+        assert!(host.picker.is_none(), "a right click on the new widget reopened Add");
+        let menu = host.widget_menu.as_mut().unwrap();
+        assert!(menu.is_open());
+        menu.close();
+        let previous = host.layout.clone();
+        host.widget_command(&mut ui, &id, menu::Command::Set(option.into(), json!(true)));
+        assert_eq!(Layout::load(&path)?.get(&id).unwrap().settings[option], true);
+        host.undo(false);
+        assert_eq!(Layout::load(&path)?, previous);
+        host.undo(true);
+        assert_eq!(Layout::load(&path)?.get(&id).unwrap().settings[option], true);
+    }
+    host.set_editing(&mut ui, false);
+    Ok(())
+}
+
 fn fixture(id: &str, root: PathBuf) -> Model {
     let registry = registry::builtins();
     let manifest = &registry.get(id).unwrap().manifest;
@@ -274,10 +336,102 @@ fn media_timeline_updates_reuse_artwork_and_removing_art_clears_its_material() {
     update_artwork(&mut m, &ui, &data, widget, 1.0);
     assert!(Arc::ptr_eq(&art, m.artwork.as_ref().unwrap()));
     assert!(Arc::ptr_eq(&material, m.artwork_backdrop.as_ref().unwrap()));
+    // Covering a display drops all decoded images but leaves m.data intact.
+    m.artwork = None;
+    m.artwork_backdrop = None;
+    m.artwork_tint = None;
+    update_artwork(&mut m, &ui, &data, widget, 1.0);
+    assert!(m.artwork.is_some() && m.artwork_backdrop.is_some() && m.artwork_tint.is_some());
     data["artwork"] = Value::Null;
     update_artwork(&mut m, &ui, &data, widget, 1.0);
     assert!(m.artwork.is_none() && m.artwork_backdrop.is_none() && m.artwork_tint.is_none());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn artwork_colors_reach_the_compact_play_button_and_respect_the_toggle() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("now-playing", temp("media-color"));
+    let mut pixels = [128, 128, 128, 255].repeat(16);
+    pixels[..4].copy_from_slice(&[20, 90, 230, 255]);
+    let (_, ink) = artwork_material(&glaze_ui::Image { width: 4, height: 4, pixels });
+    let ink = ink.unwrap();
+    assert!(ink.r - ink.b > 0.5, "a neutral background shouldn't wash out the hue");
+    m.artwork_tint = Some(ink);
+    let tokens = tokens(&m.placed.appearance);
+    let mut button_color = |enabled| {
+        m.placed.settings.insert("tint".into(), Value::Bool(enabled));
+        let frame = view::Frame { size: (236, 105), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        let list = view::view(&m, &tokens, frame, &mut ui.text);
+        let button = list.hits.iter().find(|h| h.id == view::PRIMARY).unwrap();
+        list.ops.iter().find_map(|op| match op {
+            Op::Fill { rect, color, .. } if *rect == button.rect => Some(*color),
+            _ => None,
+        }).unwrap()
+    };
+    let on = button_color(true);
+    let off = button_color(false);
+    assert_ne!(on, off);
+    assert!(on.r > on.b);
+    assert_eq!(button_color(true), on);
+}
+
+#[test]
+fn system_color_option_survives_layout_round_trip_and_changes_the_gauges() {
+    use glaze_ui::menu::Entry;
+    let mut ui = Ui::new().unwrap();
+    let registry = registry::builtins();
+    let manifest = &registry.get("system-monitor").unwrap().manifest;
+    let mut m = fixture("system-monitor", temp("system-color"));
+    let mut layout = Layout::default();
+    let id = layout.add("system-monitor", "fixture", [0, 0], manifest.size.default);
+    let mut rings = |layout: &Layout| {
+        m.placed.settings = manifest.resolve_settings(&layout.get(&id).unwrap().settings);
+        let frame = view::Frame { size: (420, 260), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        let list = view::view(&m, &tokens(&m.placed.appearance), frame, &mut ui.text);
+        list.ops.iter().filter_map(|op| match op {
+            Op::Arc { color, sweep, .. } if *sweep < std::f32::consts::TAU => Some(*color),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let colors = rings(&layout);
+    assert!(colors.len() >= 3 && colors[0] != colors[1] && colors[1] != colors[2]);
+    let rows = plugin_options::entries(&manifest.settings, &Default::default(), |key, value| (key.to_owned(), value));
+    let row = rows.iter().find(|row| row.label() == "A color per metric").unwrap();
+    let Entry::Action { command, checked: Some(true), .. } = row.plain() else { panic!("expected checked toggle") };
+    let change = manifest.check_settings(serde_json::Map::from_iter([command.clone()])).unwrap();
+    layout.set_settings(&id, change).unwrap();
+    let saved = Layout::parse(&serde_json::to_string(&layout).unwrap()).unwrap();
+    let uniform = rings(&saved);
+    assert_eq!(uniform.len(), colors.len());
+    assert!(uniform.iter().all(|ink| *ink == uniform[0]));
+    assert_ne!(uniform, colors);
+}
+
+#[test]
+fn gallery_fits_small_displays_and_reveals_keyboard_selection_across_groups() {
+    let mut ui = Ui::new().unwrap();
+    let theme = edit::chrome_theme();
+    let scale = edit::picker_scale(Rect::new(-1280.0, 35.0, 1280.0, 640.0), 2.0);
+    let (w, h) = edit::picker_size(scale);
+    assert!(w <= 1280 && h <= 640);
+    let choices: Vec<_> = (0..30).map(|i| edit::Choice {
+        id: format!("test-{i}"), name: format!("Widget {i}"), category: format!("Section {}", i / 5),
+        description: String::new(), size: [4, 3],
+    }).collect();
+    let shown = edit::filter(&choices, "");
+    let mut scroll = glaze_ui::Scroll::new(&theme.motion);
+    for selected in [0, 29, 0] {
+        let list = edit::picker(&theme, scale, &Default::default(), &mut ui.text, &shown, edit::PickerState {
+            query: "", field: None, selected, scroll: &mut scroll, reveal_selection: true,
+            now: Instant::now(), notice: None, preview: None,
+        });
+        for id in [edit::PICK_ROW + selected as HitId, edit::PICK_ADD, edit::PICK_CLOSE] {
+            let hit = list.hits.iter().find(|hit| hit.id == id).unwrap();
+            assert!(hit.rect.width() > 0.0 && hit.rect.height() > 0.0);
+            assert_eq!(list.hit_at(hit.rect.center()).map(|h| h.id), Some(id));
+        }
+    }
 }
 
 #[test]

@@ -1,4 +1,5 @@
 mod bars;
+pub(crate) use bars::{BarValues, display_preset_ops, top_design_ops};
 mod connections;
 use crate::panel::tokens::radius;
 pub use bars::{
@@ -241,6 +242,7 @@ pub fn select(
         .iter()
         .find(|(v, _)| v == &value)
         .map_or_else(|| "Custom".to_owned(), |(_, l)| l.clone());
+    let k = key(("panel-select", c.view, edit.doc, edit.path.as_ref()));
     let action = Action::Choose(Choices {
         edit,
         options,
@@ -252,7 +254,7 @@ pub fn select(
     let label_width = b.measure(label, &super::controls::font(b, 13.0, 500)).0;
     // A row whenever the label and the whole value fit side by side (the row's own gaps and
     // dropdown padding included); stacked only when they don't, as at larger text in a pane.
-    if label_width + value_width + b.px(36.0) > available {
+    if label_width + value_width + b.px(54.0) > available {
         // No room beside the label: the label, then the same boxed dropdown under it, full width.
         // The whole value stays readable (it wraps inside the box at larger text sizes).
         let line = height(b, 21.0);
@@ -263,7 +265,6 @@ pub fn select(
         let inner = c.w - b.px(24.0) - chevron - b.px(8.0);
         let lines = b.text.lines(&shown, &style, inner, 3).len().max(1) as f32;
         let field = Rect::new(c.x, c.y, c.w, (line * lines + b.px(11.0)).max(height(b, 32.0)));
-        let k = key(("panel-select", c.view, label));
         b.fill(field, b.px(radius::CONTROL), if b.hovered(k) { b.p.hover } else { b.p.fill });
         b.paragraph(field.left + b.px(12.0), field.top + (field.height() - line * lines) / 2.0, inner, &shown, &style, line, b.p.ink1);
         b.icon(Rect::new(field.right - chevron - b.px(10.0), field.top, chevron, field.height()), glyph::CHEVRON_DOWN, 15.0, b.p.ink3);

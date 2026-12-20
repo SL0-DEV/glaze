@@ -492,15 +492,7 @@ fn choice_documents(app: &App, action: &Action) -> Option<Vec<wire::PreviewDocum
     let mut ops = match action {
         // The same ops a click saves, so the hover shows exactly what applying gives.
         Action::SetStyle(style) => crate::editing::look::style_ops(*style),
-        Action::Preset(id) => {
-            let mut ops = vec![op(DocId::Bars, "/preset".into(), Some(json!(id)))];
-            for bar in ["top", "dock"] {
-                for field in ["design", "enabled"] {
-                    ops.push(op(DocId::Bars, format!("/{bar}/{field}"), None));
-                }
-            }
-            ops
-        }
+        Action::Preset(id) => crate::editing::bars::preset_ops(app, id),
         Action::FirstRunPick(index) => {
             let (preset, _) = crate::editing::first_run::panel_starter(*index)?;
             let mut ops = vec![op(DocId::Bars, "/preset".into(), Some(json!(preset)))];
@@ -520,16 +512,10 @@ fn choice_documents(app: &App, action: &Action) -> Option<Vec<wire::PreviewDocum
             ops
         }
         Action::Set(edit, value) if edit.doc == DocId::Studio && edit.path.as_ref() == "/panel/bar-preset" => {
-            let base = glaze_bars::BarsConfig::parse(&json!({"preset":value}).to_string()).ok()?;
-            let base = serde_json::to_value(base).ok()?;
-            let mut ops = vec![op(DocId::Bars, crate::panel::editors::bar_path(app, "/preset"), Some(value.clone()))];
-            for bar in ["top", "dock"] {
-                for field in ["design", "enabled"] {
-                    let path = format!("/{bar}/{field}");
-                    ops.push(op(DocId::Bars, crate::panel::editors::bar_path(app, &path), base.pointer(&path).cloned()));
-                }
-            }
-            ops
+            crate::panel::editors::display_preset_ops(app, value)?
+        }
+        Action::Set(edit, value) if edit.doc == DocId::Bars && edit.path.ends_with("/top/design") => {
+            crate::panel::editors::top_design_ops(app, &edit.path, value)?
         }
         Action::Set(edit, value) if matches!(edit.doc, DocId::Bars | DocId::Widgets | DocId::Config) => {
             let candidate = wire::PreviewOp { path: edit.path.to_string(), value: value.clone() };

@@ -376,8 +376,7 @@ impl DesktopMenu {
                     shell.invoke(generation, id, self.opened_at);
                 }
             }
-            // The widget gallery is Studio's.
-            Command::AddWidget => apps::open_studio(),
+            Command::AddWidget => crate::widgets::request_add_at(self.opened_at),
             Command::SortBy(key) => {
                 let view = DesktopView::open()?;
                 let ascending = view.sort()?.is_none_or(|(_, up)| up);

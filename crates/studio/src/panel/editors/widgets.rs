@@ -245,6 +245,18 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                 (json!("solid"), "Solid".into()),
             ],
         );
+        if own && instance.appearance.surface.or(layout.appearance.surface) != Some(glaze_theme::Surface::None) {
+            let path = format!("{base}/appearance/radius");
+            let top = c.y;
+            let radius = widget_radius(app, instance, &layout.appearance)
+                .or(glaze_widgets::look::defaults().radius)
+                .unwrap_or_default();
+            number(app, b, c, DocId::Widgets, &path, "Corners", (0.0, 48.0, 1.0), f64::from(radius));
+            if instance.appearance.radius.is_some() {
+                crate::panel::controls::reset_mark(b, c, top, "Corners",
+                    Action::Unset(Edit::new(DocId::Widgets, path, "Reset widget corners")));
+            }
+        }
         for setting in manifest.settings.iter().filter(|s| {
             matches!(s, Setting::Font { .. })
                 && crate::panel::options::visible(&instance.widget, s, &resolved)
@@ -276,6 +288,12 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
     for draw in later {
         draw(b, c);
     }
+}
+
+fn widget_radius(app: &App, instance: &Instance, shared: &glaze_theme::Appearance) -> Option<f32> {
+    instance.appearance.radius
+        .or_else(|| app.get(DocId::Config, "/look/shape/corners").and_then(Value::as_f64).map(|r| r as f32))
+        .or(shared.radius)
 }
 
 /// Width and Height in grid cells: one row each, the value between its − and + buttons.
@@ -830,6 +848,8 @@ pub(crate) fn face(
         &glaze_widgets::look::defaults(),
         glaze_widgets::look::DEFAULT_TINT,
     );
+    let corner_override = widget_radius(app, instance, &user);
+    resolved_appearance.radius = corner_override.or(resolved_appearance.radius);
     if !crate::panel::specimens::desktop_dark(app)
         && instance.appearance.text.is_none()
         && user.text.is_none()
@@ -915,7 +935,7 @@ pub(crate) fn face(
     .then(|| crate::panel::specimens::wallpaper(app))
     .flatten();
     let cache_key = format!(
-        "face:{}:{setting}:{value}:{width}:{height}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
+        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
         instance.widget,
         pic.width(),
         pic.height(),
@@ -961,6 +981,7 @@ pub(crate) fn face(
     let Ok(mut model) = Model::new(placed, &mut storage, now) else {
         return None;
     };
+    model.corner_override = corner_override;
     if instance.widget.contains("--") {
         model.kind = glaze_shell::preview::widgets::Widget::Plugin;
         model.placed.widget = instance.widget.clone();
@@ -1371,6 +1392,28 @@ fn development_plugin(id: &str, name: &str) -> bool {
 #[cfg(test)]
 mod gallery_tests {
     use super::*;
+
+    #[test]
+    fn reset_widget_corners_keeps_the_fill_and_restores_the_global_radius() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.panel = Some(crate::panel::State { page: Page::Widget, ..Default::default() });
+        app.nav.widget = Some("clock-1".into());
+        app.size = (480, 4000);
+        app.set(&Edit::new(DocId::Config, "/look/shape/corners", "Corners"), json!(19));
+        app.set(&Edit::new(DocId::Widgets, "/instances/0/appearance", "Own look"),
+            json!({"surface":"glass","radius":0}));
+        let frame = crate::panel::build(&app, &mut ui.text);
+        let reset = frame.targets.iter().find(|t| matches!(&t.action,
+            Action::Unset(edit) if edit.path.as_ref() == "/instances/0/appearance/radius"
+        )).unwrap();
+        app.run(reset.action.clone());
+        let layout = legacy::layout(&app);
+        let instance = &layout.instances[0];
+        assert_eq!(instance.appearance.surface, Some(glaze_theme::Surface::Glass));
+        assert_eq!(instance.appearance.radius, None);
+        assert_eq!(widget_radius(&app, instance, &layout.appearance), Some(19.0));
+    }
 
     #[test]
     fn widget_faces_open_over_the_page_and_a_pick_closes_them_in_one_step() {

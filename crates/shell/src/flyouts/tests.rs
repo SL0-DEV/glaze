@@ -537,6 +537,67 @@ fn click(toggle: &mut super::Toggle, open: &mut Option<Kind>, kind: Kind, double
 }
 
 #[test]
+fn native_frost_animates_without_waiting_for_the_wallpaper_overlay() {
+    use std::time::{Duration, Instant};
+    use glaze_ui::transition::{Easing, Timing};
+
+    let now = Instant::now();
+    let half = now + Duration::from_millis(50);
+    let end = now + Duration::from_millis(100);
+    let timing = Timing::new(true, 100.0, Easing::Bezier([0.0, 0.0, 1.0, 1.0]));
+    for (glass, synchronous) in [(true, true), (false, true), (false, false)] {
+        let motion = super::Opening::new(timing, glass, synchronous, now).unwrap();
+        assert_eq!(motion.offset(now, 1.5, true), -18);
+        assert_eq!(motion.offset(half, 1.5, false), 9);
+        assert_eq!(motion.offset(end, 1.5, false), 0);
+        assert!(motion.progress.done(end));
+    }
+    let overlay = super::Opening::new(timing, true, false, now).unwrap();
+    assert_eq!(overlay.offset(now, 1.5, false), 0);
+    assert_eq!(overlay.progress.value(now + super::GLASS_DELAY), 0.0);
+    assert!(overlay.progress.done(end + super::GLASS_DELAY));
+    let reduced = Timing { enabled: false, ..timing };
+    assert!(super::Opening::new(reduced, true, true, now).is_none());
+}
+
+#[test]
+fn explicit_rounding_keeps_quick_tiles_round_and_chevrons_independently_clickable() {
+    let mut ui = Ui::new().unwrap();
+    let quick = Quick::with(controls::State::default(), None, None, None);
+    let mut settings = glaze_config::Look::default();
+    for corners in [None, Some(0.0), Some(8.0), Some(24.0)] {
+        let mut look = Look::default();
+        settings.shape.corners = corners;
+        look.apply_settings(&settings, &ui.text);
+        let radius = look.theme().radius.card;
+        let outer = corners.unwrap_or(glaze_ui::WINDOW_CORNER_RADIUS);
+        assert_eq!(radius > 0.0, outer > 0.0);
+        assert_eq!(look.theme().radius.surface, outer);
+        assert_eq!(look.menu_tokens().radius, outer);
+        let (glass, _) = build(&quick, &mut ui.text, &look, 1.5, 900.0, (None, None, None), true);
+        assert!(matches!(&glass.ops[0],
+            glaze_ui::Op::Fill { radius, color, .. } | glaze_ui::Op::Continuous { radius, color, .. }
+                if *radius == look.radius_px(1.5) && *color == glaze_ui::Rgba::HIT
+        ));
+        let (list, _) = build(&quick, &mut ui.text, &look, 1.0, 900.0, (None, None, None), false);
+        assert!(matches!(&list.ops[0],
+            glaze_ui::Op::Fill { radius, .. } | glaze_ui::Op::Continuous { radius, .. }
+                if *radius == outer
+        ));
+        let wifi = list.hits.iter().find(|h| &*h.label == "Wi-Fi").unwrap();
+        let more = list.hits.iter().find(|h| &*h.label == "Wi-Fi settings").unwrap();
+        assert!(!wifi.enabled && more.actionable);
+        let at = Point::new(more.rect.left + 1.0, more.rect.top + 5.0);
+        assert_eq!(list.hit_at(at).unwrap().id, more.id);
+        assert!(list.ops.iter().any(|op| matches!(op,
+            glaze_ui::Op::Fill { rect, radius: drawn, .. }
+                if rect.left == wifi.rect.left && rect.right == more.rect.right
+                    && rect.top == wifi.rect.top && *drawn == radius
+        )));
+    }
+}
+
+#[test]
 fn every_click_on_a_module_toggles_its_flyout() {
     let mut toggle = super::Toggle::default();
     let mut open = None;

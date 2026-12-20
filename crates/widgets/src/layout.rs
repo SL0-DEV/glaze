@@ -297,9 +297,19 @@ impl Layout {
 
     /// `<widget>-<n>` with the smallest unused `n`.
     pub fn new_id(&self, widget: &str) -> String {
-        (1..)
-            .map(|n| format!("{widget}-{n}"))
-            .find(|id| self.get(id).is_none())
+        self.new_id_avoiding(widget, |_| false)
+    }
+
+    /// An editor can also reserve IDs kept for undo. Leave room for the
+    /// suffix even when the widget itself uses all 64 allowed ASCII bytes.
+    pub fn new_id_avoiding(&self, widget: &str, reserved: impl Fn(&str) -> bool) -> String {
+        (1u64..)
+            .map(|n| {
+                let suffix = format!("-{n}");
+                let stem = widget.get(..64 - suffix.len()).unwrap_or(widget);
+                format!("{stem}{suffix}")
+            })
+            .find(|id| self.get(id).is_none() && !reserved(id))
             .expect("an unused id exists")
     }
 
@@ -756,6 +766,20 @@ pub fn save_displays(path: &Path, displays: &BTreeMap<String, String>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_widget_id_survives_add_then_reload_and_reserves_undo_ids() {
+        let widget = "w".repeat(64);
+        let mut layout = Layout::default();
+        let first = layout.add(&widget, "left", [0, 0], [1, 1]);
+        assert!(valid_id(&first));
+        let next = layout.new_id_avoiding(&widget, |id| !id.ends_with("-10"));
+        assert!(valid_id(&next));
+        layout.add_as(&next, &widget, "left", [1, 0], [1, 1]);
+        let saved = Layout::parse(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(saved.get(&first).unwrap().widget, widget);
+        assert_eq!(saved.get(&next).unwrap().cell, [1, 0]);
+    }
 
     #[test]
     fn invalid_ids_skip_only_the_bad_instance_and_edits_still_work() {

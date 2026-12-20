@@ -54,6 +54,10 @@ pub const ITEM: u32 = 10_000;
 #[derive(Clone, Copy)]
 pub enum Command {
     Open,
+    OpenTab,
+    NewWindow,
+    Explorer,
+    Properties,
     Cut,
     Copy,
     Paste,
@@ -68,6 +72,7 @@ pub enum Command {
     Terminal,
     CopyPath,
     Preview,
+    SortBy(Column),
 }
 
 #[derive(Clone, PartialEq)]
@@ -129,7 +134,7 @@ pub struct App {
     pending_paint: Option<(Instant, bool, String)>,
     pub layered: glaze_ui::layered_app::LayeredApp,
     pub surface: Surface,
-    pub backdrop: std::rc::Rc<crate::backdrop::Client>,
+    pub backdrop: crate::backdrop::Client,
     pub glass_active: bool,
     first_frame: bool,
     pub theme: Theme,
@@ -158,6 +163,7 @@ pub struct App {
     pub indexed: bool,
     pub geometry: Geometry,
     pub drag: Option<Drag>,
+    pub pending_drag: Option<Vec<String>>,
     pub sizes: HashMap<String, crate::model::Size>,
     pub drive_spaces: HashMap<String, Option<crate::model::DriveSpace>>,
     pub decorations: HashMap<(String, i32), Option<Decoration>>,
@@ -197,7 +203,7 @@ impl App {
         let surface = Surface::new(Kind::App { min: (900, 560) }, "Glaze Files", Role::Window)?;
         native::install(surface.hwnd())?;
         let layered = glaze_ui::layered_app::LayeredApp::new(&surface)?;
-        let backdrop = crate::backdrop::Client::install(surface.hwnd());
+        let backdrop = crate::backdrop::Client::new();
         let theme = crate::look::load(scheme_override);
         let s = surface.scale();
         surface.set_background(theme.color.surface);
@@ -265,6 +271,7 @@ impl App {
             indexed: false,
             geometry: Geometry::default(),
             drag: None,
+            pending_drag: None,
             sizes: HashMap::new(),
             drive_spaces: HashMap::new(),
             decorations: HashMap::new(),
@@ -328,46 +335,7 @@ impl App {
         self.sidebar = sidebar;
     }
 
-    pub fn prepare_backdrop(&mut self, bounds: Rect) -> bool {
-        use glaze_ui::glass::{Backdrop, Shape};
-        let hwnd = self.surface.hwnd();
-        // Minimize can report an empty/offscreen client area. Keep its real geometry,
-        // alpha canvas and plate registration; only the engine capture goes to sleep.
-        let visible = !unsafe { IsIconic(hwnd) }.as_bool() && self.surface.is_visible();
-        if !self.first_frame && !visible {
-            self.backdrop.visibility(hwnd, false);
-            return self.glass_active;
-        }
-        self.backdrop.visibility(hwnd, true);
-        let material = self.theme.glass.filter(|_| {
-            // SAFETY: the surface owns this HWND; IsIconic only queries its state.
-            !unsafe { IsIconic(hwnd) }.as_bool()
-                && (self.first_frame || self.surface.is_visible())
-                && !bounds.is_empty()
-                && self.backdrop.available()
-        });
-        let enabled = if let Some(mut material) = material {
-            let origin = native::origin(hwnd);
-            let shape = Shape {
-                x: origin.0,
-                y: origin.1,
-                width: bounds.width() as i32,
-                height: bounds.height() as i32,
-            };
-            let radius = glaze_ui::app_window::corner_radius(hwnd);
-            material.blur *= self.surface.scale();
-            if self.backdrop.contains(hwnd) {
-                self.backdrop.remember_overlay(hwnd);
-                self.backdrop.place(hwnd, shape, radius);
-                self.backdrop.material(hwnd, &material);
-                true
-            } else {
-                self.backdrop.open(hwnd, shape, radius, &material)
-            }
-        } else {
-            self.backdrop.close(hwnd);
-            false
-        };
+    fn set_layered(&mut self, enabled: bool) {
         if self.glass_active != enabled {
             self.layered.set_enabled(enabled);
             self.glass_active = enabled;
@@ -375,8 +343,52 @@ impl App {
                 self.surface.release();
             }
         }
+    }
+
+    pub fn show(&mut self, no_activate: bool) {
+        self.menu.set_no_activate(no_activate);
+        if no_activate {
+            self.surface.set_no_activate(true);
+            self.surface.show();
+        } else {
+            self.surface.show_active(false);
+        }
+    }
+
+    pub fn prepare_backdrop(&mut self) -> ((u32, u32), bool) {
+        use glaze_ui::glass::Shape;
+        let hwnd = self.surface.hwnd();
+        // Minimize can report an empty/offscreen client area. Release its
+        // frost, but keep the last good client canvas until restore.
+        // SAFETY: the surface owns this HWND; IsIconic only queries its state.
+        let visible = !unsafe { IsIconic(hwnd) }.as_bool() && self.surface.is_visible();
+        if !self.first_frame && !visible {
+            self.backdrop.close(hwnd);
+            return ((0, 0), false);
+        }
         self.first_frame = false;
-        enabled
+        let Some(mut material) = self.theme.glass.filter(|_| self.backdrop.available()) else {
+            self.backdrop.close(hwnd);
+            self.set_layered(false);
+            return (self.surface.client_size(), false);
+        };
+        // WS_EX_LAYERED changes the client origin and size. Measure both after the change.
+        self.set_layered(true);
+        let (width, height) = self.surface.client_size();
+        if !visible || width == 0 || height == 0 {
+            return ((width, height), false);
+        }
+        let (x, y) = native::origin(hwnd);
+        let shape = Shape {
+            x,
+            y,
+            width: width as i32,
+            height: height as i32,
+        };
+        let radius = glaze_ui::app_window::corner_radius(hwnd);
+        material.blur *= self.surface.scale();
+        let ready = self.backdrop.sync(hwnd, shape, radius, material);
+        ((width, height), ready)
     }
 
     fn request_close(&mut self) {
@@ -546,15 +558,20 @@ impl App {
     }
 
     fn detach_tab(&mut self, index: usize) -> Result<()> {
-        use std::os::windows::process::CommandExt;
         if index >= self.tabs.len() || self.tabs.len() == 1 {
             return Ok(());
         }
+        Self::new_window(&self.tabs[index].path)?;
+        self.close_tab(index)
+    }
+
+    fn new_window(path: &str) -> Result<()> {
+        use std::os::windows::process::CommandExt;
         std::process::Command::new(std::env::current_exe()?)
-            .args(["--", &self.tabs[index].path])
+            .args(["--", path])
             .creation_flags(0x08000000)
             .spawn()?;
-        self.close_tab(index)
+        Ok(())
     }
 
     /// Timestamp after the first nonempty frame is actually presented, not worker completion.
@@ -763,10 +780,59 @@ impl App {
         Ok(())
     }
 
+    fn single_item(&self) -> Option<&FileEntry> {
+        if self.selection.items.len() != 1 {
+            return None;
+        }
+        self.shown.get(*self.selection.items.first()?)
+    }
+
+    fn folder_target(&self) -> Option<&str> {
+        self.single_item()
+            .filter(|e| e.directory)
+            .map(|e| e.path.as_str())
+            .or_else(|| self.location.as_ref().map(|l| l.path.as_str()))
+    }
+
     pub fn command(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::Open => self.open_selection()?,
+            Command::Open => {
+                // Ctrl+arrows can move focus away from the selected menu target.
+                self.selection.focus = self.selection.items.first().copied();
+                self.open_selection()?;
+            }
+            Command::OpenTab => {
+                if let Some(entry) = self.single_item().filter(|e| e.directory) {
+                    self.new_tab(entry.path.clone())?;
+                }
+            }
+            Command::NewWindow => {
+                if let Some(path) = self.folder_target() {
+                    Self::new_window(path)?;
+                }
+            }
+            Command::Explorer => {
+                if let Some(entry) = self.single_item() {
+                    shell::explorer(&entry.path, true)?;
+                } else if let Some(location) = &self.location {
+                    shell::explorer(&location.path, false)?;
+                }
+            }
+            Command::Properties => {
+                let mut paths = self.selected_paths();
+                if paths.is_empty()
+                    && let Some(location) = &self.location
+                {
+                    paths.push(location.path.clone());
+                }
+                if !paths.is_empty() {
+                    shell::properties(self.surface.hwnd(), &paths)?;
+                }
+            }
             Command::Copy | Command::Cut => {
+                if self.selection.items.is_empty() {
+                    return Ok(());
+                }
                 transfer::copy(&self.selected_paths(), matches!(command, Command::Cut))?;
                 self.status = if matches!(command, Command::Cut) {
                     "Ready to move"
@@ -802,11 +868,11 @@ impl App {
                 }
             }
             Command::Pin => {
-                if let Some(location) = &self.location {
-                    if self.preferences.pins.contains(&location.path) {
-                        self.preferences.pins.retain(|p| p != &location.path);
+                if let Some(path) = self.folder_target().map(str::to_owned) {
+                    if self.preferences.pins.contains(&path) {
+                        self.preferences.pins.retain(|p| p != &path);
                     } else {
-                        self.preferences.pins.push(location.path.clone());
+                        self.preferences.pins.push(path);
                     }
                     self.preferences.save()?;
                     self.rebuild_sidebar();
@@ -814,23 +880,7 @@ impl App {
             }
             Command::Refresh => self.refresh()?,
             Command::Terminal => {
-                let folder = (self.selection.items.len() == 1)
-                    .then(|| {
-                        self.selection
-                            .items
-                            .first()
-                            .and_then(|i| self.shown.get(*i))
-                    })
-                    .flatten()
-                    .filter(|entry| entry.directory)
-                    .map(|entry| entry.path.as_str())
-                    .or_else(|| {
-                        self.location
-                            .as_ref()
-                            .filter(|l| l.filesystem)
-                            .map(|l| l.path.as_str())
-                    });
-                if let Some(folder) = folder {
+                if let Some(folder) = self.folder_target().filter(|p| Path::new(p).is_absolute()) {
                     shell::terminal(folder)?;
                 }
             }
@@ -849,13 +899,16 @@ impl App {
                 self.preferences.save()?;
             }
             Command::Details | Command::Icons => {
-                self.preferences.view = if matches!(command, Command::Details) {
+                let view = if matches!(command, Command::Details) {
                     View::Details
                 } else {
                     View::Icons
                 };
-                self.scroll.reset();
-                self.preferences.save()?;
+                if self.preferences.view != view {
+                    self.preferences.view = view;
+                    self.scroll.reset();
+                    self.preferences.save()?;
+                }
             }
             Command::Shell => {
                 self.focus(Field::None)?;
@@ -866,6 +919,19 @@ impl App {
                     self.menu_at,
                 )?;
                 self.refresh()?;
+            }
+            Command::SortBy(column) => {
+                self.sort = Sort {
+                    column,
+                    descending: self.sort.column == column && !self.sort.descending,
+                };
+                if self.query_text.is_empty() {
+                    self.backend
+                        .sort(self.entries.clone(), self.sort, self.sizes.clone());
+                    self.query = 0;
+                } else {
+                    self.run_search();
+                }
             }
         }
         Ok(())
@@ -961,76 +1027,175 @@ impl App {
         self.focus(Field::None)?;
         self.menu_at = at;
         let mut items = Vec::new();
-        if !self.selection.items.is_empty() {
+        let selection = self.selection.items.len();
+        let folder = self.single_item().is_some_and(|e| e.directory);
+        let writable = self.location.as_ref().is_some_and(|l| l.filesystem) && !self.busy;
+        let action = |label: &str, command, glyph, enabled| {
+            Entry::Action {
+                label: label.into(),
+                command,
+                checked: None,
+                enabled,
+            }
+            .with_icon(MenuIcon::Glyph(glyph))
+        };
+        if selection == 1 {
+            items.push(action("Open", Command::Open, '\u{E8E5}', true));
+            if folder {
+                items.push(action(
+                    "Open in new tab",
+                    Command::OpenTab,
+                    '\u{E710}',
+                    self.tabs.len() < 32,
+                ));
+                items.push(action(
+                    "Open in new window",
+                    Command::NewWindow,
+                    '\u{E8A7}',
+                    true,
+                ));
+            }
+            items.push(Entry::Separator);
+        }
+        if selection > 0 {
             items.extend([
-                Entry::action("Open", Command::Open),
-                Entry::Separator,
-                Entry::action("Cut", Command::Cut),
-                Entry::action("Copy", Command::Copy),
-                Entry::Action {
-                    label: "Rename…".into(),
-                    command: Command::Rename,
-                    checked: None,
-                    enabled: self.selection.items.len() == 1,
-                },
-                Entry::action("Move to Recycle Bin", Command::Delete),
-                Entry::Separator,
+                action("Cut", Command::Cut, '\u{E8C6}', !self.busy),
+                action("Copy", Command::Copy, Icon::Copy.glyph(), !self.busy),
+                action(
+                    "Rename…",
+                    Command::Rename,
+                    Icon::Edit.glyph(),
+                    selection == 1 && !self.busy,
+                ),
+                action(
+                    "Move to Recycle Bin",
+                    Command::Delete,
+                    Icon::Delete.glyph(),
+                    !self.busy,
+                ),
+            ]);
+        } else {
+            items.extend([
+                action("New folder…", Command::NewFolder, '\u{E8F4}', writable),
+                action(
+                    "Paste",
+                    Command::Paste,
+                    '\u{E77F}',
+                    writable && clipboard_has_files(),
+                ),
             ]);
         }
-        items.extend([
-            Entry::action("Copy path", Command::CopyPath),
-            Entry::Action {
-                label: "Open in Terminal".into(),
-                command: Command::Terminal,
-                checked: None,
-                enabled: self.location.as_ref().is_some_and(|l| l.filesystem),
-            },
-            Entry::Separator,
-            Entry::Action {
-                label: "Paste".into(),
-                command: Command::Paste,
-                checked: None,
-                enabled: self.location.as_ref().is_some_and(|l| l.filesystem)
-                    && clipboard_has_files()
-                    && !self.busy,
-            },
-            Entry::Action {
-                label: "New folder…".into(),
-                command: Command::NewFolder,
-                checked: None,
-                enabled: self.location.as_ref().is_some_and(|l| l.filesystem) && !self.busy,
-            },
-            Entry::action(
-                if self
-                    .location
-                    .as_ref()
-                    .is_some_and(|l| self.preferences.pins.contains(&l.path))
-                {
+        items.push(action("Copy path", Command::CopyPath, '\u{E71B}', true));
+        if (selection == 0 || folder)
+            && let Some(path) = self.folder_target()
+        {
+            let pinned = self.preferences.pins.iter().any(|p| p == path);
+            items.push(action(
+                if pinned {
                     "Unpin this folder"
                 } else {
                     "Pin this folder"
                 },
                 Command::Pin,
-            ),
-            Entry::Separator,
-            Entry::radio(
-                "Details",
-                Command::Details,
-                self.preferences.view == View::Details,
-            ),
-            Entry::radio(
-                "Icons",
-                Command::Icons,
-                self.preferences.view == View::Icons,
-            ),
-            Entry::action("Refresh", Command::Refresh),
-            Entry::radio(
+                Icon::Pin.glyph(),
+                true,
+            ));
+        }
+        if self
+            .folder_target()
+            .is_some_and(|path| Path::new(path).is_absolute())
+        {
+            items.push(action(
+                "Open in Terminal",
+                Command::Terminal,
+                '\u{E756}',
+                true,
+            ));
+        }
+        items.push(Entry::Separator);
+        let drive_tiles = self.location.as_ref().is_some_and(Location::is_this_pc);
+        if !drive_tiles {
+            items.push(
+                Entry::Submenu {
+                    label: "View".into(),
+                    items: vec![
+                        Entry::radio(
+                            "Details",
+                            Command::Details,
+                            self.preferences.view == View::Details,
+                        ),
+                        Entry::radio(
+                            "Icons",
+                            Command::Icons,
+                            self.preferences.view == View::Icons,
+                        ),
+                        Entry::Separator,
+                        Entry::check(
+                            "Preview pane (Alt+P)",
+                            Command::Preview,
+                            self.preferences.preview,
+                        ),
+                    ],
+                }
+                .with_icon(MenuIcon::Glyph('\u{E8A9}')),
+            );
+        } else {
+            items.push(Entry::check(
                 "Preview pane (Alt+P)",
                 Command::Preview,
                 self.preferences.preview,
-            ),
+            ));
+        }
+        let sort = [
+            (Column::Name, "Name"),
+            (Column::Modified, "Date modified"),
+            (Column::Type, "Type"),
+            (Column::Size, "Size"),
+        ]
+        .into_iter()
+        .map(|(column, name)| {
+            let active = column == self.sort.column;
+            let direction = if !active {
+                ""
+            } else if self.sort.descending {
+                " ↓"
+            } else {
+                " ↑"
+            };
+            Entry::radio(
+                &format!("{name}{direction}"),
+                Command::SortBy(column),
+                active,
+            )
+        })
+        .collect();
+        items.push(
+            Entry::Submenu {
+                label: "Sort by".into(),
+                items: sort,
+            }
+            .with_icon(MenuIcon::Glyph('\u{E8CB}')),
+        );
+        items.extend([
+            action("Refresh", Command::Refresh, Icon::Refresh.glyph(), true),
             Entry::Separator,
-            Entry::action("Show more options", Command::Shell),
+            action("Properties", Command::Properties, Icon::Info.glyph(), true),
+            action(
+                if selection == 1 {
+                    "Show in File Explorer"
+                } else {
+                    "Open folder in File Explorer"
+                },
+                Command::Explorer,
+                '\u{E8B7}',
+                self.location.is_some() || selection == 1,
+            ),
+            action(
+                "Show more options",
+                Command::Shell,
+                Icon::More.glyph(),
+                true,
+            ),
         ]);
         self.menu
             .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
@@ -1096,17 +1261,7 @@ impl App {
             id if (HEADER..HEADER + 4).contains(&id) => {
                 let column = [Column::Name, Column::Modified, Column::Type, Column::Size]
                     [(id - HEADER) as usize];
-                self.sort = Sort {
-                    column,
-                    descending: self.sort.column == column && !self.sort.descending,
-                };
-                if self.query_text.is_empty() {
-                    self.backend
-                        .sort(self.entries.clone(), self.sort, self.sizes.clone());
-                    self.query = 0;
-                } else {
-                    self.run_search();
-                }
+                self.command(Command::SortBy(column))?;
             }
             id if (SIDEBAR..CRUMB).contains(&id) => {
                 if let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize) {
@@ -1127,6 +1282,21 @@ impl App {
         Ok(())
     }
 
+    fn keyboard_menu_point(&self) -> (i32, i32) {
+        let origin = native::origin(self.surface.hwnd());
+        let row = self
+            .geometry
+            .rows
+            .iter()
+            .find(|(index, rect)| Some(*index) == self.selection.focus && !rect.is_empty())
+            .map_or(self.geometry.viewport, |(_, rect)| *rect);
+        let inset = 20.0 * self.surface.scale();
+        (
+            origin.0 + (row.left + inset.min(row.width() * 0.5)) as i32,
+            origin.1 + (row.top + inset.min(row.height())) as i32,
+        )
+    }
+
     pub fn key(&mut self, ui: &mut Ui, key: u16, modifiers: native::Modifiers) -> Result<()> {
         if self.quick_look {
             match key {
@@ -1139,6 +1309,8 @@ impl App {
         }
         if modifiers.alt {
             match key {
+                0x0d if self.field == Field::None => self.command(Command::Properties)?,
+                0x44 => self.focus(Field::Address)?,
                 0x50 => self.command(Command::Preview)?,
                 0x25 => self.activate(ui, BACK)?,
                 0x27 => self.activate(ui, FORWARD)?,
@@ -1149,6 +1321,24 @@ impl App {
         }
         if modifiers.control && !matches!(key, 0x21..=0x28) {
             match key {
+                0x0d if self.field == Field::None => self.command(Command::OpenTab)?,
+                0x20 if self.field == Field::None && !self.shown.is_empty() => {
+                    let index = self.selection.focus.unwrap_or(0);
+                    self.selection.choose(index, true, false);
+                    self.interaction.focus = Some(ITEM + index as u32);
+                    self.interaction.focus_visible = true;
+                }
+                0x32 if modifiers.shift => self.command(Command::Icons)?,
+                0x36 if modifiers.shift => self.command(Command::Details)?,
+                0x31..=0x39 if !modifiers.shift => {
+                    let tab = if key == 0x39 {
+                        self.tabs.len() - 1
+                    } else {
+                        usize::from(key - 0x31)
+                    };
+                    self.switch_tab(tab)?;
+                }
+                0x52 => self.refresh()?,
                 0x54 => self.activate(ui, NEW_TAB)?,
                 0x57 => self.close_tab(self.active_tab)?,
                 0x09 => {
@@ -1167,10 +1357,18 @@ impl App {
                 0x41 if self.field == Field::None => {
                     self.selection.items = (0..self.shown.len()).collect();
                 }
+                0x43 if self.field == Field::None && modifiers.shift => {
+                    self.command(Command::CopyPath)?
+                }
                 0x43 if self.field == Field::None => self.command(Command::Copy)?,
                 0x58 if self.field == Field::None => self.command(Command::Cut)?,
                 0x56 if self.field == Field::None => self.command(Command::Paste)?,
                 0x4e if modifiers.shift => self.command(Command::NewFolder)?,
+                0x4e => {
+                    if let Some(location) = &self.location {
+                        Self::new_window(&location.path)?;
+                    }
+                }
                 _ => {}
             }
             return Ok(());
@@ -1178,11 +1376,21 @@ impl App {
         match key {
             0x1b => {
                 self.menu.close();
+                if matches!(self.field, Field::Search | Field::None) && !self.query_text.is_empty()
+                {
+                    self.search.set_text("")?;
+                    self.run_search();
+                }
                 self.focus(Field::None)?;
             }
             0x0d => self.submit()?,
-            0x08 if self.field == Field::None => self.activate(ui, UP)?,
+            0x08 if self.field == Field::None => self.activate(ui, BACK)?,
             0x71 if self.field == Field::None => self.command(Command::Rename)?,
+            0x72 => {
+                self.focus(Field::Search)?;
+                self.search.select_all();
+            }
+            0x73 => self.focus(Field::Address)?,
             0x74 => self.refresh()?,
             0x2e if self.field == Field::None => {
                 let paths = self.selected_paths();
@@ -1193,20 +1401,15 @@ impl App {
                     })?;
                 }
             }
-            0x5d => {
-                let origin = native::origin(self.surface.hwnd());
-                self.context(
-                    ui,
-                    (
-                        origin.0 + self.geometry.viewport.left as i32 + 60,
-                        origin.1 + self.geometry.viewport.top as i32 + 40,
-                    ),
-                )?;
+            0x79 if modifiers.shift && self.field == Field::None => {
+                self.menu_at = self.keyboard_menu_point();
+                self.command(Command::Shell)?;
             }
+            0x5d => self.context(ui, self.keyboard_menu_point())?,
             0x09 => {
-                self.focus(match self.field {
-                    Field::None => Field::Address,
-                    Field::Address => Field::Search,
+                self.focus(match (&self.field, modifiers.shift) {
+                    (Field::None, false) | (Field::Search, true) => Field::Address,
+                    (Field::None, true) | (Field::Address, false) => Field::Search,
                     _ => Field::None,
                 })?;
             }
@@ -1220,9 +1423,14 @@ impl App {
             0x21..=0x28
                 if !self.shown.is_empty() && matches!(self.field, Field::None | Field::Search) =>
             {
+                if self.field == Field::Search {
+                    self.focus(Field::None)?;
+                }
                 let columns = self.geometry.grid_columns.max(1);
                 let current = self.selection.focus.unwrap_or(0);
-                let page = (self.geometry.viewport.height() / self.geometry.row.max(1.0)) as usize
+                let page = (self.geometry.viewport.height() / self.geometry.row.max(1.0))
+                    .floor()
+                    .max(1.0) as usize
                     * columns;
                 let next = match key {
                     0x24 => 0,
@@ -1241,10 +1449,11 @@ impl App {
                     }
                 }
                 .min(self.shown.len() - 1);
-                if modifiers.control {
+                if modifiers.control && !modifiers.shift {
                     self.selection.focus = Some(next);
                 } else {
-                    self.selection.choose(next, false, modifiers.shift);
+                    self.selection
+                        .choose(next, modifiers.control, modifiers.shift);
                 }
                 self.interaction.focus = Some(ITEM + next as u32);
                 self.interaction.focus_visible = true;
@@ -1307,9 +1516,7 @@ impl App {
         let hit = |app: &Self, at: Point| app.surface.shown().hit_at(at).map(|h| h.id);
         match event {
             Event::Close => self.request_close(),
-            Event::Activated => {
-                self.backdrop.restack(self.surface.hwnd());
-            }
+            Event::Activated => return Ok(true),
             Event::SettingChanged | Event::DpiChanged(_) => self.reload_look()?,
             Event::Key(key) => self.key(ui, key, native::Modifiers::read())?,
             Event::TextSubmit => self.submit()?,
@@ -1458,8 +1665,7 @@ impl App {
                         self.interaction.pressed = None;
                         // SAFETY: the current UI thread releases the mouse capture taken by its own surface.
                         let _ = unsafe { ReleaseCapture() };
-                        transfer::drag(&self.selected_paths())?;
-                        self.refresh()?;
+                        self.pending_drag = Some(self.selected_paths());
                     }
                     _ => {
                         if !changed {
@@ -1505,9 +1711,13 @@ impl App {
                     let index = (id - ITEM) as usize;
                     if !self.selection.items.contains(&index) {
                         self.selection.choose(index, false, false);
+                    } else {
+                        self.selection.focus = Some(index);
                     }
                 } else if self.geometry.viewport.contains(pointer.at) {
                     self.selection.clear();
+                } else {
+                    return Ok(false);
                 }
                 let origin = native::origin(self.surface.hwnd());
                 self.context(
@@ -1749,13 +1959,23 @@ impl App {
         Ok(changed)
     }
 
+    pub fn icon_size(&self) -> i32 {
+        let dip = if self.location.as_ref().is_some_and(Location::is_this_pc) {
+            32.0
+        } else if self.preferences.view == View::Icons {
+            72.0
+        } else {
+            20.0
+        };
+        (dip * self.surface.scale()).round() as i32
+    }
+
     pub fn request_images(&mut self) {
-        let origin = native::origin(self.surface.hwnd());
         let region = |rect: Rect, path: String| transfer::DropRegion {
-            left: origin.0 + rect.left as i32,
-            top: origin.1 + rect.top as i32,
-            right: origin.0 + rect.right as i32,
-            bottom: origin.1 + rect.bottom as i32,
+            left: rect.left as i32,
+            top: rect.top as i32,
+            right: rect.right as i32,
+            bottom: rect.bottom as i32,
             path,
         };
         let mut regions = self
@@ -1780,13 +2000,7 @@ impl App {
         if let Ok(mut targets) = self.drop_target.regions.lock() {
             *targets = regions;
         }
-        let s = self.surface.scale();
-        let size = ((if self.preferences.view == View::Icons {
-            72.0
-        } else {
-            20.0
-        }) * s)
-            .round() as i32;
+        let size = self.icon_size();
         for (index, _) in &self.geometry.rows {
             let Some(entry) = self.shown.get(*index) else {
                 continue;
@@ -1797,7 +2011,8 @@ impl App {
                 && self.backend.image(
                     entry.path.clone(),
                     size,
-                    self.preferences.view == View::Icons,
+                    self.preferences.view == View::Icons
+                        && !self.location.as_ref().is_some_and(Location::is_this_pc),
                 )
             {
                 self.pending_images.insert(key);
@@ -1823,7 +2038,6 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        use glaze_ui::glass::Backdrop;
         self.backdrop.close(self.surface.hwnd());
     }
 }

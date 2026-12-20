@@ -9,7 +9,7 @@ use glaze_bars::config::{self, BarsConfig};
 use glaze_bars::style::{Family, Look as BarLook, NativeStyle};
 use glaze_config::Config;
 use glaze_theme::{Appearance, LoadedTheme};
-use glaze_ui::theme::{Knobs, Radii};
+use glaze_ui::theme::Knobs;
 use glaze_ui::{GlassMaterial, Rgba, Style, Text, Theme, icons};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,8 +39,6 @@ pub struct Look {
     pub switch_output: bool,
     pub scale: f32,
     pub shadow: bool,
-    /// An explicit surface radius is shared with menus, instead of the style's inset default.
-    pub menu_radius: Option<f32>,
     resolved: Theme,
     pub opening: glaze_ui::transition::Timing,
     pub hover_motion: glaze_ui::transition::Timing,
@@ -127,7 +125,6 @@ impl Look {
             look.resolved.glass = None;
         }
         look.patch_colors(&colors);
-        look.icons = icons::system_family(text);
         look.win_key = bars.launcher.win_key;
         look.first_day = bars.calendar.first_day.map(|d| match d {
             config::Weekday::Sunday => 0,
@@ -169,10 +166,14 @@ impl Look {
         glaze_ui::glass::set_style(self.glass);
         glaze_ui::menu::set_style(Some(self.menu_tokens()));
         glaze_ui::menu::set_interaction_motion(Some((self.hover_motion, self.press_motion)));
-        glaze_ui::menu::set_open_motion(Some(glaze_ui::menu::MenuMotion {
+        glaze_ui::menu::set_open_motion(Some(self.menu_motion()));
+    }
+
+    pub(super) fn menu_motion(&self) -> glaze_ui::menu::MenuMotion {
+        glaze_ui::menu::MenuMotion {
             timing: self.opening,
             style: crate::bars::motion::reveal(self.opening_style),
-        }));
+        }
     }
 
     /// The shared desktop controls, applied once on reload to both flyouts and their menus.
@@ -180,15 +181,23 @@ impl Look {
         self.font = crate::look::settings::font(&self.font, |f| text.has_family(f)).into();
         self.resolved.font.family = self.font.clone();
         if let Some(set) = crate::look::settings::icons(desktop, text) {
-            if let glaze_ui::icons::IconSet::Font(family) = &set { self.icons = family.clone(); }
             self.resolved.icons = set;
+        }
+        // Fluent themes can be selected without an explicit icon override.
+        // Resolve their installed font for both panel glyphs and menu fallbacks.
+        self.icons = icons::system_family(text);
+        if let icons::IconSet::Font(family) = &mut self.resolved.icons {
+            *family = self.icons.clone();
         }
         if let Some(edge) = desktop.shape.edge {
             self.resolved.border = edge.then_some(self.resolved.color.separator);
         }
-        if desktop.shape.corners.is_some() {
-            self.resolved = self.resolved.clone().with_surface_radius(self.radius);
-            self.menu_radius = Some(self.radius);
+        if let Some(corners) = desktop.shape.corners {
+            self.radius = corners;
+            self.resolved = self.resolved.clone().with_surface_radius(corners);
+            let radii = &mut self.resolved.radius;
+            radii.small = corners.min(radii.small);
+            radii.control = Some(corners.min(radii.control.unwrap_or(corners)));
         }
     }
 
@@ -279,13 +288,11 @@ impl Look {
                 }
             });
         let radius = glaze_ui::WINDOW_CORNER_RADIUS;
-        let mut resolved = tokens.theme.clone();
+        let mut resolved = tokens.theme.clone().with_surface_radius(radius);
         resolved.glass = glass;
         if appearance.tint.is_some() || appearance.opacity.is_some() || tokens.fill.is_some() {
             resolved.color.surface = fill;
         }
-        resolved.radius.surface = radius;
-        resolved.radius.card = Radii::concentric(radius, resolved.metrics.pad, 6.0);
         resolved.font.family = tokens.font.family.clone();
         if let Some(weight) = bar.font.weight {
             for role in &mut resolved.font.roles {
@@ -320,7 +327,6 @@ impl Look {
             switch_output: false,
             scale: tokens.scale,
             shadow: tokens.shadow,
-            menu_radius: None,
             resolved,
             opening: crate::bars::motion::resolve(
                 &Default::default(),
@@ -349,15 +355,20 @@ impl Look {
 
     /// The kit's theme for the flyouts (docs/ui.md "The kit"): the bar's style (the same as the
     /// bar's own, see bars/look.rs), the ink the scheme, and the accent carries over. The body's
-    /// outer radius follows Windows' top-level geometry.
+    /// outer radius follows the user's corner setting, defaulting to Windows geometry.
     pub fn theme(&self) -> Theme {
         self.resolved.clone()
+    }
+
+    /// Shared by the layered window's painted hit region and its glass plate.
+    pub(super) fn radius_px(&self, scale: f32) -> f32 {
+        (self.radius * scale).round()
     }
 
     /// Menus share the active family, font, colors and material with the panels.
     pub fn menu_tokens(&self) -> glaze_ui::Tokens {
         glaze_ui::Tokens {
-            radius: glaze_ui::WINDOW_CORNER_RADIUS,
+            radius: self.radius,
             icons: self.icons.clone(),
             icon_set: Some(self.resolved.icons.clone()),
             scale: self.scale,

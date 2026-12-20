@@ -466,6 +466,60 @@ pub fn open(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Use Explorer itself for the current folder, bypassing any configured Folder\open
+/// handler. For a selected item the shell takes a full PIDL and reveals it in its parent.
+pub fn explorer(path: &str, select: bool) -> Result<()> {
+    if select {
+        let mut id = std::ptr::null_mut();
+        // SAFETY: the absolute PIDL lives through the shell call and is freed on both outcomes.
+        unsafe {
+            SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
+            let result = SHOpenFolderAndSelectItems(id, None, 0);
+            CoTaskMemFree(Some(id.cast()));
+            result?;
+        }
+    } else {
+        use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+        let mut buffer = [0u16; 260];
+        // SAFETY: this writable buffer is held for the duration of the query.
+        let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+        ensure!(
+            len > 0 && len < buffer.len(),
+            "Windows directory unavailable"
+        );
+        let windows = String::from_utf16(&buffer[..len])?;
+        std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+            .arg(path)
+            .spawn()?;
+    }
+    Ok(())
+}
+
+pub fn properties(owner: HWND, paths: &[String]) -> Result<()> {
+    if let [path] = paths
+        && Path::new(path).is_absolute()
+    {
+        // SAFETY: the property sheet receives a live owner and a terminated path.
+        let shown = unsafe {
+            SHObjectProperties(
+                Some(owner),
+                SHOP_FILEPATH,
+                &HSTRING::from(path),
+                PCWSTR::null(),
+            )
+        };
+        ensure!(
+            shown.as_bool(),
+            "Windows could not show properties for this item"
+        );
+    } else {
+        let data = crate::transfer::data_object(paths)?;
+        // SAFETY: our STA keeps the shell data object alive for the entire call.
+        unsafe { SHMultiFileProperties(&data, 0) }?;
+    }
+    Ok(())
+}
+
 pub fn terminal(path: &str) -> Result<()> {
     use std::os::windows::process::CommandExt;
     // GUI launchers do not always inherit WindowsApps in PATH. Resolve its installed alias.

@@ -1095,8 +1095,11 @@ fn bars_at(
                 .map_or(0, |image| Arc::as_ptr(image) as usize)
         })
         .collect();
+    let desktop = app.get(DocId::Config, "/look");
+    let wallpaper = app.library.active().map(|i| super::saving::theme_value(app, &app.library.items[i]));
+    let skin = wallpaper.as_ref().and_then(|value| value.get("bars"));
     let identity = format!(
-        "bars:{raw}:{only:?}:{size:?}:{strip}:{:.0}x{:.0}:{}:",
+        "bars:{raw}:{desktop:?}:{skin:?}:{only:?}:{size:?}:{strip}:{:.0}x{:.0}:{}:",
         rect.width(),
         rect.height(),
         desktop_dark(app)
@@ -1109,6 +1112,8 @@ fn bars_at(
         }
         let mut config = glaze_bars::BarsConfig::parse(&raw.to_string()).ok()?;
         config.resolve(shell::default_pins);
+        let desktop = desktop.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let skin = skin.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         if compact {
             // Keep the design's native geometry with a small, plausible set of modules.
             // A monitor's entire status area cannot fit in a 200-DIP choice card.
@@ -1187,7 +1192,7 @@ fn bars_at(
             list.ops.extend(crate::stage::offset(&frame.list.ops, x, y));
         };
         if only != Some(crate::actions::Bar::Dock) && config.top.enabled {
-            let tokens = shell::Tokens::resolve(&config.top.look, &config.appearance, &system);
+            let tokens = glaze_shell::look::settings::preview_bar(&desktop, &skin, &config, false, &system, &ui.text);
             let frame = shell::top(
                 raster.0,
                 &config,
@@ -1210,7 +1215,7 @@ fn bars_at(
             append(frame, 0.0, y, &tokens);
         }
         if only != Some(crate::actions::Bar::Top) && config.dock.enabled {
-            let tokens = shell::Tokens::resolve(&config.dock.look, &config.appearance, &system);
+            let tokens = glaze_shell::look::settings::preview_bar(&desktop, &skin, &config, true, &system, &ui.text);
             let apps: Vec<glaze_bars::apps::Item> = config
                 .dock
                 .pinned

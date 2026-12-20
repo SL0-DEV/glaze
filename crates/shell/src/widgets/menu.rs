@@ -62,17 +62,19 @@ impl Widgets {
         let Some(screen) = self.monitors.get(entry.monitor) else { return };
         let manifest = &installed.manifest;
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
-        let limits = [grid.cols.saturating_sub(instance.cell[0]), grid.rows.saturating_sub(instance.cell[1])];
+        let [col, row] = entry.model.placed.cell;
+        let limits = [grid.cols.saturating_sub(col), grid.rows.saturating_sub(row)];
         let sizes = edit::size_presets(manifest, limits);
         let values = manifest.resolve_settings(&instance.settings);
         // A plugin's options apply to its faces, which the plugin itself filters.
         let plugin = entry.model.kind == Widget::Plugin;
+        let face = values.get("variant").and_then(Value::as_str);
         let shown = manifest.settings.iter().filter(|setting| {
             !INERT.contains(&(instance.widget.as_str(), setting.key()))
-                && (plugin || setting.visible_on(None, &values))
+                && (plugin || setting.visible_on(face, &values))
         });
         let options = plugin_options::entries(shown, &values, |key, value| Command::Set(key.to_owned(), value));
-        let rows = items(&manifest.name, &sizes, instance.size, options, self.editing)
+        let rows = items(&manifest.name, &sizes, entry.model.placed.size, options, self.editing)
             .into_iter()
             .map(|row| tag(row, id))
             .collect();
@@ -91,8 +93,8 @@ impl Widgets {
         match command {
             Command::Set(key, value) => self.set_option(id, key, value),
             Command::Size(size) => {
-                let Some((monitor, cell)) = self.entries.get(id).zip(self.layout.get(id)).map(|(e, i)| (e.monitor, i.cell)) else { return };
-                self.place_edit(id, monitor, cell, size, true);
+                let Some(entry) = self.entries.get(id) else { return };
+                self.place_edit(id, entry.monitor, entry.model.placed.cell, size, true);
             }
             Command::Arrange => {
                 self.set_editing(ui, true);
@@ -108,14 +110,34 @@ impl Widgets {
     /// mode), then drawn; a plugin also hears it as `event::options`.
     fn set_option(&mut self, id: &str, key: String, value: Value) {
         let Some(entry) = self.entries.get(id) else { return };
-        if entry.model.kind == Widget::Plugin {
-            return self.set_plugin_option((id.to_owned(), key, value));
-        }
         let Some(installed) = self.registry.get(&entry.model.placed.widget) else { return };
-        let Ok(checked) = installed.manifest.check_settings(serde_json::Map::from_iter([(key, value)])) else { return };
+        let feedback = match (entry.model.kind, key.as_str(), value.as_bool()) {
+            (Widget::System, "vary", Some(true)) => Some("Metric colors on"),
+            (Widget::System, "vary", Some(false)) => Some("Using the widget accent"),
+            (Widget::Media, "tint", Some(false)) => Some("Artwork colors off"),
+            (Widget::Media, "tint", Some(true)) if entry.model.artwork_tint.is_none() => Some("Artwork colors on. Waiting for a cover."),
+            (Widget::Media, "tint", Some(true)) => Some("Artwork colors on"),
+            _ => None,
+        };
+        let Ok(checked) = installed.manifest.check_settings(serde_json::Map::from_iter([(key, value)])) else {
+            return self.edit_feedback(id, "This option is unavailable");
+        };
         let mut next = self.layout.clone();
-        if next.set_settings(id, checked).is_ok() && self.commit_edit(next) {
-            self.reconcile_needed = true;
+        if next.set_settings(id, checked).is_err() || !self.commit_edit(next) {
+            return self.edit_feedback(id, "Couldn't save the widget option");
+        }
+        // Reconciliation updates both native models and the plugin face sync,
+        // so undo and redo take exactly the same path as a menu change.
+        self.reconcile_needed = true;
+        if let Some(message) = feedback {
+            if self.editing {
+                self.edit_status = Some((message.into(), edit::Tone::Notice));
+                self.pill_dirty = true;
+            } else if !self.held && let Some(entry) = self.entries.get_mut(id) {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                entry.model.option_feedback = Some((message, until));
+                entry.model.dirty = true;
+            }
         }
     }
 }

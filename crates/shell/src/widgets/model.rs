@@ -197,6 +197,8 @@ pub struct Model {
     pub focus: Option<glaze_ui::HitId>,
     pub hover: Option<glaze_ui::HitId>,
     pub notice: Option<String>,
+    /// Short-lived confirmation for quick settings changed outside edit mode.
+    pub option_feedback: Option<(&'static str, Instant)>,
     /// Why the host holds this widget (Glaze paused, battery, a game…), shown in place of a
     /// loading message while it has no data yet; None while live.
     pub paused: Option<&'static str>,
@@ -323,6 +325,7 @@ impl Model {
             focus: None,
             hover: None,
             notice: None,
+            option_feedback: None,
             paused: None,
             edit_selected: false,
             pressed: None,

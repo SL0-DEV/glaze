@@ -10,18 +10,23 @@ target\release\glaze-files.exe "shell:Downloads"
 ```
 
 The window follows the active panel style, light/dark scheme, accent, font and material from
-`config.json`, `bars.json` and the wallpaper. Glass uses the existing wallpaper engine's overlay
-wire and a software alpha canvas in our own window; solid styles and an unavailable engine use
-the kit's opaque surface. No vendor GPU device is created in Files. `--light` and `--dark` are
+`config.json`, `bars.json` and the wallpaper. On Windows 11, Files uses a Windows compositor
+backdrop on its own UI thread and a software alpha canvas for the content. Solid styles and
+systems without native frost use an opaque surface. `--light` and `--dark` are
 run-only appearance overrides, useful when checking a look without changing the desktop.
 `--no-activate` opens a test instance without changing keyboard focus.
 
-Hiding or minimizing Files suspends its overlay capture without unregistering the plate or
-discarding its last composition surface. Restore shows that retained frame immediately,
-then starts capture again; it does not replay the initial glass fade. Before the first glass
-frame, the software canvas shows the theme's flat surface tint. An engine readiness message
-replaces it with glass once, without polling. Edge hover/pressed washes are clipped by stillkit
-to the same surface radius.
+Files measures its client rectangle after changing the layered window style. The first
+frame uses an opaque theme surface. Glass starts once the window is visible. Files checks
+that the frost is immediately behind the content and covers the client area before revealing
+the glass. If either check fails, the surface stays opaque.
+
+Windows sets the frost radius. Files honors the tint, clarity and zero-blur setting and
+paints part of the tint locally for contrast. It omits lens effects. During a move the same
+frost follows the client even across displays, without recapturing the desktop. Hiding or
+minimizing Files releases the frost and keeps the canvas for restore.
+
+### Historical measurements with wallpaper-engine glass
 
 The input-free [resume comparison](../crates/files/evidence/drive-glass/resume.json) uses three
 trials per condition, hiding for 3.8 seconds so the former capture path is cold. Median first
@@ -46,20 +51,25 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 ## Browsing
 
 - Tabs have independent history, scroll, selection and search. `Ctrl+T` opens a tab, `Ctrl+W`
-  closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs. Middle-click a folder to open it in
+  closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs. `Ctrl+1` through `Ctrl+8` go
+  directly to a tab, and `Ctrl+9` goes to the last tab. `Ctrl+N` opens the current folder
+  in a new window. Middle-click a folder or press `Ctrl+Enter` on a selected folder to open it in
   a tab; middle-click a tab to close it. Drag a tab out of its strip to make a new window.
   Launching without a path restores up to 32 saved tabs and the active tab; an explicit path
   opens that folder in a fresh window. Only the active tab has a directory watcher.
-- Back, Forward, Up, clickable breadcrumbs and an editable address (`Ctrl+L`). Paths, relative
+- Back, Forward, Up, clickable breadcrumbs and an editable address (`Ctrl+L`, `Alt+D`, `F4`). Paths, relative
   paths and shell namespace locations are accepted. Home, Desktop, Downloads, Documents,
   Pictures, This PC, mounted drives and pinned folders are available in the sidebar.
-- Details has Name, Date modified, Type and Size columns. Click a heading to sort; drag a
-  heading boundary to resize. Folders stay together and names use natural ordering.
+- Details (`Ctrl+Shift+6`) has Name, Date modified, Type and Size columns. Click a heading to sort
+  or drag a heading boundary to resize. The **Sort by** menu works in both views. Choose
+  the current column again to reverse the order. Folders stay together and names sort naturally.
 - This PC always uses quiet drive tiles, with a capacity bar and available/total space.
   Each drive's `GetDiskFreeSpaceExW` query runs on an independent one-shot worker, so a
   slow network mapping or removable device cannot delay other capacities or navigation.
   The accent bar turns red at 90% used; unavailable media says **Space unavailable**.
-- Icons requests shell thumbnails through `IShellItemImageFactory`. Shell display names, type
+- Icons (`Ctrl+Shift+2`) centers up to two lines of text under each thumbnail. Images keep
+  their proportions in both views. Files requests shell thumbnails through
+  `IShellItemImageFactory`. Shell display names, type
   descriptions and icons are also fetched in the background. A bounded 384-entry decoration
   cache, additionally capped at 16 MiB, keeps scrolling from retaining thumbnails for every
   visited file.
@@ -91,18 +101,28 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   A later shared deployment replaced the on-disk executables after the Enter check. The
   [preserved running image](../crates/files/evidence/selection-refresh/shared-deployment.json)
   hashes exactly to this test's deployed Files executable; the test process then closed normally.
-- Arrow keys, Home/End, Page Up/Down, type-to-select, Enter, Backspace, Alt+arrows, mouse Back/
-  Forward, Ctrl/Shift selection and rubber-band selection are supported. `F5` refreshes.
+- Use arrows, Home/End, Page Up/Down, type-to-select and Enter to navigate. Backspace
+  follows history. `Alt+Up` goes to the parent. `F5` or `Ctrl+R` refreshes.
+  `Ctrl+Space` toggles the focused item. `Ctrl+Shift+arrow` extends a selection without
+  clearing other ranges. `Ctrl+Shift+C` copies paths.
+- `F3`, `Ctrl+E` or `Ctrl+F` selects search. Down moves focus into results. `Esc` exits the
+  active search when the search field or results have focus.
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
 Windows owns progress, conflicts, elevation, recycle behavior and undo records. The clipboard
 uses the shell's `IDataObject`, including its standard file-drop formats and preferred drop
-effect. Dragging uses OLE `DoDragDrop` and an `IDropTarget` on our window.
+effect. Dragging uses OLE `DoDragDrop` and an `IDropTarget` on our window. Hold a drag
+inside the top or bottom edge of the file list to scroll. Drop targets track the window
+even when it moves between displays.
 
-The kit context menu puts common actions first. **Show more options** opens the actual shell
-`IContextMenu`, with dynamic submenus and owner-drawn extensions. A search selection spanning
-different parent folders uses the first item's shell menu, because there is no shared parent.
+The Menu key opens the Files menu near the focused item. Right-click a folder to pin it,
+open it in a tab or window, or start Terminal there. `Alt+Enter` opens Windows Properties.
+**Show in File Explorer** reveals a single item in its parent folder. **Open folder in File
+Explorer** opens the current folder directly for features such as archive management.
+**Show more options** or `Shift+F10` opens the actual shell
+`IContextMenu`, with dynamic submenus and owner-drawn extensions. For search results from
+different parent folders, the desktop shell folder receives the full selection.
 
 Pins, the chosen view, column widths, tabs, active tab and preview preference are stored in `%APPDATA%\glaze\files.json`:
 
@@ -256,7 +276,8 @@ The [interaction record](../crates/files/evidence/verification.json),
 
 These are individual observations on this desktop with warm filesystem caches and other builds
 running, not latency percentiles. The idle sample used the night plan's `measure.ps1 -Seconds 30`.
-GPU counters describe the Files process; its glass is supplied by the existing wallpaper engine.
+In this earlier sample the GPU counters describe the Files process alone. The wallpaper
+engine supplied its glass at the time.
 All test instances ran from a private executable copy, and were closed afterward.
 
 DPI-aware captures, inspected against the kit's flat glass treatment:
@@ -334,8 +355,7 @@ DPI-aware captures inspected directly:
 ## Remaining work
 
 The registry-only Win+E issue recorded above is addressed by the opt-in shell hook.
-Further work can add archive views, drag edge scrolling and broader network/cloud testing. A shell menu
-for selections across different parent folders currently uses the first item. Search is by
+Further work can add archive views and broader network/cloud testing. Search is by
 filename through the index, with current-folder filtering when its pipe is unavailable.
 
 ## Implementation commits

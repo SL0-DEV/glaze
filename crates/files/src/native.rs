@@ -17,8 +17,14 @@ thread_local! {
     static INPUT: RefCell<VecDeque<Input>> = const { RefCell::new(VecDeque::new()) };
     static FIELD: Cell<bool> = const { Cell::new(false) };
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
-    static GEOMETRY_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    static GEOMETRY_HOOK: RefCell<Option<GeometryHook>> = const { RefCell::new(None) };
 }
+
+pub enum GeometryChange {
+    Window,
+    DragOver(i32, i32),
+}
+type GeometryHook = Box<dyn FnMut(GeometryChange)>;
 
 struct Context {
     three: Option<IContextMenu3>,
@@ -55,8 +61,18 @@ pub fn next() -> Option<Input> {
 pub fn field(active: bool) {
     FIELD.set(active);
 }
-pub fn set_geometry_hook(hook: Option<Box<dyn FnMut()>>) {
+pub fn set_geometry_hook(hook: Option<GeometryHook>) {
     GEOMETRY_HOOK.with_borrow_mut(|slot| *slot = hook);
+}
+
+/// The window and OLE modal loops both run before the normal paint pump.
+/// Take the hook while drawing to ignore nested geometry notifications.
+pub fn geometry_changed(change: GeometryChange) {
+    let hook = GEOMETRY_HOOK.with_borrow_mut(Option::take);
+    if let Some(mut hook) = hook {
+        hook(change);
+        GEOMETRY_HOOK.with_borrow_mut(|slot| *slot = Some(hook));
+    }
 }
 
 pub fn origin(hwnd: HWND) -> (i32, i32) {
@@ -84,13 +100,7 @@ unsafe extern "system" fn subclass(
     _: usize,
 ) -> LRESULT {
     if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_SIZE) {
-        // Windows' modal move/resize loop does not return to main. A guarded render hook keeps
-        // this app's alpha canvas and engine glass in the same place during that loop.
-        let hook = GEOMETRY_HOOK.with_borrow_mut(Option::take);
-        if let Some(mut hook) = hook {
-            hook();
-            GEOMETRY_HOOK.with_borrow_mut(|slot| *slot = Some(hook));
-        }
+        geometry_changed(GeometryChange::Window);
     }
     if matches!(
         msg,
@@ -117,7 +127,10 @@ unsafe extern "system" fn subclass(
         }
     }
     if msg == WM_CHAR && !FIELD.get() {
-        if let Some(character) = char::from_u32(w.0 as u32).filter(|c| !c.is_control()) {
+        let modifiers = Modifiers::read();
+        if (!modifiers.control || modifiers.alt)
+            && let Some(character) = char::from_u32(w.0 as u32).filter(|c| !c.is_control())
+        {
             INPUT.with_borrow_mut(|input| input.push_back(Input::Character(character)));
         }
         return LRESULT(0);
@@ -128,8 +141,11 @@ unsafe extern "system" fn subclass(
         let modifiers = Modifiers::read();
         let system = msg == WM_SYSKEYDOWN && matches!(w.0, 0x73 | 0x20);
         let app_shortcut = modifiers.control
-            && matches!(w.0, 0x4c | 0x45 | 0x46 | 0x54 | 0x57 | 0x09)
-            || w.0 == 0x74
+            && matches!(
+                w.0,
+                0x31..=0x39 | 0x4c | 0x45 | 0x46 | 0x4e | 0x52 | 0x54 | 0x57 | 0x09
+            )
+            || matches!(w.0, 0x72..=0x74)
             || w.0 == 0x1b
             || matches!(w.0, 0x09 | 0x21 | 0x22 | 0x26 | 0x28);
         if !system && (!FIELD.get() || app_shortcut || modifiers.alt) {
@@ -178,7 +194,7 @@ struct Ids(Vec<*mut Common::ITEMIDLIST>);
 impl Drop for Ids {
     fn drop(&mut self) {
         for id in &self.0 {
-            // SAFETY: each PIDL was allocated by SHParseDisplayName and is freed once after shell binding.
+            // SAFETY: the shell task-allocated each PIDL. Release once after binding.
             unsafe { CoTaskMemFree(Some((*id).cast())) };
         }
     }
@@ -191,8 +207,59 @@ impl Drop for Popup {
     }
 }
 
+/// Items from one directory can use its native extensions. For a search
+/// spanning directories, absolute PIDLs are relative to the desktop.
+pub fn selection_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
+    use anyhow::Context as _;
+    ensure!(!paths.is_empty(), "No items selected");
+    let mut ids = Ids(Vec::with_capacity(paths.len()));
+    // SAFETY: all names, absolute PIDLs and their child pointers stay alive
+    // through GetUIObjectOf. The returned COM interface owns its references.
+    unsafe {
+        for path in paths {
+            let mut id = std::ptr::null_mut();
+            SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
+            ids.0.push(id);
+        }
+        // Parentage in the shell namespace can differ from the path strings,
+        // including on Home and in libraries.
+        let mixed = if ids.0.len() == 1 {
+            false
+        } else {
+            let root = ILClone(ids.0[0]);
+            ensure!(
+                !root.is_null(),
+                "Couldn't copy the first item's shell identifier"
+            );
+            let mixed = !ILRemoveLastID(Some(root)).as_bool()
+                || ids
+                    .0
+                    .iter()
+                    .skip(1)
+                    .any(|&id| !ILIsParent(root, id, true).as_bool());
+            ILFree(Some(root));
+            mixed
+        };
+        let parent: IShellFolder = if mixed {
+            SHGetDesktopFolder()?
+        } else {
+            SHBindToParent(ids.0[0], None)?
+        };
+        let children: Vec<_> = if mixed {
+            ids.0.iter().map(|&id| id.cast_const()).collect()
+        } else {
+            ids.0
+                .iter()
+                .map(|&id| ILFindLastID(id) as *const _)
+                .collect()
+        };
+        parent
+            .GetUIObjectOf(owner, &children, None)
+            .context("Loading shell selection")
+    }
+}
+
 /// The actual shell IContextMenu, including owner-drawn extensions and dynamic submenus.
-/// Cross-folder search selections have no shared parent; show the first item's menu there.
 pub fn context_menu(
     owner: HWND,
     paths: &[String],
@@ -206,22 +273,7 @@ pub fn context_menu(
             let folder: IShellFolder = folder.BindToHandler(None, &BHID_SFObject)?;
             folder.CreateViewObject(owner)?
         } else {
-            let mut ids = Ids(Vec::new());
-            let same_parent = paths.iter().all(|path| {
-                std::path::Path::new(path).parent() == std::path::Path::new(&paths[0]).parent()
-            });
-            for path in paths.iter().take(if same_parent { paths.len() } else { 1 }) {
-                let mut id = std::ptr::null_mut();
-                SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
-                ids.0.push(id);
-            }
-            let parent: IShellFolder = SHBindToParent(ids.0[0], None)?;
-            let children = ids
-                .0
-                .iter()
-                .map(|id| ILFindLastID(*id) as *const _)
-                .collect::<Vec<_>>();
-            parent.GetUIObjectOf(owner, &children, None)?
+            selection_object(owner, paths)?
         };
         let popup = Popup(CreatePopupMenu()?);
         menu.QueryContextMenu(popup.0, 0, 1, 0x7fff, CMF_NORMAL)
@@ -254,4 +306,23 @@ pub fn context_menu(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_selection_binds_a_menu_across_two_parent_folders() -> Result<()> {
+        use anyhow::Context as _;
+        let _sta = crate::shell::Apartment::new()?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let paths =
+            ["Cargo.toml", r"src\main.rs"].map(|p| root.join(p).to_string_lossy().into_owned());
+        let _menu: IContextMenu = selection_object(HWND::default(), &paths).context("menu")?;
+        let data = crate::transfer::data_object(&paths).context("data")?;
+        let files = crate::transfer::files(&data).context("files")?;
+        assert_eq!(files, paths);
+        Ok(())
+    }
 }

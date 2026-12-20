@@ -51,6 +51,22 @@ fn config(app: &App) -> Option<BarsConfig> {
     BarsConfig::parse(&serde_json::to_string(&app.docs.doc(DocId::Bars).raw).ok()?).ok()
 }
 
+/// A pair owns both designs and their visibility. Drop the old top bar's
+/// transparency flag in the same undo step. Keep colors, corners and modules.
+pub(crate) fn preset_ops(app: &App, id: &str) -> Vec<Op> {
+    let mut ops = vec![Op { doc: DocId::Bars, path: "/preset".into(), value: Some(json!(id)) }];
+    for bar in ["top", "dock"] {
+        for field in ["design", "enabled"] {
+            ops.push(Op { doc: DocId::Bars, path: format!("/{bar}/{field}"), value: None });
+        }
+    }
+    let path = "/top/look/transparent";
+    if app.docs.doc(DocId::Bars).raw.pointer(path).is_some() {
+        ops.push(Op { doc: DocId::Bars, path: path.into(), value: None });
+    }
+    ops
+}
+
 pub fn run(app: &mut App, action: Action) {
     match action {
         Action::SelectModule(slot) => {
@@ -70,21 +86,7 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::Preset(id) => {
-            // A preset decides both bars' designs and which are on: clear the bars' own choices.
-            let mut ops = vec![Op {
-                doc: DocId::Bars,
-                path: "/preset".into(),
-                value: Some(json!(id)),
-            }];
-            for bar in ["top", "dock"] {
-                for field in ["design", "enabled"] {
-                    ops.push(Op {
-                        doc: DocId::Bars,
-                        path: format!("/{bar}/{field}"),
-                        value: None,
-                    });
-                }
-            }
+            let ops = preset_ops(app, id);
             let name = PRESETS
                 .iter()
                 .find(|(p, _)| *p == id)

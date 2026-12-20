@@ -126,6 +126,36 @@ fn chosen_bodies_replace_design_transparency_but_explicit_bare_bars_win() {
 }
 
 #[test]
+fn final_bar_body_decides_ink_and_explicit_transparency_beats_style() {
+    let ui = Ui::new().unwrap();
+    let user = settings(json!({"style":"liquid", "appearance":"dark", "text":{"tone":"dark"}}));
+    let bars = BarsConfig::parse(r#"{
+        "preset":"macos", "top":{"look":{"style":"solid"}},
+        "overrides":{"secondary":{"top":{"look":{"transparent":true}}}}
+    }"#).unwrap();
+    let plate = resolve(&user, &bars, "top", &ui.text);
+    assert!(!plate.bare && plate.material.is_none() && plate.theme.dark());
+    let other = bars.for_monitor("DISPLAY2", false).unwrap();
+    let bare = resolve(&user, &other, "top", &ui.text);
+    assert!(bare.bare && !bare.theme.dark());
+}
+
+#[test]
+fn choosing_glass_replaces_a_solid_design_without_discarding_an_explicit_fill() {
+    let ui = Ui::new().unwrap();
+    let user = settings(json!({"style":"liquid"}));
+    let bars = BarsConfig::parse(r##"{
+        "preset":"islands", "top":{"look":{"transparent":false}},
+        "overrides":{"secondary":{"top":{"look":{"background":{"type":"solid","color":"#123456"}}}}}
+    }"##).unwrap();
+    let glass = resolve(&user, &bars, "top", &ui.text);
+    assert!(glass.material.is_some() && !glass.bare && glass.live_blur);
+    let other = bars.for_monitor("DISPLAY2", false).unwrap();
+    let solid = resolve(&user, &other, "top", &ui.text);
+    assert!(solid.material.is_none() && !solid.bare && solid.fill.is_some());
+}
+
+#[test]
 fn corners_override_design_and_theme_but_explicit_bar_and_monitor_radii_win() {
     let ui = Ui::new().unwrap();
     let bars = BarsConfig::parse(r#"{"preset":"macos","dock":{"look":{"radius":7}},"overrides":{"secondary":{"top":{"look":{"radius":3}}}}}"#).unwrap();
@@ -379,7 +409,7 @@ fn menus_family_style_is_independent_of_bars_and_resets_to_the_global_style() {
 }
 
 #[test]
-fn menus_keep_native_corners_and_share_the_explicit_edge_with_their_glass_shape() {
+fn menus_and_flyouts_share_explicit_round_or_square_corners_and_edge() {
     let mut ui = Ui::new().unwrap();
     let user = settings(json!({"shape":{"corners":0,"edge":true}, "menus":{"style":"solid"}}));
     let bars = BarsConfig::parse("{}").unwrap();
@@ -396,20 +426,22 @@ fn menus_keep_native_corners_and_share_the_explicit_edge_with_their_glass_shape(
         &system,
         &ui.text,
     );
-    let mut panel = crate::flyouts::look::Look::resolve(&bar_look, &a, &system);
-    panel.apply_settings(&user, &ui.text);
-    // Top-level popups follow Windows geometry even when bars/widgets use square corners.
-    assert_eq!(panel.radius, glaze_ui::WINDOW_CORNER_RADIUS);
-    assert_eq!(panel.menu_tokens().radius, glaze_ui::WINDOW_CORNER_RADIUS);
-    assert!(panel.menu_tokens().border);
-    assert!(panel.glass.is_none());
-    let items = vec![glaze_ui::Entry::action("Settings", ())];
-    let tokens = panel.menu_tokens();
-    let layout = glaze_ui::menu::layout(&items, &tokens, 1.0, &mut ui.text);
-    let list = glaze_ui::menu::view(&items, &layout, None, &tokens);
-    assert!(
-        list.ops
-            .iter()
-            .any(|op| matches!(op, Op::Stroke { radius, .. } if *radius == glaze_ui::WINDOW_CORNER_RADIUS))
-    );
+    let mut user = user;
+    for corners in [None, Some(0.0), Some(20.0)] {
+        user.shape.corners = corners;
+        let mut panel = crate::flyouts::look::Look::resolve(&bar_look, &a, &system);
+        panel.apply_settings(&user, &ui.text);
+        let expected = corners.unwrap_or(glaze_ui::WINDOW_CORNER_RADIUS);
+        let tokens = panel.menu_tokens();
+        assert_eq!(panel.radius, expected);
+        assert_eq!(tokens.radius, expected);
+        assert!(tokens.border);
+        assert!(panel.glass.is_none());
+        let items = vec![glaze_ui::Entry::action("Settings", ())];
+        let layout = glaze_ui::menu::layout(&items, &tokens, 1.0, &mut ui.text);
+        let list = glaze_ui::menu::view(&items, &layout, None, &tokens);
+        assert!(list.ops.iter().any(|op| {
+            matches!(op, Op::Stroke { radius, .. } if *radius == expected)
+        }));
+    }
 }

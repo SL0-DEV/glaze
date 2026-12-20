@@ -21,7 +21,7 @@ use glaze_bars::wake::Msg;
 use glaze_integrations::{Action, Data, Lease, Provider, media::Action as MediaControl};
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{self, Align, Stack};
-use glaze_ui::{Entry, Frame, HitId, Image, Op, Rect, Role, TextRole, Tile};
+use glaze_ui::{Entry, Frame, HitId, Image, MenuIcon, Op, Rect, Role, TextRole, Tile};
 
 use super::controls;
 use super::kit::{
@@ -75,6 +75,7 @@ pub struct Quick {
     volume: Option<Volume>,
     /// Available audio output devices for the Sound card's device picker dropdown.
     devices: Vec<Device>,
+    mixer_dirty: bool,
     switch_output: bool,
     network: NetworkInfo,
     battery: Option<Battery>,
@@ -143,6 +144,7 @@ impl Quick {
             // The endpoint (COM activation, tens of ms cold) is opened once on screen.
             volume: last.volume,
             devices: last.devices,
+            mixer_dirty: false,
             switch_output,
             network: network::read(None),
             battery: system::battery(),
@@ -186,6 +188,7 @@ impl Quick {
             display,
             volume,
             devices,
+            mixer_dirty: false,
             switch_output: true,
             network: NetworkInfo {
                 kind: Link::Wifi,
@@ -298,6 +301,30 @@ impl Quick {
             .iter()
             .find(|d| d.default)
             .or_else(|| self.devices.first())
+    }
+
+    fn output_menu(&self) -> Vec<Entry<PanelCommand>> {
+        let mut entries: Vec<_> = self
+            .devices
+            .iter()
+            .map(|device| Entry::Action {
+                label: device.name.clone(),
+                command: PanelCommand::SelectAudioOutput(device.id.clone()),
+                checked: Some(device.default),
+                enabled: self.switch_output,
+            })
+            .collect();
+        entries.push(Entry::Separator);
+        let label = if self.switch_output {
+            "Sound settings"
+        } else {
+            "Change output in Settings"
+        };
+        entries.push(
+            Entry::action(label, PanelCommand::OpenSoundSettings)
+                .with_icon(MenuIcon::Glyph(Icon::Settings.glyph())),
+        );
+        entries
     }
 
     /// The tiles, in Control Center's order: connectivity, then focus and display, then power.
@@ -692,20 +719,7 @@ impl Panel for Quick {
                 if self.devices.is_empty() {
                     return Effect::Switch(Kind::Mixer);
                 }
-                let mut entries: Vec<Entry<PanelCommand>> = self
-                    .devices
-                    .iter()
-                    .map(|d| {
-                        Entry::check(
-                            &d.name,
-                            PanelCommand::SelectAudioOutput(d.id.clone()),
-                            d.default,
-                        )
-                    })
-                    .collect();
-                entries.push(Entry::Separator);
-                entries.push(Entry::action("Sound settings", PanelCommand::OpenSoundSettings));
-                self.menu_entries = entries;
+                self.menu_entries = self.output_menu();
                 Effect::Menu
             }
             MIXER => Effect::Switch(Kind::Mixer),
@@ -795,7 +809,13 @@ impl Panel for Quick {
             }
             Reply::Mixer(state) => {
                 let changed = self.devices != state.devices;
+                let switched = self.devices.iter().find(|d| d.default).map(|d| &d.id)
+                    != state.devices.iter().find(|d| d.default).map(|d| &d.id);
                 self.devices = state.devices.clone();
+                if switched && let Some(audio) = cx.lanes.audio.as_mut() {
+                    audio.follow_default();
+                    self.volume = audio.read();
+                }
                 changed
             }
             Reply::Failed(e) => {
@@ -815,6 +835,11 @@ impl Panel for Quick {
     }
 
     fn refresh(&mut self, cx: &mut Cx) -> bool {
+        // Device changes can arrive in bursts. Submit one read per loop pass.
+        if std::mem::take(&mut self.mixer_dirty) {
+            let switchable = self.switch_output;
+            cx.lanes.mixer(move |lane| Reply::Mixer(lane.read(switchable)));
+        }
         self.sync_media(cx)
     }
 
@@ -848,6 +873,10 @@ impl Panel for Quick {
     }
 
     fn changed(&mut self, msg: &Msg, cx: &mut Cx) -> bool {
+        if matches!(msg, Msg::Flyout(super::Done::Changed(super::Watched::Mixer))) {
+            self.mixer_dirty = true;
+            return false;
+        }
         if matches!(msg, Msg::Volume) {
             let audio = cx.lanes.audio.as_mut();
             if let Some(a) = audio {
@@ -863,5 +892,30 @@ impl Panel for Quick {
             return changed;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_menu_only_offers_device_switches_when_permitted() {
+        let mut quick = Quick::with(Default::default(), None, None, None);
+        quick.devices = vec![
+            Device { id: "a".into(), name: "Speakers".into(), default: true },
+            Device { id: "b".into(), name: "Headset".into(), default: false },
+        ];
+        for enabled in [true, false] {
+            quick.switch_output = enabled;
+            let menu = quick.output_menu();
+            assert!(matches!(menu[0].plain(), Entry::Action { checked: Some(true), .. }));
+            assert_eq!(menu[1].selectable(), enabled);
+            assert!(matches!(menu[1].plain(), Entry::Action {
+                command: PanelCommand::SelectAudioOutput(id), ..
+            } if id == "b"));
+            assert!(menu.last().unwrap().selectable());
+            assert!(menu.last().unwrap().icon().is_some());
+        }
     }
 }

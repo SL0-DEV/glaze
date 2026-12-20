@@ -74,14 +74,18 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     }
     let color = c.color();
     let s = c.s();
-    if c.m.str("variant", "card") == "blur"
-        && !t.title.is_empty()
-        && let Some(image) = &c.m.artwork_backdrop
-    {
+    let glow = (c.m.num("glow", 55.0) / 100.0).clamp(0.0, 1.0) as f32;
+    if !t.title.is_empty() && glow > 0.0 {
         let radius = super::plate_radius(c.m, c.rect, s);
         let rect = c.rect;
-        cover_image(c, rect, image, 0.55);
-        c.f.fill(rect, radius, color.shadow.with_alpha(0.35));
+        if c.m.str("variant", "card") == "blur" {
+            if let Some(image) = &c.m.artwork_backdrop {
+                cover_image(c, rect, image, glow);
+                c.f.fill(rect, radius, color.surface.with_alpha(glow * 0.65));
+            }
+        } else if c.m.flag("tint", true) && c.m.artwork_tint.is_some() {
+            c.f.fill(rect, radius, t.tint.with_alpha(glow * 0.23));
+        }
     }
     if t.title.is_empty() && c.m.paused.is_some() {
         return c.waiting(r, Icon::Music, "", None);
@@ -331,7 +335,6 @@ fn column(c: &mut Ctx, r: Rect, t: &Track) {
 
 /// A short strip: cover, two lines over a hairline of progress, the transport at the right.
 fn compact(c: &mut Ctx, r: Rect, t: &Track) {
-    let color = c.color();
     let s = c.s();
     let h = c.rect.height() / s;
     let w = c.rect.width() / s;
@@ -343,10 +346,10 @@ fn compact(c: &mut Ctx, r: Rect, t: &Track) {
         cover(c, art);
         let d = c.px(30.0);
         let disc = art.place(d, d, Align::Center, Align::Center);
-        c.f.fill(disc, d / 2.0, color.shadow.with_alpha(0.5));
+        c.f.fill(disc, d / 2.0, t.disc.0);
         c.f.wash(PRIMARY, disc, d / 2.0, true);
         c.f.focus_ring(PRIMARY, disc, d / 2.0);
-        c.icon(disc, if t.playing { Icon::Pause } else { Icon::Play }, 13.0, Rgba::rgb8([255; 3], 1.0));
+        c.icon(disc, if t.playing { Icon::Pause } else { Icon::Play }, 13.0, t.disc.1);
         c.f.hit(PRIMARY, disc, Role::Button, "Play or pause", true, None);
         two_lines(c, rest, t, h);
         return;

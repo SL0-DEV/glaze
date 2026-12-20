@@ -1,8 +1,7 @@
 //! System monitor: **rings** (each metric a gauge with its value inside and its name under it,
 //! on the grid that makes them largest), **bars** (a row per metric: icon, name and detail,
 //! value, a track) and **graphs** (a tile per metric with its value and recent history).
-//! Arcs and tracks are the accent (the label's ink in the calm looks); a warning is red,
-//! charging green.
+//! Rings, bars and graphs share the same colour for a metric. Warnings take priority.
 use super::Ctx;
 use crate::widgets::metrics::{self, Metric};
 use glaze_ui::icons::Icon;
@@ -23,7 +22,30 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     }
 }
 
-/// The metric's colour: warnings red, charging green, else the accent.
+/// Stable across filtering, reordering and view changes. Each pair gives the
+/// ink for a dark and a light surface respectively.
+fn metric_ink(id: &str, dark: bool) -> Rgba {
+    const COLORS: [([u8; 3], [u8; 3]); 6] = [
+        ([100, 181, 255], [0, 102, 190]),
+        ([191, 152, 255], [119, 63, 185]),
+        ([83, 214, 174], [0, 119, 99]),
+        ([255, 182, 88], [165, 86, 0]),
+        ([242, 147, 201], [174, 51, 123]),
+        ([88, 207, 235], [0, 113, 142]),
+    ];
+    let slot = match id {
+        "cpu" => 0,
+        "ram" => 1,
+        "gpu" => 2,
+        "net" => 3,
+        "battery" => 4,
+        _ => id.strip_prefix("disk-").and_then(|d| d.bytes().next())
+            .map_or(5, |drive| usize::from(drive) % COLORS.len()),
+    };
+    let (bright, deep) = COLORS[slot];
+    Rgba::rgb8(if dark { bright } else { deep }, 1.0)
+}
+
 fn tint(c: &Ctx, metric: &Metric) -> Rgba {
     let color = c.color();
     let full = metric.id.starts_with("disk-") && metric.percent >= 90.0;
@@ -31,6 +53,7 @@ fn tint(c: &Ctx, metric: &Metric) -> Rgba {
         ("battery", "Low") => color.destructive,
         ("battery", "Charging") => color.success,
         _ if full => color.destructive,
+        _ if c.m.flag("vary", true) => metric_ink(&metric.id, c.f.theme.dark()),
         _ => color.accent,
     }
 }
@@ -232,7 +255,9 @@ fn graphs(c: &mut Ctx, r: Rect, list: &[Metric]) {
         let inner = tile.inset(Insets::xy(c.px(11.0), c.px(9.0)));
         let ink = tint(c, metric);
         let (head, rest) = inner.take_top(c.f.line(TextRole::Caption), c.px(2.0));
-        c.text(head, &metric.label, TextRole::Caption, color.secondary, Align::Start);
+        // The trace needs two samples. Show its colour immediately, even on
+        // a newly added widget or after a change of visible metrics.
+        c.text(head, &metric.label, TextRole::Caption, ink, Align::Start);
         let size = (tile.width().min(tile.height()) / s * 0.2).clamp(17.0, 28.0);
         let style = c.display(size, 600);
         let (value_box, plot) = rest.take_top((style.size * 1.15).round(), c.px(4.0));

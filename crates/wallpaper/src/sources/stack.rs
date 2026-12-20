@@ -34,7 +34,7 @@ struct Paper {
     time: f32,
     frame: u32,
     clock_hours: f32,
-    _pad: f32,
+    layer_mix: f32,
 }
 
 /// Immediate data of the compose pass (`COMPOSE`): 32 bytes, the device's immediate limit.
@@ -265,9 +265,10 @@ struct Targets {
     depth: Option<Tex>,
     /// The static prefix's result (moving stacks with `split > 0` and a still base).
     prefix: Option<Tex>,
-    chain: [Tex; 2],
-    /// Scaled pass outputs and model renders, by (layer, pass).
-    temps: HashMap<(usize, usize), Tex>,
+    chain: [Option<Tex>; 2],
+    /// A layer finishes before the next one samples its output. Alternate
+    /// scratch textures within a pass chain; reuse them across layers.
+    temps: HashMap<((u32, u32), usize), Tex>,
     /// Bind groups by (layer, pass or [`COMPOSE_GROUP`]): every view they bind is fixed per size.
     groups: HashMap<(usize, usize), wgpu::BindGroup>,
     base_ready: bool,
@@ -303,10 +304,6 @@ impl Tex {
         }
     }
 
-    fn size(&self) -> (u32, u32) {
-        let t = &self._texture;
-        (t.width(), t.height())
-    }
 }
 
 fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {
@@ -430,10 +427,7 @@ impl StackSource {
             base: Tex::new(gpu, "stack base", size, format),
             depth,
             prefix,
-            chain: [
-                Tex::new(gpu, "stack chain", size, format),
-                Tex::new(gpu, "stack chain", size, format),
-            ],
+            chain: [None, None],
             temps: HashMap::new(),
             groups: HashMap::new(),
             base_ready: false,
@@ -556,7 +550,9 @@ impl StackSource {
             let target = if n + 1 == active.len() {
                 output.clone()
             } else {
-                t.chain[n % 2].view.clone()
+                t.chain[n % 2]
+                    .get_or_insert_with(|| Tex::new(gpu, "stack chain", t.size, gpu.format))
+                    .view.clone()
             };
             self.draw_layer(gpu, frame, t, i, &current, &target, &original, &depth);
             current = target;
@@ -582,8 +578,9 @@ impl StackSource {
                 let hours = clock_hours();
                 let mut src = input.clone();
                 let last = effect.passes.len() - 1;
-                let direct =
-                    effect.mix >= 1.0 && effect.flags == OPAQUE && effect.passes[last].1 >= 1.0;
+                // The last pass can mix against layer_input in the same draw.
+                // Resampling and other blend modes still go through COMPOSE.
+                let direct = effect.flags == OPAQUE && effect.passes[last].1 == 1.0;
                 for (p, (pipeline, scale)) in effect.passes.iter().enumerate() {
                     let pass_size = scaled(size, *scale);
                     let target = if p == last && direct {
@@ -591,11 +588,8 @@ impl StackSource {
                     } else {
                         let tex = t
                             .temps
-                            .entry((index, p))
+                            .entry((pass_size, p % 2))
                             .or_insert_with(|| Tex::new(gpu, "stack pass", pass_size, gpu.format));
-                        if tex.size() != pass_size {
-                            *tex = Tex::new(gpu, "stack pass", pass_size, gpu.format);
-                        }
                         tex.view.clone()
                     };
                     let kit = &self.kit;
@@ -620,7 +614,7 @@ impl StackSource {
                         time: frame.clock.as_secs_f32(),
                         frame: frame.frame,
                         clock_hours: hours,
-                        _pad: 0.0,
+                        layer_mix: if p == last && direct { effect.mix } else { 1.0 },
                     };
                     let mut pass = begin(
                         frame.encoder,
@@ -687,11 +681,8 @@ impl StackSource {
                 );
                 let tex = t
                     .temps
-                    .entry((index, 0))
+                    .entry((px, 0))
                     .or_insert_with(|| Tex::new(gpu, "stack model", px, gpu.format));
-                if tex.size() != px {
-                    *tex = Tex::new(gpu, "stack model", px, gpu.format);
-                }
                 let view = tex.view.clone();
                 let mouse = [
                     frame.mouse[0] - rect[0] * size.0 as f32,
@@ -1455,6 +1446,34 @@ mod tests {
     }
 
     const COLOR: &str = r##""base": { "kind": "color", "color": "#203040" }"##;
+
+    #[test]
+    fn mixed_multipass_effect_blends_with_the_base_without_a_full_size_scratch_target() {
+        let gpu = Gpu::headless().expect("a DX12 GPU");
+        let make = |mix: f32| {
+            let json = format!(
+                r#"{{"kind":"stack", {COLOR}, "layers":[{{"kind":"effect","effect":"rain","mix":{mix}}}]}}"#
+            );
+            let (theme, config) = stack_in("mix", &json, &[]);
+            let source = StackSource::new_in(&gpu, &theme, &config, &roots()).unwrap();
+            assert!(source.errors.is_empty(), "{:?}", source.errors);
+            source
+        };
+        let mut mixed = make(0.4);
+        let size = (128, 64);
+        let base = render(&gpu, &mut make(0.0), size, 1.0);
+        let full = render(&gpu, &mut make(1.0), size, 1.0);
+        let output = render(&gpu, &mut mixed, size, 1.0);
+        assert_ne!(base, full);
+        for ((a, b), actual) in base.iter().zip(&full).zip(&output) {
+            let expected = (0.6 * f32::from(*a) + 0.4 * f32::from(*b)).round() as u8;
+            assert!(actual.abs_diff(expected) <= 1, "{actual} vs {expected}");
+        }
+        let targets = &mixed.targets[0];
+        assert!(targets.chain.iter().all(Option::is_none));
+        assert_eq!(targets.temps.len(), 1);
+        assert!(targets.temps.contains_key(&((64, 32), 0)));
+    }
 
     #[test]
     fn a_linear_gradient_renders_both_stop_colors() {

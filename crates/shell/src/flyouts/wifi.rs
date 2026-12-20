@@ -173,19 +173,26 @@ impl Wifi {
 
     fn open_network_menu(&mut self, network: &Network) -> Effect {
         let mut entries = Vec::new();
-        match join(network) {
-            Join::Leave => entries.push(Entry::action("Disconnect", PanelCommand::WifiDisconnect)),
-            Join::Direct => entries.push(Entry::action(
+        let join = join(network);
+        let action = match join {
+            Join::Leave => Entry::action("Disconnect", PanelCommand::WifiDisconnect),
+            Join::Direct => Entry::action(
                 "Connect",
                 PanelCommand::WifiConnect(network.ssid.clone()),
-            )),
-            Join::Prompt => entries.push(Entry::action("Connect…", PanelCommand::WifiPrompt)),
-            Join::Settings => {
-                entries.push(Entry::action("Connect in Settings", PanelCommand::WifiSettings))
-            }
+            ),
+            Join::Prompt => Entry::action("Connect…", PanelCommand::WifiPrompt),
+            Join::Settings => Entry::action("Connect in Settings", PanelCommand::WifiSettings),
+        };
+        let settings = glaze_ui::MenuIcon::Glyph(Icon::Settings.glyph());
+        if join == Join::Settings {
+            entries.push(action.with_icon(settings));
+        } else {
+            entries.push(action);
+            entries.push(Entry::Separator);
+            entries.push(
+                Entry::action("Wi-Fi settings", PanelCommand::WifiSettings).with_icon(settings),
+            );
         }
-        entries.push(Entry::Separator);
-        entries.push(Entry::action("Wi-Fi settings", PanelCommand::WifiSettings));
         self.menu_entries = entries;
         Effect::Menu
     }

@@ -6,12 +6,7 @@ use glaze_ui::menu::Entry;
 use glaze_widgets::manifest::Setting;
 use serde_json::{Map, Value};
 
-use super::Widgets;
-
-/// What a chosen option row sets: (instance, option key, new value).
-pub(super) type Choice = (String, String, Value);
-
-/// Number presets for a `number` option: every step when there are a few, else a spread that
+/// Presets for numbers and sliders: every step when there are a few, else a spread that
 /// keeps the default and the current value.
 fn presets(min: Option<f64>, max: Option<f64>, step: Option<f64>, default: f64, current: f64) -> Vec<f64> {
     let step = step.filter(|s| *s > 0.0).unwrap_or(1.0);
@@ -30,7 +25,8 @@ fn presets(min: Option<f64>, max: Option<f64>, step: Option<f64>, default: f64, 
 }
 
 fn number_label(v: f64) -> String {
-    if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}") }
+    let rounded = (v * 1e6).round() / 1e6;
+    if (rounded - v).abs() < 1e-12 { rounded.to_string() } else { v.to_string() }
 }
 
 /// The menu rows for `schema` with `values` (the instance's settings, defaults filled in);
@@ -46,6 +42,19 @@ pub(super) fn entries<'a, C>(
         .filter_map(|setting| {
             let key = setting.key();
             let current = values.get(key).cloned().unwrap_or_else(|| setting.default_value());
+            let number = |label: &str, min, max, step, default, unit: &str| {
+                let now = current.as_f64().unwrap_or(default);
+                Entry::Submenu {
+                    label: format!("{label}: {}{unit}", number_label(now)),
+                    items: presets(min, max, step, default, now)
+                        .into_iter()
+                        .map(|v| {
+                            let value = if v.fract() == 0.0 { Value::from(v as i64) } else { Value::from(v) };
+                            Entry::radio(&format!("{}{unit}", number_label(v)), pick(key, value), (v - now).abs() < 1e-9)
+                        })
+                        .collect(),
+                }
+            };
             Some(match setting {
                 Setting::Boolean { label, .. } => {
                     let on = current.as_bool().unwrap_or(false);
@@ -65,42 +74,14 @@ pub(super) fn entries<'a, C>(
                         })
                         .collect(),
                 },
-                Setting::Number { label, min, max, step, default, .. } => {
-                    let now = current.as_f64().unwrap_or(*default);
-                    Entry::Submenu {
-                        label: format!("{label}: {}", number_label(now)),
-                        items: presets(*min, *max, *step, *default, now)
-                            .into_iter()
-                            .map(|v| {
-                                let value = if v.fract() == 0.0 { Value::from(v as i64) } else { Value::from(v) };
-                                Entry::radio(&number_label(v), pick(key, value), v == now)
-                            })
-                            .collect(),
-                    }
-                }
+                Setting::Number { label, min, max, step, default, .. } =>
+                    number(label, *min, *max, *step, *default, ""),
+                Setting::Slider { label, min, max, step, default, unit, .. } =>
+                    number(label, Some(*min), Some(*max), *step, *default, unit.as_deref().unwrap_or("")),
                 _ => return None,
             })
         })
         .collect()
-}
-
-impl Widgets {
-    /// Sets one option of plugin widget `id`: saved to the layout, then sent to the plugin as
-    /// `event::options` by the next face sync.
-    pub(super) fn set_plugin_option(&mut self, (id, key, value): Choice) {
-        let Some(entry) = self.entries.get(&id) else { return };
-        let Some(installed) = self.registry.get(&entry.model.placed.widget) else { return };
-        let Ok(checked) = installed.manifest.check_settings(Map::from_iter([(key, value)])) else { return };
-        let mut next = self.layout.clone();
-        if next.set_settings(&id, checked.clone()).is_err() || !self.commit_layout(next) {
-            return;
-        }
-        if let Some(entry) = self.entries.get_mut(&id) {
-            entry.model.placed.settings.extend(checked);
-            entry.model.dirty = true;
-        }
-        self.sync_plugin_faces();
-    }
 }
 
 #[cfg(test)]
@@ -139,5 +120,22 @@ mod tests {
     #[test]
     fn small_number_ranges_offer_every_step() {
         assert_eq!(presets(Some(1.0), Some(5.0), None, 3.0, 3.0), [1.0, 2.0, 3.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn artwork_slider_keeps_its_saved_value_unit_and_numeric_commands() {
+        let registry = glaze_widgets::registry::builtins();
+        let manifest = &registry.get("now-playing").unwrap().manifest;
+        let values = Map::from_iter([("glow".into(), json!(65))]);
+        let rows = entries(&manifest.settings, &values, |_, value| value);
+        let row = rows.iter().find(|row| row.label() == "Artwork glow: 65%").unwrap();
+        let Entry::Submenu { items, .. } = row.plain() else { panic!("glow presets") };
+        let checked = items.iter().filter_map(|item| match item.plain() {
+            Entry::Action { command, checked: Some(true), .. } => command.as_u64(),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(checked, [65]);
+        assert_eq!(items.first().unwrap().label(), "0%");
+        assert_eq!(items.last().unwrap().label(), "100%");
     }
 }

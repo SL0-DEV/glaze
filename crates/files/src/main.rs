@@ -75,8 +75,6 @@ fn run() -> anyhow::Result<()> {
     set_window_icons(app.surface.hwnd(), app.surface.scale())?;
     let hwnd = app.surface.hwnd().0 as usize;
     let reload = WM_APP + 172;
-    // SAFETY: a process-independent, pointer-free engine readiness notification.
-    let glass_ready = unsafe { RegisterWindowMessageW(windows::core::w!("glaze.glass.ready")) };
     let mut watches = Vec::new();
     for path in [
         glaze_config::path(),
@@ -92,27 +90,44 @@ fn run() -> anyhow::Result<()> {
         })?);
     }
     view::draw(&mut app, &mut ui)?;
-    if no_activate {
-        // SAFETY: only this app's HWND changes; automated checks must never take focus.
-        unsafe {
-            let hwnd = app.surface.hwnd();
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize,
-            );
-        }
-        app.surface.show();
-    } else {
-        app.surface.show_active(false);
+    app.show(no_activate);
+    // The first, opaque frame is drawn while hidden. Only request the compositor
+    // plate once Windows can actually show it, even on a quiet, empty folder.
+    if app.glass_active {
+        view::draw(&mut app, &mut ui)?;
     }
     let state = std::rc::Rc::new(std::cell::RefCell::new((app, ui)));
     let weak = std::rc::Rc::downgrade(&state);
-    native::set_geometry_hook(Some(Box::new(move || {
+    let mut last_scroll = None;
+    native::set_geometry_hook(Some(Box::new(move |change| {
         if let Some(state) = weak.upgrade()
             && let Ok(mut state) = state.try_borrow_mut()
         {
             let (app, ui) = &mut *state;
+            match change {
+                native::GeometryChange::Window => {
+                    if app
+                        .backdrop
+                        .follow_move(app.surface.hwnd(), app.surface.client_size())
+                    {
+                        return;
+                    }
+                }
+                native::GeometryChange::DragOver(x, y) => {
+                    let now = std::time::Instant::now();
+                    if last_scroll.is_some_and(|t| now.duration_since(t).as_millis() < 50) {
+                        return;
+                    }
+                    let (left, top) = native::origin(app.surface.hwnd());
+                    let point = glaze_ui::Point::new((x - left) as f32, (y - top) as f32);
+                    let distance =
+                        transfer::edge_scroll(app.geometry.viewport, point, app.surface.scale());
+                    if distance == 0.0 || !app.scroll.scroll_by(distance, false, now) {
+                        return;
+                    }
+                    last_scroll = Some(now);
+                }
+            }
             if let Err(error) = view::draw(app, ui) {
                 log::warn!("Files resize: {error:#}");
             }
@@ -132,16 +147,13 @@ fn run() -> anyhow::Result<()> {
                     state.borrow_mut().0.reload_look()?;
                     redraw = true;
                 }
-                if message.message == backdrop::CHANGED || message.message == glass_ready {
-                    redraw = true;
-                }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
-        let mut borrowed = state.borrow_mut();
-        let (app, ui) = &mut *borrowed;
         while let Some((id, event)) = next_event() {
+            let mut borrowed = state.borrow_mut();
+            let (app, ui) = &mut *borrowed;
             match app.event(ui, id, event) {
                 Ok(changed) => redraw |= changed,
                 Err(error) => {
@@ -149,7 +161,20 @@ fn run() -> anyhow::Result<()> {
                     redraw = true;
                 }
             }
+            if let Some(paths) = app.pending_drag.take() {
+                // OLE may call our own drop target synchronously. Release the
+                // app first so the target can scroll and update its hit map.
+                drop(borrowed);
+                let result = transfer::drag(&paths);
+                let mut state = state.borrow_mut();
+                if let Err(error) = result.and_then(|()| state.0.refresh()) {
+                    state.0.error = Some(format!("{error:#}"));
+                }
+                redraw = true;
+            }
         }
+        let mut borrowed = state.borrow_mut();
+        let (app, ui) = &mut *borrowed;
         while let Some(input) = native::next() {
             let result = match input {
                 native::Input::Character(character) => {

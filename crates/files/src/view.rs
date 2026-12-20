@@ -9,30 +9,70 @@ use anyhow::Result;
 use glaze_ui::{icons::Icon, *};
 use std::time::Instant;
 
-pub fn column_widths(app: &App, width: f32) -> Vec<f32> {
+pub fn column_widths(app: &App, width: f32) -> [f32; 4] {
     let s = app.surface.scale();
-    if width < 700.0 * s {
-        return vec![width * 0.42, width * 0.24, width * 0.18, width * 0.16];
-    }
-    if app.preferences.widths.len() == 4
+    let widths = if width < 700.0 * s {
+        [width * 0.42, width * 0.24, width * 0.18, width * 0.16]
+    } else if app.preferences.widths.len() == 4
         && app
             .preferences
             .widths
             .iter()
-            .all(|w| w.is_finite() && *w >= 60.0 && *w <= 700.0)
+            .all(|w| (60.0..=700.0).contains(w))
     {
-        app.preferences
-            .widths
-            .iter()
-            .map(|w| (w * s).round())
-            .collect()
+        std::array::from_fn(|i| app.preferences.widths[i] * s)
     } else {
-        vec![
-            (width - 470.0 * s).max(220.0 * s),
-            190.0 * s,
-            170.0 * s,
-            110.0 * s,
-        ]
+        [width - 470.0 * s, 190.0 * s, 170.0 * s, 110.0 * s]
+    };
+    fit_columns(widths, width, s)
+}
+
+/// Shrink only the slack above each column's minimum. Saved widths can exceed
+/// the client after opening Preview, but the name icon and padding still need space.
+fn fit_columns(widths: [f32; 4], width: f32, scale: f32) -> [f32; 4] {
+    let min = (60.0 * scale).min(width / 4.0);
+    let extra = (widths.iter().sum::<f32>() - 4.0 * min).max(1.0);
+    let ratio = ((width - 4.0 * min) / extra).min(1.0);
+    let mut edge = 0.0_f32;
+    widths.map(|w| {
+        let start = edge.round();
+        edge += min + (w - min) * ratio;
+        edge.round() - start
+    })
+}
+
+fn fit_image(slot: Rect, width: u32, height: u32) -> Rect {
+    let scale = slot.width().min(slot.height()) / width.max(height).max(1) as f32;
+    slot.place(
+        (width as f32 * scale).round().max(1.0),
+        (height as f32 * scale).round().max(1.0),
+        Align::Center,
+        Align::Center,
+    )
+}
+
+fn caption(f: &mut Frame<'_>, area: Rect, name: &str, color: Rgba) {
+    let role = TextRole::Callout;
+    let font = f.font(role);
+    let line = f.line(role);
+    // Short names are common. Avoid a second DirectWrite layout just to wrap them.
+    if f.text.measure(name, &font).0 <= area.width() {
+        f.text_in(area.take_top(line, 0.0).0, name, role, color, Align::Center);
+        return;
+    }
+    for (index, text) in f
+        .text
+        .lines(name, &font, area.width(), 2)
+        .iter()
+        .enumerate()
+    {
+        let row = Rect::new(
+            area.left,
+            area.top + index as f32 * line,
+            area.width(),
+            line,
+        );
+        f.text_in(row, text, role, color, Align::Center);
     }
 }
 
@@ -72,13 +112,12 @@ fn field(
 
 pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     app.update_preview()?;
-    let (width, height) = app.surface.client_size();
+    let ((width, height), ready) = app.prepare_backdrop();
     if width == 0 || height == 0 {
-        app.prepare_backdrop(Rect::default());
         return Ok(());
     }
     let bounds = Rect::new(0.0, 0.0, width as f32, height as f32);
-    let glass = app.prepare_backdrop(bounds);
+    let glass = app.glass_active;
     let s = app.surface.scale();
     let now = Instant::now();
     let px = |value: f32| (value * s).round();
@@ -86,7 +125,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     let color = theme.color;
     let mut f = Frame::new(&mut ui.text, theme, s, &app.interaction);
     let radius = glaze_ui::app_window::corner_radius(app.surface.hwnd());
-    f.surface_shaped(bounds, radius, glass && app.backdrop.ready(app.surface.hwnd()));
+    if let Some(surface) = f.surface_shaped(bounds, radius, ready) {
+        // Keep local contrast even while DWM is refreshing a moved backdrop.
+        let strength = 0.6 * surface.material.tint.a;
+        f.fill(bounds, radius, surface.material.tint.with_alpha(strength));
+    }
     let (title, rest) = bounds.take_top(px(46.0), 0.0);
     let (tabs, rest) = rest.take_top(px(40.0), 0.0);
     let (navigation, rest) = rest.take_top(px(58.0), 0.0);
@@ -494,12 +537,21 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             };
             let id = HEADER + index as u32;
             f.wash(id, rect, px(5.0), true);
+            let size_column = index == 3;
+            let mut label_rect = rect.inset(Insets::xy(px(10.0), 0.0));
+            if size_column {
+                label_rect.right -= px(4.0);
+            }
             f.text_in(
-                rect.inset(Insets::xy(px(10.0), 0.0)),
+                label_rect,
                 &label,
                 TextRole::Subheadline,
                 color.secondary,
-                Align::Start,
+                if size_column {
+                    Align::End
+                } else {
+                    Align::Start
+                },
             );
             f.hit(id, rect, Role::Button, &label, true, None);
             x += widths[index];
@@ -541,21 +593,30 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             (content.width() / px(300.0)).floor().max(1.0) as usize,
         )
     } else if app.preferences.view == View::Details {
-        (px(34.0), 1)
+        (px(34.0).max(f.line(TextRole::Body) + px(10.0)), 1)
     } else {
         (
-            px(132.0),
+            px(96.0) + 2.0 * f.line(TextRole::Callout),
             (content.width() / px(120.0)).floor().max(1.0) as usize,
         )
     };
     let count = app.shown.len().div_ceil(columns);
+    app.scroll
+        .set_extent(count as f32 * row_height, content.height());
+    if (columns != app.geometry.grid_columns || row_height != app.geometry.row)
+        && let Some(index) = app.selection.focus
+    {
+        let top = (index / columns) as f32 * row_height;
+        let offset = app.scroll.offset(now);
+        if top < offset || top + row_height > offset + content.height() {
+            // A layout switch can span thousands of rows. Position the focused
+            // item immediately without animating through all intervening folders.
+            app.scroll.reset();
+            app.scroll.scroll_by(top, false, now);
+        }
+    }
     let offset = app.scroll.offset(now);
-    let icon_size = ((if app.preferences.view == View::Icons {
-        72.0
-    } else {
-        20.0
-    }) * s)
-        .round() as i32;
+    let icon_size = app.icon_size();
     if app.shown.is_empty() {
         if let Some(error) = &app.error {
             f.empty(
@@ -595,10 +656,12 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                     break;
                 };
                 let cell_width = content.width() / columns as f32;
+                let left = (origin.x + column as f32 * cell_width).round();
+                let right = (origin.x + (column + 1) as f32 * cell_width).round();
                 let rect = Rect::new(
-                    origin.x + column as f32 * cell_width,
-                    origin.y + row as f32 * row_height,
-                    cell_width,
+                    left,
+                    (origin.y + row as f32 * row_height).round(),
+                    right - left,
                     row_height - px(2.0),
                 );
                 rows.push((index, rect.intersect(content)));
@@ -629,15 +692,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                 };
                 if this_pc {
                     let inner = rect.inset(Insets::xy(px(14.0), px(12.0)));
-                    let (icon_rect, text) = inner.take_left(px(36.0), px(14.0));
+                    let (slot, text) = inner.take_left(px(36.0), px(14.0));
+                    let icon_rect = slot.place(px(32.0), px(32.0), Align::Center, Align::Center);
                     if let Some(image) = image {
                         f.push(Op::Image {
-                            rect: Rect::new(
-                                icon_rect.left,
-                                icon_rect.top + px(5.0),
-                                px(32.0),
-                                px(32.0),
-                            ),
+                            rect: fit_image(icon_rect, image.width, image.height),
                             image: image.clone(),
                             opacity: 1.0,
                             source: None,
@@ -686,11 +745,15 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                         );
                     }
                 } else if app.preferences.view == View::Details {
-                    let icon_rect =
-                        Rect::new(rect.left + px(8.0), rect.top + px(6.0), px(20.0), px(20.0));
+                    let icon_rect = rect.inset(Insets::xy(px(8.0), 0.0)).place(
+                        px(20.0),
+                        px(20.0),
+                        Align::Start,
+                        Align::Center,
+                    );
                     if let Some(image) = image {
                         f.push(Op::Image {
-                            rect: icon_rect,
+                            rect: fit_image(icon_rect, image.width, image.height),
                             image: image.clone(),
                             opacity: if entry.hidden { 0.6 } else { 1.0 },
                             source: None,
@@ -768,32 +831,18 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                         Align::End,
                     );
                 } else {
-                    let icon_rect = Rect::new(
-                        (rect.left + (rect.width() - px(72.0)) / 2.0).round(),
-                        rect.top + px(10.0),
-                        px(72.0),
-                        px(72.0),
-                    );
+                    let inner = rect.inset(Insets::xy(px(7.0), px(8.0)));
+                    let (slot, label) = inner.take_top(px(72.0), px(6.0));
                     if let Some(image) = image {
-                        let factor = (icon_rect.width() / image.width as f32)
-                            .min(icon_rect.height() / image.height as f32);
-                        let w = image.width as f32 * factor;
-                        let h = image.height as f32 * factor;
-                        let image_rect = Rect::new(
-                            (icon_rect.left + (icon_rect.width() - w) / 2.0).round(),
-                            (icon_rect.top + (icon_rect.height() - h) / 2.0).round(),
-                            w,
-                            h,
-                        );
                         f.push(Op::Image {
-                            rect: image_rect,
+                            rect: fit_image(slot, image.width, image.height),
                             image: image.clone(),
                             opacity: if entry.hidden { 0.6 } else { 1.0 },
                             source: None,
                         });
                     } else {
                         f.icon(
-                            icon_rect,
+                            slot,
                             icon,
                             48.0,
                             if entry.directory {
@@ -803,15 +852,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                             },
                         );
                     }
-                    f.paragraph(
-                        rect.left + px(7.0),
-                        rect.top + px(88.0),
-                        rect.width() - px(14.0),
-                        name,
-                        TextRole::Callout,
-                        label_color,
-                        2,
-                    );
+                    caption(f, label, name, label_color);
                 }
                 f.hit(id, rect, Role::ListBoxOption, name, true, Some(selected));
             }
@@ -996,7 +1037,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     .filter(|id| f.list.hits.iter().any(|hit| hit.id == *id));
     let mut list = f.list;
     // All content, including caption hover and opaque panels, shares the glass contour.
-    list.ops = vec![Op::RoundedClipped { rect: bounds, radius, ops: list.ops.into() }];
+    list.ops = vec![Op::RoundedClipped {
+        rect: bounds,
+        radius,
+        ops: list.ops.into(),
+    }];
     if glass {
         app.layered.present(&mut app.surface, ui, list)?;
     } else {
@@ -1163,4 +1208,62 @@ fn breadcrumbs(location: &shell::Location) -> Vec<(String, String)> {
         ));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resized_detail_columns_stay_inside_the_viewport_without_losing_icon_space() {
+        let widths = fit_columns([75.0, 700.0, 700.0, 400.0], 927.0, 1.25);
+        assert_eq!(widths[0], 75.0);
+        assert_eq!(widths.iter().sum::<f32>(), 927.0);
+        assert!(widths.iter().all(|w| w.fract() == 0.0));
+    }
+
+    #[test]
+    fn shell_images_keep_aspect_and_snap_to_the_center_of_the_slot() {
+        for size in [20.0, 25.0, 32.0, 72.0, 90.0, 108.0] {
+            let slot = Rect::new(17.0, 31.0, size + 35.0, size);
+            for (width, height) in [(80, 40), (32, 32), (10, 30)] {
+                let image = fit_image(slot, width, height);
+                assert_eq!(image.width().max(image.height()), size);
+                assert!((image.center().x - slot.center().x).abs() <= 0.5);
+                assert!((image.center().y - slot.center().y).abs() <= 0.5);
+                let expected = size * width.min(height) as f32 / width.max(height) as f32;
+                assert!((image.width().min(image.height()) - expected).abs() <= 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn grid_wrap_centers_each_caption_line_independently_at_fractional_dpi() {
+        let mut ui = Ui::new().unwrap();
+        let theme = Theme::new(Style::Liquid, Scheme::Dark, glaze_ui::theme::SYSTEM_BLUE);
+        let interaction = Interaction::default();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut f = Frame::new(&mut ui.text, &theme, scale, &interaction);
+            let font = f.font(TextRole::Callout);
+            let line = f.line(TextRole::Callout);
+            let width = f.text.measure("University ", &font).0.ceil() + 1.0;
+            let area = Rect::new(14.0, 10.0, width, line * 2.0);
+            caption(&mut f, area, "University labs", theme.color.label);
+            let lines = f
+                .list
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Text { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2);
+            for (index, rect) in lines.iter().enumerate() {
+                assert!((rect.center().x - area.center().x).abs() <= 0.51);
+                let y = area.top + line * (index as f32 + 0.5);
+                assert!((rect.center().y - y).abs() <= 0.51);
+            }
+        }
+    }
 }

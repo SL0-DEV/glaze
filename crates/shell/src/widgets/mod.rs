@@ -71,6 +71,13 @@ pub const WM_DATA: u32 = WM_APP + 103;
 /// Explicit read-only performance checkpoint; never scheduled by the host.
 pub const WM_DIAGNOSTICS: u32 = WM_APP + 104;
 const WM_BOUNDS: u32 = WM_APP + 105;
+const WM_ADD_AT: u32 = WM_APP + 106;
+
+/// Queue a gallery at the desktop menu's original screen point, after the
+/// menu has closed. Keep signed coordinates for displays above or to the left.
+pub fn request_add_at((x, y): (i32, i32)) {
+    inbox::post(WM_ADD_AT, ((i64::from(x) << 32) | i64::from(y as u32)) as isize);
+}
 
 struct Entry {
     stats_listening: bool,
@@ -133,6 +140,7 @@ struct Picker {
     at: Option<[u32; 2]>,
     hot: glaze_ui::Interaction,
     scroll: glaze_ui::Scroll,
+    reveal_selection: bool,
     field: Option<TextField>,
     query: String,
     /// Index into the filtered choices: the previewed widget.
@@ -228,8 +236,6 @@ pub struct Widgets {
     skipped: Vec<String>,
     /// The pill needs drawing again (its status or undo state changed).
     pill_dirty: bool,
-    /// The pill sits at the bottom of its display, so it grows upwards.
-    pill_bottom: bool,
     worker: data::Worker,
     holds: Holds,
     held: bool,
@@ -381,7 +387,6 @@ impl Widgets {
             edit_status: None,
             skipped,
             pill_dirty: false,
-            pill_bottom: false,
             worker: data::Worker::new(window),
             holds,
             held: false,
@@ -442,6 +447,19 @@ impl Widgets {
                         entry.model.visible,
                         entry.presents
                     );
+                }
+            }
+            WM_ADD_AT => {
+                if self.studio_active {
+                    // Studio currently owns the widget layout and inspector.
+                    return crate::apps::open_studio();
+                }
+                self.set_editing(ui, true);
+                let point = ((msg.lparam as i64 >> 32) as i32, msg.lparam as i32);
+                if self.editing && let Some(monitor) = self.monitors.iter()
+                    .position(|m| m.rect.contains_point(point.0, point.1))
+                {
+                    self.open_picker(ui, monitor, self.cell_at(monitor, point), Some(point));
                 }
             }
             WM_EDIT => {
@@ -652,11 +670,11 @@ impl Widgets {
     }
 
     pub fn studio_targets(&self) -> Vec<crate::studio_pick::Target> {
-        self.entries.values().filter(|e| e.model.visible).map(|e| {
+        self.entries.values().filter(|e| e.model.visible).filter_map(|e| {
             let id = &e.model.placed.instance;
             let label = self.registry.get(&e.model.placed.widget)
                 .map_or(e.model.placed.widget.as_str(), |w| w.manifest.name.as_str());
-            let screen = &self.monitors[e.monitor];
+            let screen = self.monitors.get(e.monitor)?;
             let resize = self.registry.get(&e.model.placed.widget).map(|w| crate::studio_pick::resize::Spec {
                 resizable: w.manifest.resizable,
                 grid: grid_for_bars(&self.layout, screen, &self.bars),
@@ -665,17 +683,17 @@ impl Widgets {
                 saved_size: self.layout.get(id).map_or(e.model.placed.size, |i| i.size),
                 limits: w.manifest.size.clone(), origin: (screen.rect.x, screen.rect.y), scale: screen.dpi as f32 / 96.0,
             });
-            crate::studio_pick::Target {
+            Some(crate::studio_pick::Target {
                 selection: crate::studio_pick::wire::Selection {
                     kind: crate::studio_pick::wire::Kind::Widget,
-                    id: id.clone(), display: self.monitors[e.monitor].device.clone(),
+                    id: id.clone(), display: screen.device.clone(),
                 },
                 label: label.into(), rect: e.rect,
                 radius: view::plate_radius(&e.model, e.rect, e.dpi_scale * e.tokens.scale),
                 topmost: e.topmost,
                 surface: e.surface.id(), body_selects: true,
                 resize,
-            }
+            })
         }).collect()
     }
 
@@ -709,6 +727,7 @@ impl Widgets {
                 e.model.next.filter(|_| live),
                 e.model.fetch_at.filter(|_| live),
                 e.model.save_at,
+                e.model.option_feedback.map(|(_, until)| until),
             ]
         });
         entries
@@ -808,10 +827,14 @@ impl Widgets {
             self.order_due = Some(instant + Duration::from_millis(250));
         }
         if self.desktop_events.take_lost() {
+            self.cancel_drag();
+            self.settling.clear();
             self.finish_fields();
             self.entries.clear();
             self.grids.clear();
             self.palette = None;
+            self.picker = None;
+            self.ghost = None;
             self.host = None;
             self.desktop_events.set_host(None);
             self.reconcile_needed = true;
@@ -927,17 +950,20 @@ impl Widgets {
             self.order_due = None;
             // Moving a paired glass window can displace an earlier member of the band.
             // A second pass converges the group; an already ordered surface is a no-op.
+            for grid in &self.grids {
+                grid.surface.show();
+            }
             for _ in 0..2 {
                 for entry in self.entries.values().filter(|e| e.model.visible) {
                     entry.surface.show();
                 }
             }
-            for grid in &self.grids {
-                grid.surface.show();
-            }
-            if let Some(palette) = &self.palette {
-                palette.surface.show();
-                let _ = palette.surface.raise_in_desktop_band();
+            if self.editing && self.picker.is_none() {
+                self.restore_edit_order();
+            } else if let Some(picker) = &self.picker {
+                // Raising each window individually splits the gallery from its
+                // paired frost. Let the kit repair the pair as one band member.
+                picker.surface.show();
             }
             self.costs.order_us += measured.elapsed().as_micros() as u64;
         }
@@ -1048,6 +1074,10 @@ impl Widgets {
             let (save, fetch, photo, timer) = if let Some(entry) = self.entries.get_mut(&id) {
                 let m = &mut entry.model;
                 crate::integrations::widgets::sync(m, m.visible && !self.held);
+                if m.option_feedback.is_some_and(|(_, until)| until <= instant) {
+                    m.option_feedback = None;
+                    m.dirty = true;
+                }
                 let save = m.save_at.is_some_and(|at| at <= instant);
                 if save {
                     m.save_at = None;
@@ -1149,6 +1179,11 @@ impl Widgets {
                 entry.model.schedule(now, instant);
             }
         }
+        // A newly shown widget was just raised above its grid. Keep the
+        // toolbar reachable even when both edges of the display are full.
+        if plates_changed && self.picker.is_none() && let Some(palette) = &self.palette {
+            let _ = palette.surface.raise_in_desktop_band();
+        }
         if self.motion_frame && self.drag.is_some() {
             self.drag_frame(ui, now, instant);
         }
@@ -1164,7 +1199,7 @@ impl Widgets {
         self.motion_frame = false;
         self.ticker.schedule(
             !self.held
-                && (self.studio_pending || self.drag.is_some()
+                && (self.studio_pending
                     || !self.settling.is_empty()
                     || self.entries.values().any(|e| {
                         e.model.visible
@@ -1394,6 +1429,9 @@ impl Widgets {
                     });
                     if entry.model.str("variant", "card") == "viz" {
                         self.audio.subscribe(&instance.instance, "spectrum", 64);
+                    } else {
+                        self.audio.forget(&instance.instance);
+                        entry.model.spectrum.clear();
                     }
                 }
                 if entry.model.kind == Widget::Photo {
@@ -1788,7 +1826,13 @@ impl Widgets {
             return;
         }
         if matches!(event, Event::DpiChanged(_)) {
-            self.monitors = monitor_infos();
+            // All shell surfaces feed this queue. A window first placed on another DPI
+            // (including the picker itself) doesn't change the desktop's geometry.
+            let monitors = monitor_infos();
+            if monitors == self.monitors {
+                return;
+            }
+            self.monitors = monitors;
             self.edit_geometry_dirty = true;
             if self.drag.as_ref().is_none_or(|drag| drag.resize) {
                 self.cancel_drag();
@@ -1800,7 +1844,10 @@ impl Widgets {
             }
             return;
         }
-        if matches!(event, Event::Cancelled | Event::CaptureLost) && self.drag.is_some() {
+        if matches!(event, Event::Cancelled | Event::CaptureLost)
+            && self.drag.as_ref().and_then(|d| self.entries.get(&d.id))
+                .is_some_and(|entry| entry.surface.id() == surface)
+        {
             self.cancel_drag();
             return;
         }
@@ -1851,6 +1898,20 @@ impl Widgets {
             return;
         }
         if let Some(grid) = self.grids.iter().find(|s| s.surface.id() == surface) {
+            // Explorer can reorder the desktop while input is queued. Resolve the
+            // actual screen point before treating a grid click as empty space.
+            if matches!(event, Event::Press(..) | Event::Release(..))
+                && let Some((target, routed)) = self.entries.values().find_map(|entry| {
+                    if !entry.model.visible || !entry.surface.is_visible() { return None; }
+                    let (x, y) = entry.surface.origin();
+                    let rect = Rect::new(x as f32, y as f32, entry.rect.width().round(), entry.rect.height().round());
+                    edit::route_grid_click(*event, rect).map(|e| (entry.surface.id(), e))
+                })
+            {
+                self.restore_edit_order();
+                self.on_event(ui, target, &routed);
+                return;
+            }
             match event {
                 Event::Key(key) => {
                     self.edit_keys(ui, *key);
@@ -1902,6 +1963,9 @@ impl Widgets {
                     let entry = &self.entries[&id];
                     let hit = entry.surface.shown().hit_at(p.at).map(|h| h.id);
                     if matches!(hit, Some(view::REMOVE | view::MORE)) {
+                        let m = &mut self.entries.get_mut(&id).unwrap().model;
+                        m.pressed = hit;
+                        m.dirty = true;
                         return;
                     }
                     // SAFETY: capture is paired with release/cancel/drop on our own surface.
@@ -1910,7 +1974,6 @@ impl Widgets {
                         SetCapture(entry.surface.hwnd());
                         let _ = SetFocus(Some(entry.surface.hwnd()));
                     }
-                    self.motion_frame = true;
                     self.settling.remove(&id);
                     self.drag = Some(Drag {
                         id,
@@ -1929,17 +1992,29 @@ impl Widgets {
                     if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
                         self.update_drag_pointer(p.screen);
                         self.motion_frame = true;
+                    } else if self.selected.as_ref() == Some(&id) {
+                        let entry = self.entries.get_mut(&id).unwrap();
+                        let hover = entry.surface.shown().hit_at(p.at).map(|h| h.id)
+                            .filter(|&hit| matches!(hit, view::REMOVE | view::MORE));
+                        entry.model.dirty |= entry.model.hover != hover;
+                        entry.model.hover = hover;
                     }
                 }
+                Event::Leave | Event::Cancelled | Event::CaptureLost | Event::Deactivated => {
+                    let m = &mut self.entries.get_mut(&id).unwrap().model;
+                    m.dirty |= m.hover.take().is_some() | m.pressed.take().is_some();
+                }
                 Event::Release(p, Button::Left) => {
-                    if self.drag.is_some() {
+                    if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
                         // The release may arrive before the next timer tick.
                         self.update_drag_pointer(p.screen);
                         self.drag_frame(ui, Stamp::now(), Instant::now());
                         self.drop_drag(ui);
                     } else {
-                        let hit = self.entries[&id].surface.shown().hit_at(p.at).map(|h| h.id);
-                        if let Some(hit) = hit {
+                        let entry = self.entries.get_mut(&id).unwrap();
+                        let hit = entry.surface.shown().hit_at(p.at).map(|h| h.id);
+                        entry.model.dirty |= entry.model.pressed.is_some();
+                        if let Some(hit) = left_button(&mut entry.model.pressed, event, hit, false) {
                             self.edit_action(ui, &id, hit);
                         }
                     }
@@ -2428,7 +2503,7 @@ impl Widgets {
                 part: model::EventPart::Title,
             });
         }
-        let scale = self.monitors[entry.monitor].dpi as f32 / 96.0 * entry.tokens.scale;
+        let scale = entry.dpi_scale * entry.tokens.scale;
         // Notes keep their own size; one-line fields type in the kit's Body text, as the
         // placeholder and the buttons around them are drawn.
         let size = if m.kind == Widget::Notes {
@@ -2642,6 +2717,9 @@ impl Widgets {
         self.edit_status = None;
         for entry in self.entries.values_mut() {
             entry.model.dirty = true;
+            entry.model.pressed = None;
+            entry.model.hover = None;
+            entry.model.option_feedback = None;
             if entry.model.notice.as_deref() == Some(HELD_NOTICE) {
                 entry.model.notice = None;
             }
@@ -2738,6 +2816,9 @@ impl Widgets {
     }
     /// Commits `next` as one undoable edit. False when it could not be saved.
     fn commit_edit(&mut self, next: Layout) -> bool {
+        if !self.editing {
+            return self.commit_layout(next);
+        }
         let before = self.layout.clone();
         if !self.commit_layout(next) {
             return false;
@@ -2782,15 +2863,10 @@ impl Widgets {
     /// An unused id for a new `widget` instance that this session has not used either (a removed
     /// instance's data waits for the session's end under its id).
     fn fresh_id(&self, widget: &str) -> String {
-        let taken = |id: &str| {
-            self.layout.get(id).is_some()
-                || self.doomed.contains(id)
+        self.layout.new_id_avoiding(widget, |id| {
+            self.doomed.contains(id)
                 || self.history.iter().chain(&self.redo).any(|l| l.get(id).is_some())
-        };
-        (1..)
-            .map(|n| format!("{widget}-{n}"))
-            .find(|id| !taken(id))
-            .expect("an unused id exists")
+        })
     }
     /// The widget's name as its menu and the pill say it.
     fn widget_name(&self, id: &str) -> String {
@@ -2847,11 +2923,7 @@ impl Widgets {
                 hot: Default::default(),
             });
         }
-        for entry in self.entries.values() {
-            if entry.model.placed.widget != "media-pill" {
-                entry.surface.raise_in_desktop_band()?;
-            }
-        }
+        self.restore_edit_order();
         if let Some((index, monitor)) = self.monitors.iter().enumerate().find(|(_, m)| m.primary) {
             let scale = monitor.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0);
             let (status, tone) = self.pill_status();
@@ -2866,7 +2938,6 @@ impl Widgets {
                 .collect();
             let bounds = usable_screen(monitor, &self.bars);
             let origin = edit::pill_origin(bounds, size, scale, &widgets);
-            self.pill_bottom = origin.1 > (bounds.top + 10.0 * scale).ceil() as i32;
             let mut surface = Surface::new(
                 Kind::DesktopChild {
                     parent: host.icons_parent(),
@@ -2888,6 +2959,18 @@ impl Widgets {
         self.edit_geometry_dirty = false;
         Ok(())
     }
+    /// Band membership alone doesn't order two members. The full-screen grid
+    /// accepts input, so every editable widget (including overlays) goes above
+    /// it, with the toolbar last. Only run on a band repair.
+    fn restore_edit_order(&self) {
+        for entry in self.entries.values().filter(|e| e.model.visible && !e.topmost) {
+            let _ = entry.surface.raise_in_desktop_band();
+        }
+        if let Some(palette) = &self.palette {
+            palette.surface.show();
+            let _ = palette.surface.raise_in_desktop_band();
+        }
+    }
     /// Draws the pill again with its hover and press state (only what changed reaches the
     /// screen).
     fn repaint_palette(&mut self, ui: &mut Ui) {
@@ -2899,24 +2982,23 @@ impl Widgets {
         let Some(monitor) = self.monitors.get(palette.monitor) else {
             return;
         };
-        let old = palette.surface.shown().ops.iter().find_map(|op| match op {
-            glaze_ui::Op::Fill { rect, .. } => Some(rect.bottom),
-            _ => None,
-        });
+        let scale = monitor.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0);
         let (list, size) = edit::pill(
             &edit::chrome_look(&self.desktop_look, &ui.text),
-            monitor.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0),
+            scale,
             &palette.hot,
             &mut ui.text,
             self.desktop_look.shape.corners,
             &state,
         );
-        let (x, mut y) = palette.surface.origin();
-        // A pill at the bottom keeps its bottom edge when its status takes another line.
-        if self.pill_bottom && let Some(old) = old {
-            y += old.round() as i32 - size.1 as i32;
-        }
-        if let Err(e) = palette.surface.present(ui, (x, y), size, list) {
+        // The widget that was just added or moved can occupy the old
+        // position. Choose the clear edge using the final layout.
+        let widgets: Vec<_> = self.entries.iter()
+            .filter(|(_, e)| e.monitor == palette.monitor && e.model.visible)
+            .map(|(id, e)| self.settling.get(id).map_or(e.rect, |motion| motion.to))
+            .collect();
+        let origin = edit::pill_origin(usable_screen(monitor, &self.bars), size, scale, &widgets);
+        if let Err(e) = palette.surface.present(ui, origin, size, list) {
             log::warn!("widget pill: drawing: {e:#}");
         }
     }
@@ -2979,9 +3061,10 @@ impl Widgets {
             return;
         };
         let theme = edit::chrome_look(&self.desktop_look, &ui.text);
-        let s = screen.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0);
+        let area = usable_screen(screen, &self.bars);
+        let s = edit::picker_scale(area, screen.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0));
         let size = edit::picker_size(s);
-        let bounds = usable_screen(screen, &self.bars).inflate(-8.0 * s);
+        let bounds = area.inflate(-8.0 * s);
         let (x, y) = anchor.unwrap_or((
             (bounds.left + bounds.width() / 2.0) as i32,
             bounds.top as i32,
@@ -3038,6 +3121,7 @@ impl Widgets {
             at,
             hot: Default::default(),
             scroll: glaze_ui::Scroll::new(&theme.motion),
+            reveal_selection: false,
             field,
             query: String::new(),
             selected: 0,
@@ -3046,8 +3130,10 @@ impl Widgets {
         });
         self.repaint_picker(ui, Some((rect.left.round() as i32, rect.top.round() as i32)));
         if let Some(picker) = &self.picker {
-            picker.surface.show();
+            // Show opens the frost immediately below this HWND. Raise the
+            // hidden client first so the frost ends up above the widgets too.
             let _ = picker.surface.raise_in_desktop_band();
+            picker.surface.show();
             picker.surface.take_focus();
             if let Some(field) = &picker.field {
                 field.focus();
@@ -3091,9 +3177,9 @@ impl Widgets {
         model.visible = true;
         let mut tokens = tokens(&model.placed.appearance);
         tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
-        // Fit the pane (310 × 220 design px), never above life size.
-        let k = (310.0 / span.width as f32)
-            .min(220.0 / span.height as f32)
+        // Keep the preview clear of the heading and the Add button.
+        let k = (270.0 / span.width as f32)
+            .min(170.0 / span.height as f32)
             .min(1.0)
             * s;
         let (w, h) = (
@@ -3128,13 +3214,31 @@ impl Widgets {
         let Some(screen) = self.monitors.get(picker.monitor) else {
             return;
         };
-        let s = screen.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0);
+        let s = edit::picker_scale(
+            usable_screen(screen, &self.bars),
+            screen.dpi as f32 / 96.0 * self.desktop_look.text.size.unwrap_or(1.0),
+        );
         let selected = edit::filter(&picker.choices, &picker.query)
             .get(picker.selected)
             .map(|c| c.id.clone());
         let preview = selected.and_then(|id| self.picker_preview(ui, &id, s));
         let Some(picker) = &mut self.picker else { return };
-        let theme = edit::chrome_look(&self.desktop_look, &ui.text);
+        let mut theme = edit::chrome_look(&self.desktop_look, &ui.text);
+        let size = edit::picker_size(s);
+        // Desktop plates sample wallpaper, but the gallery also covers other
+        // widgets. Use the popup backdrop and keep a legible fill even on its
+        // first frame, or a solid surface when the style has no glass.
+        let glass = theme.glass.filter(|_| picker.surface.glass_available()).map(|material| {
+            let mut material = material.tuned(glaze_ui::theme::active(), &self.knobs);
+            material.blur *= s;
+            glaze_ui::Glass {
+                body: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
+                radius: (theme.radius.surface * s).round(),
+                material,
+            }
+        });
+        theme.color.surface = theme.color.surface.with_alpha(if glass.is_some() { 0.76 } else { 1.0 });
+        picker.surface.set_glass(glass);
         let shown = edit::filter(&picker.choices, &picker.query);
         let list = edit::picker(
             &theme,
@@ -3146,7 +3250,8 @@ impl Widgets {
                 query: &picker.query,
                 field: picker.field.as_ref(),
                 selected: picker.selected,
-                scroll: &picker.scroll,
+                scroll: &mut picker.scroll,
+                reveal_selection: std::mem::take(&mut picker.reveal_selection),
                 now: Instant::now(),
                 notice: picker.notice.as_deref(),
                 preview,
@@ -3155,7 +3260,7 @@ impl Widgets {
         let origin = origin.unwrap_or_else(|| picker.surface.origin());
         if let Err(e) = picker
             .surface
-            .present(ui, origin, edit::picker_size(s), list)
+            .present(ui, origin, size, list)
         {
             log::warn!("widget picker: drawing: {e:#}");
         }
@@ -3166,7 +3271,7 @@ impl Widgets {
         let mut redraw = false;
         match event {
             Event::Key(27) => {
-                self.picker = None;
+                self.dismiss_picker();
                 return;
             }
             // Up and Down move the selection; Enter adds it.
@@ -3177,7 +3282,9 @@ impl Widgets {
                     (picker.selected + 1).min(count - 1)
                 };
                 picker.notice = None;
-                redraw = true;
+                picker.hot.hover = None;
+                picker.reveal_selection = true;
+                return self.repaint_picker(ui, None);
             }
             Event::Key(13) | Event::TextSubmit => return self.pick(ui, None),
             Event::TextChanged => {
@@ -3186,12 +3293,14 @@ impl Widgets {
                 {
                     picker.query = query;
                     picker.selected = 0;
+                    picker.hot = Default::default();
                     picker.notice = None;
                     picker.scroll.reset();
                 }
                 redraw = true;
             }
             Event::Wheel(_, delta) => {
+                picker.hot.hover = None;
                 let s = self
                     .monitors
                     .get(picker.monitor)
@@ -3215,7 +3324,8 @@ impl Widgets {
             _ => {}
         }
         let response = picker.hot.handle(picker.surface.shown(), event);
-        if let Some(row) = picker.hot.hover.and_then(|h| h.checked_sub(edit::PICK_ROW))
+        if matches!(event, Event::Move(_) | Event::Press(..))
+            && let Some(row) = picker.hot.hover.and_then(|h| h.checked_sub(edit::PICK_ROW))
             && (row as usize) < count
             && row as usize != picker.selected
         {
@@ -3224,6 +3334,7 @@ impl Widgets {
             redraw = true;
         }
         match response {
+            glaze_ui::interact::Response::Activate(edit::PICK_CLOSE) => return self.dismiss_picker(),
             glaze_ui::interact::Response::Activate(edit::PICK_ADD) => {
                 return self.pick(ui, None);
             }
@@ -3237,6 +3348,18 @@ impl Widgets {
             self.repaint_picker(ui, None);
         }
     }
+    fn dismiss_picker(&mut self) {
+        // Drop the focused search field before returning keyboard input.
+        self.picker = None;
+        if let Some(palette) = &self.palette {
+            let _ = palette.surface.raise_in_desktop_band();
+        }
+        if let Some(entry) = self.selected.as_ref().and_then(|id| self.entries.get(id)) {
+            entry.surface.take_focus();
+        } else if let Some(palette) = &self.palette {
+            palette.surface.take_focus();
+        }
+    }
     /// Adds the picker's selection (or row `index`) and closes it; a refusal stays open with
     /// its reason.
     fn pick(&mut self, ui: &mut Ui, index: Option<usize>) {
@@ -3247,7 +3370,7 @@ impl Widgets {
         };
         let (id, monitor, at) = (choice.id.clone(), picker.monitor, picker.at);
         match self.add(ui, &id, monitor, at) {
-            Ok(()) => self.picker = None,
+            Ok(()) => self.dismiss_picker(),
             Err(reason) => {
                 if let Some(picker) = &mut self.picker {
                     picker.notice = Some(reason.into());
@@ -3295,6 +3418,23 @@ impl Widgets {
         self.pill_dirty = true;
         self.reconcile_needed = true;
     }
+    /// Space on this display includes widgets temporarily shown here while
+    /// their own monitor is offline. Never save those temporary positions.
+    fn occupied_on(&self, monitor: usize, device: &str) -> std::borrow::Cow<'_, Layout> {
+        let mut occupied = std::borrow::Cow::Borrowed(&self.layout);
+        for (index, saved) in self.layout.instances.iter().enumerate() {
+            if saved.monitor != device
+                && let Some(entry) = self.entries.get(&saved.instance)
+                && entry.monitor == monitor && entry.model.visible
+            {
+                let shown = &mut occupied.to_mut().instances[index];
+                shown.monitor = device.to_owned();
+                shown.cell = entry.model.placed.cell;
+                shown.size = entry.model.placed.size;
+            }
+        }
+        occupied
+    }
     /// Duplicates widget `id` beside it (settings and data copied) and selects the copy.
     fn duplicate(&mut self, ui: &mut Ui, id: &str) {
         // From the menu outside edit mode: arrange first, so the copy is selected and undoable.
@@ -3310,19 +3450,26 @@ impl Widgets {
         let (Some(original), Some(entry)) = (self.layout.get(id).cloned(), self.entries.get(id)) else {
             return;
         };
-        let grid = grid_for_bars(&self.layout, &self.monitors[entry.monitor], &self.bars);
+        let Some(screen) = self.monitors.get(entry.monitor) else { return };
+        let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let Some(manifest) = self.registry.get(&original.widget).map(|w| &w.manifest) else { return };
-        let (total, here) = self.layout.count_of(&original.widget, |i| i.monitor == original.monitor);
+        let occupied = self.occupied_on(entry.monitor, &screen.device);
+        let (total, here) = occupied.count_of(&original.widget, |i| i.monitor == screen.device);
         if !manifest.instances.allows(total, here) {
             return self.edit_feedback(id, "This widget can't be added again");
         }
-        let Some(cell) = edit::beside(&grid, original.cell, original.size, &self.layout.instances, &original.monitor) else {
+        let shown = &entry.model.placed;
+        let Some(cell) = edit::beside(&grid, shown.cell, shown.size, &occupied.instances, &screen.device) else {
             return self.edit_feedback(id, "No free space for a copy. Move or remove a widget first.");
         };
         let copy = self.fresh_id(&original.widget);
         let mut next = self.layout.clone();
         if next.duplicate_as(id, cell, &copy).is_err() {
             return;
+        }
+        if let Some(added) = next.instances.iter_mut().find(|i| i.instance == copy) {
+            added.monitor.clone_from(&screen.device);
+            added.size = shown.size;
         }
         let copied = files::user("widget-data").and_then(|root| {
             anyhow::ensure!(!root.join(&copy).exists(), "files for {copy} already exist");
@@ -3373,14 +3520,15 @@ impl Widgets {
         let screen = self.monitors.get(monitor).ok_or("That display is gone")?;
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let manifest = &self.registry.get(id).ok_or("Unknown widget")?.manifest;
-        let (total, here) = self.layout.count_of(id, |i| i.monitor == screen.device);
+        let occupied = self.occupied_on(monitor, &screen.device);
+        let (total, here) = occupied.count_of(id, |i| i.monitor == screen.device);
         if !manifest.instances.allows(total, here) {
             return Err("This widget can only be added once");
         }
         let size = manifest
             .fit_size(manifest.size.default.map(f64::from), [grid.cols, grid.rows])
             .ok_or("This display is too small for it")?;
-        let instances = &self.layout.instances;
+        let instances = &occupied.instances;
         let device = &screen.device;
         let cell = at
             .map(|at| grid.clamp(at, size).0)
@@ -3389,12 +3537,13 @@ impl Widgets {
             .ok_or("No free space on this display. Move or remove a widget first.")?;
         let instance = self.fresh_id(id);
         let mut next = self.layout.clone();
-        next.add_as(&instance, id, &screen.device.clone(), cell, size);
+        next.add_as(&instance, id, &screen.device, cell, size);
         if !self.commit_edit(next) {
             return Err("Could not save the layout");
         }
+        let name = self.widget_name(&instance);
         self.select(Some(instance));
-        self.edit_status = Some((format!("Added {}", self.widget_name(&self.selected.clone().unwrap_or_default())), edit::Tone::Notice));
+        self.edit_status = Some((format!("Added {name}. Enter for options."), edit::Tone::Notice));
         self.reconcile_needed = true;
         self.poll(ui);
         Ok(())
@@ -3409,7 +3558,7 @@ impl Widgets {
         size: [u32; 2],
         resize: bool,
     ) {
-        let screen = &self.monitors[monitor];
+        let Some(screen) = self.monitors.get(monitor) else { return };
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let Some(instances) = edit::resolve(
             &grid,
@@ -3445,12 +3594,13 @@ impl Widgets {
         let start = Instant::now();
         for instance in &self.layout.instances {
             if let Some(entry) = self.entries.get(&instance.instance) {
-                let index = self
-                    .monitors
-                    .iter()
-                    .position(|m| m.device == instance.monitor)
-                    .unwrap_or(entry.monitor);
-                let screen = &self.monitors[index];
+                // Missing displays have a temporary, collision-free placement
+                // chosen by as_shown. Never animate them to their saved cell
+                // on a different screen when editing a neighbour.
+                let Some(screen) = self.monitors.iter().find(|m| m.device == instance.monitor) else {
+                    self.settling.remove(&instance.instance);
+                    continue;
+                };
                 let grid = grid_for_bars(&self.layout, screen, &self.bars);
                 let target = screen_rect(&grid, instance.cell, instance.size, screen);
                 if entry.rect != target {
@@ -3472,14 +3622,19 @@ impl Widgets {
             return;
         };
         let monitor = self.entries[id].monitor;
-        let grid = grid_for_bars(&self.layout, &self.monitors[monitor], &self.bars);
+        let Some(screen) = self.monitors.get(monitor) else { return };
+        let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let shift = shift_down();
         let axis = if key == 37 || key == 39 { 0 } else { 1 };
         let delta = if key == 37 || key == 38 { -1 } else { 1 };
-        let mut cell = instance.cell;
-        let mut size = instance.size;
+        let (mut cell, mut size) = if instance.monitor == screen.device {
+            (instance.cell, instance.size)
+        } else {
+            let shown = &self.entries[id].model.placed;
+            (shown.cell, shown.size)
+        };
         if shift {
-            let limits = [grid.cols - cell[0], grid.rows - cell[1]];
+            let limits = [grid.cols.saturating_sub(cell[0]), grid.rows.saturating_sub(cell[1])];
             let Some(next) = edit::nudge_size(
                 &self.registry.get(&instance.widget).unwrap().manifest,
                 size,
@@ -3510,6 +3665,10 @@ impl Widgets {
         let Some(drag) = &mut self.drag else { return };
         let dx = (point.0 - drag.start.0) as f32;
         let dy = (point.1 - drag.start.1) as f32;
+        if drag.target.is_none() && dx.abs().max(dy.abs()) < 4.0 {
+            drag.pending = drag.original;
+            return;
+        }
         drag.pending = if drag.resize {
             let [left, top, right, bottom] = drag.edges;
             Rect {
@@ -3540,7 +3699,9 @@ impl Widgets {
     }
     fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
-            if let Some(entry) = self.entries.get(&drag.id) {
+            if let Some(entry) = self.entries.get(&drag.id)
+                && entry.rect != drag.original
+            {
                 self.settling.insert(
                     drag.id,
                     Settle {
@@ -3554,10 +3715,11 @@ impl Widgets {
             if let Some(ghost) = &self.ghost {
                 ghost.surface.hide();
             }
-        }
-        // SAFETY: releases only this thread's capture, if any.
-        unsafe {
-            let _ = ReleaseCapture();
+            // SAFETY: the edit drag acquired capture. An unrelated shell
+            // control may own it when no drag was active.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
         }
     }
     fn drag_frame(&mut self, ui: &mut Ui, now: Stamp, instant: Instant) {
@@ -3565,6 +3727,12 @@ impl Widgets {
         let Some(entry) = self.entries.get_mut(&drag.id) else {
             return;
         };
+        // A plain press selects. It must never commit a temporary fallback
+        // position from a disconnected display as the widget's new home.
+        if drag.target.is_none() && drag.pending == drag.original {
+            return;
+        }
+        drag.target = None;
         let monitor = if drag.resize {
             drag.monitor
         } else {
@@ -3762,6 +3930,7 @@ impl Widgets {
         }
         if self.layout == before
             && let Some(entry) = self.entries.get(&drag.id)
+            && entry.rect != drag.original
         {
             self.settling.insert(
                 drag.id,
@@ -3820,6 +3989,9 @@ impl Widgets {
         }
         match next.save(&self.path) {
             Ok(()) => {
+                // Studio can ask for the new selection before our file watcher
+                // reports this save. Use the exact document Layout::save wrote.
+                self.studio_raw = serde_json::to_value(&next).unwrap_or_default();
                 self.layout = next;
                 true
             }
@@ -3979,7 +4151,11 @@ fn click_through(surface: &Surface) {
 /// Timeline and transport changes reuse decoded art and its blurred/tinted material. `rect`
 /// and `dpi` are the widget's, so the blur backdrop comes out rounded to its plate.
 fn update_artwork(model: &mut Model, ui: &Ui, data: &Value, rect: Rect, dpi: f32) {
-    if model.data.get("artwork") == data.get("artwork") {
+    // Coverage releases the bitmaps but deliberately keeps the track metadata.
+    // The first update back can contain the very same URI.
+    if model.data.get("artwork") == data.get("artwork")
+        && (model.artwork.is_some() || data.get("artwork").and_then(Value::as_str).is_none())
+    {
         return;
     }
     let decoded = data
@@ -4164,7 +4340,11 @@ fn paint(
     )?;
     if !entry.surface.is_visible() {
         entry.surface.show();
-        if host.is_some() && entry.model.placed.widget != "media-pill" {
+        // Newly added, duplicated and restored widgets weren't in the band when
+        // the edit grid was created. Simply joining it puts them under the grid.
+        if editing && !entry.topmost {
+            entry.surface.raise_in_desktop_band()?;
+        } else if host.is_some() && !entry.topmost {
             entry.surface.keep_above_desktop()?;
         }
     }
@@ -4476,7 +4656,8 @@ fn media_time(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// A tiny box-filtered artwork backdrop and average tint, computed only when artwork changes.
+/// A tiny box-filtered artwork backdrop and an accent. Give colourful regions
+/// more weight so black bars and neutral backgrounds don't wash out the accent.
 fn artwork_material(image: &glaze_ui::Image) -> (Option<Arc<glaze_ui::Image>>, Option<Rgba>) {
     if image.width == 0 || image.height == 0 {
         return (None, None);
@@ -4484,6 +4665,7 @@ fn artwork_material(image: &glaze_ui::Image) -> (Option<Arc<glaze_ui::Image>>, O
     let (width, height) = (16u32.min(image.width), 16u32.min(image.height));
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     let mut total = [0u64; 4];
+    let mut chromatic = [0u64; 4];
     for y in 0..height {
         for x in 0..width {
             let mut sum = [0u64; 4];
@@ -4497,12 +4679,15 @@ fn artwork_material(image: &glaze_ui::Image) -> (Option<Arc<glaze_ui::Image>>, O
                     count += 1;
                 }
             }
+            let chroma = (sum[..3].iter().max().unwrap() - sum[..3].iter().min().unwrap()) / count.max(1);
             for channel in 0..4 {
                 pixels.push((sum[channel] / count.max(1)) as u8);
                 total[channel] += sum[channel];
+                chromatic[channel] += sum[channel] * chroma;
             }
         }
     }
+    let total = if chromatic[3] > total[3] * 3 { chromatic } else { total };
     let alpha = total[3].max(1) as f32;
     let tint = Rgba::new(
         total[2] as f32 / alpha,
@@ -4516,7 +4701,7 @@ fn artwork_material(image: &glaze_ui::Image) -> (Option<Arc<glaze_ui::Image>>, O
             height,
             pixels,
         })),
-        Some(tint),
+        (total[3] != 0).then_some(tint),
     )
 }
 

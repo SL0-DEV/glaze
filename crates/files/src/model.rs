@@ -226,6 +226,10 @@ pub struct Selection {
 impl Selection {
     /// Preserve selection identities when a directory, sort or search replaces its rows.
     pub fn remap(&mut self, old: &[Entry], new: &[Entry]) {
+        // First load and searches usually have no selection. Don't index every path then.
+        if self.items.is_empty() && self.focus.is_none() && self.anchor.is_none() {
+            return;
+        }
         let positions: std::collections::HashMap<_, _> = new
             .iter()
             .enumerate()
@@ -245,7 +249,8 @@ impl Selection {
     }
     pub fn choose(&mut self, index: usize, control: bool, shift: bool) {
         if shift {
-            let anchor = self.anchor.unwrap_or(index);
+            let anchor = self.anchor.or(self.focus).unwrap_or(index);
+            self.anchor = Some(anchor);
             if !control {
                 self.items.clear();
             }
@@ -506,6 +511,20 @@ mod tests {
         s.choose(8, true, false);
         assert!(s.items.contains(&8) && s.items.contains(&2));
     }
+    #[test]
+    fn keyboard_range_starts_at_unselected_focus_and_can_extend_a_disjoint_selection() {
+        let mut selection = Selection {
+            focus: Some(3),
+            ..Selection::default()
+        };
+        selection.choose(4, false, true);
+        selection.choose(6, false, true);
+        assert_eq!(selection.items, BTreeSet::from([3, 4, 5, 6]));
+        selection.choose(10, true, false);
+        selection.choose(8, true, true);
+        assert_eq!(selection.items, BTreeSet::from([3, 4, 5, 6, 8, 9, 10]));
+    }
+
     #[test]
     fn hundred_thousand_rows_paint_only_the_viewport_and_names_sort_naturally() {
         assert!(visible_range(100_000, 1_600_000.0, 720.0, 32.0).len() <= 26);

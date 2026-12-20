@@ -157,9 +157,9 @@ pub struct Frame {
 
 /// The kit theme a widget draws with: Liquid, in the scheme its text tone asks for, and its
 /// font (or the clock's own). The calm looks are monochrome, as the web widgets were: today's
-/// disc, rings, progress and "on" take the label's ink. A colour shows only when the widget
+/// disc, single-colour gauges, progress and "on" take the label's ink. A colour shows when the widget
 /// asks for one (its own accent, or a lit style: depth, paper, aero, neon); data colours
-/// (events, prices, warnings) are the palette's.
+/// (events, prices, per-metric colours and warnings) are independent of the accent.
 pub fn theme(model: &Model, tokens: &Tokens) -> Theme {
     // The notch pill is always the dark island.
     let notch = model.placed.widget == "media-pill" && model.str("variant", "pill") == "notch";
@@ -267,6 +267,8 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
     let body = c.body();
     content(&mut c, body);
     if let Some(message) = &model.notice {
+        notice(&mut c, message);
+    } else if !editing && let Some((message, until)) = model.option_feedback && until > instant {
         notice(&mut c, message);
     }
     if editing {

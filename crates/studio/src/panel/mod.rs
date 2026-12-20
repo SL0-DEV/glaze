@@ -171,6 +171,7 @@ pub struct State {
     pub add_module: Option<String>,
     pub history: std::cell::RefCell<history::History>,
     pub theme_data: std::cell::RefCell<saving::ThemeCache>,
+    bar_values: std::cell::RefCell<Option<std::rc::Rc<editors::BarValues>>>,
     pub search_match: Option<(Page, String)>,
     pub specimens:
         std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<glaze_ui::Image>>>,

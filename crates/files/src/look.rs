@@ -143,12 +143,14 @@ pub fn load(override_scheme: Option<Scheme>) -> Theme {
             1.0,
         );
     }
-    // A full app sits over other applications' text. Its default glass is calmer and more
-    // frosted than a small bar; explicit material controls still win, including clear glass.
+    // The fallback frame must be opaque even when a panel preset has a translucent fill.
+    theme.color.surface = theme.color.surface.with_alpha(1.0);
+    // Windows supplies the frost. Only its on/off switch and the tint are
+    // supported on app windows, which have no wallpaper capture or lens.
     if theme.glass.is_some() {
         let base = glaze_ui::GlassMaterial {
             clarity: 0.14,
-            blur: 28.0,
+            blur: 12.0,
             refraction: 0.0,
             highlight: 0.0,
             tint: theme.color.surface.with_alpha(0.86),
@@ -158,8 +160,7 @@ pub fn load(override_scheme: Option<Scheme>) -> Theme {
             &Knobs {
                 clarity: material.clarity,
                 blur: material.blur,
-                refraction: material.refraction,
-                highlight: material.highlight,
+                ..Default::default()
             },
         );
         if let Some(glaze_config::Paint::Color(glaze_config::Color(rgb))) = material.tint {

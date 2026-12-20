@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/Snowy7/stillkit?rev=1509682f964708065e8b618aeb343c1594cdfd45#1509682f964708065e8b618aeb343c1594cdfd45"
+source = "git+https://github.com/Snowy7/stillkit?rev=e70e41f3f5599e42eb9b80c29918a2da8f01a4c6#e70e41f3f5599e42eb9b80c29918a2da8f01a4c6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1603,11 +1603,9 @@ name = "glaze-files"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "bytemuck",
  "env_logger",
  "glaze-bars",
  "glaze-config",
- "glaze-desktop",
  "glaze-index",
  "glaze-theme",
  "glaze-tweaks",

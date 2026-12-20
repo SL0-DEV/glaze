@@ -84,6 +84,23 @@ impl Pending {
             }
         }
     }
+
+    // A write to a child also updates its directory's timestamp. Expanding
+    // that second event to the parent would replay unrelated sibling trees.
+    fn modified(&mut self, paths: Vec<PathBuf>) {
+        if self.overflow {
+            return;
+        }
+        for path in paths {
+            if !path.parent().is_some_and(|parent| self.directories.contains(parent)) {
+                self.paths.insert(path);
+            }
+        }
+        if self.paths.len() > MAX_DIRTY {
+            let burst = std::mem::take(&mut self.paths);
+            self.dirty(burst);
+        }
+    }
 }
 
 pub(crate) struct Watch {
@@ -361,6 +378,7 @@ pub(crate) fn start(
                 let data: &[u8] = bytemuck::cast_slice(&read.buffer);
                 let mut at = 0usize;
                 let mut paths = Vec::new();
+                let mut modified = Vec::new();
                 while at + 12 <= bytes as usize {
                     let next =
                         u32::from_le_bytes(data[at..at + 4].try_into().expect("next")) as usize;
@@ -377,7 +395,10 @@ pub(crate) fn start(
                         .map(|c| u16::from_le_bytes(*c))
                         .collect();
                     let path = root.join(String::from_utf16_lossy(&name));
-                    if paused || rules.read().expect("index rules").notify(&path) {
+                    let action = u32::from_le_bytes(data[at + 4..at + 8].try_into().expect("action"));
+                    if paused && action == FILE_ACTION_MODIFIED.0 {
+                        modified.push(path);
+                    } else if paused || rules.read().expect("index rules").notify(&path) {
                         paths.push(path);
                     }
                     if next < 12 {
@@ -388,6 +409,7 @@ pub(crate) fn start(
                 let mut state = pending.0.lock().expect("watch handoff");
                 if paused {
                     state.dirty(paths);
+                    state.modified(modified);
                 } else {
                     state.add(paths);
                 }
@@ -411,7 +433,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_reader_drains_during_pause_without_metadata_or_exact_path_queueing() {
+    fn pause_coalesces_creations_but_a_write_does_not_dirty_the_containing_tree() {
         let root =
             std::env::temp_dir().join(format!("glaze-paused-watch-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -435,6 +457,15 @@ mod tests {
         };
         assert_eq!(watched, root);
         assert_eq!(paths, vec![root.clone()]);
+        // Drain any trailing write from creation before editing the file again.
+        while rx.try_recv().is_ok() {}
+        let file = root.join("paused-file.txt");
+        std::fs::write(&file, b"updated").unwrap();
+        let Change::Paths { paths, .. } = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+        else {
+            panic!("a metadata or size update must not schedule a subtree scan");
+        };
+        assert_eq!(paths, vec![file]);
         assert!(quiet.paused());
         drop(watch); // Stop must also work while the background gate remains closed.
         quiet.set_paused_for_test(false);
@@ -492,6 +523,11 @@ mod tests {
         pending.dirty((0..MAX_DIRTY).map(|i| PathBuf::from(format!(r"C:\scratch\{i}\file.txt"))));
         assert!(pending.overflow);
         assert!(pending.directories.is_empty());
+        let mut writes = Pending::default();
+        writes.modified((0..=MAX_DIRTY).map(|i| PathBuf::from(format!(r"C:\build\{i}.txt"))).collect());
+        assert!(writes.paths.is_empty());
+        assert_eq!(writes.directories, HashSet::from([PathBuf::from(r"C:\build")]));
+        assert!(!writes.overflow);
     }
 
     #[test]

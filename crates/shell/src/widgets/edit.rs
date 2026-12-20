@@ -343,6 +343,20 @@ pub fn grid_view(theme: &Theme, grid: &Grid, size: (u32, u32), scale: f32) -> Di
     }
     list
 }
+
+/// A grid click delivered above a widget needs the same local pixels as a click
+/// sent straight to its HWND. Both screen coordinates and origins are physical.
+pub fn route_grid_click(mut event: glaze_ui::Event, widget: Rect) -> Option<glaze_ui::Event> {
+    use glaze_ui::{Event, Point};
+    let (Event::Press(p, _) | Event::Release(p, _)) = &mut event else { return None };
+    let screen = Point::new(p.screen.0 as f32, p.screen.1 as f32);
+    if !widget.contains(screen) {
+        return None;
+    }
+    p.at = Point::new(screen.x - widget.left, screen.y - widget.top);
+    Some(event)
+}
+
 /// Hit ids of the edit pill.
 pub const PILL_ADD: HitId = 1;
 pub const PILL_DONE: HitId = 2;
@@ -350,6 +364,7 @@ pub const PILL_UNDO: HitId = 4;
 pub const PILL_REDO: HitId = 5;
 /// Hit ids of the picker: its Add button, and row `i` of the filtered list at `PICK_ROW + i`.
 pub const PICK_ADD: HitId = 3;
+pub const PICK_CLOSE: HitId = 6;
 pub const PICK_ROW: HitId = 100;
 
 /// The edit chrome's kit theme: the user's style, dark, and monochrome like the widgets (the
@@ -561,7 +576,12 @@ pub fn filter<'a>(choices: &'a [Choice], query: &str) -> Vec<&'a Choice> {
         .collect()
 }
 
-/// The picker popover's size in device px at `s`.
+/// Fit the entire picker including its Add action on the target monitor.
+pub fn picker_scale(area: Rect, scale: f32) -> f32 {
+    // Reserve the 8 DIP margin on each side even on a small, high-DPI panel.
+    scale.min(area.width() / 616.0).min(area.height() / 436.0).max(0.1)
+}
+
 pub fn picker_size(s: f32) -> (u32, u32) {
     ((600.0 * s).round() as u32, (420.0 * s).round() as u32)
 }
@@ -572,7 +592,8 @@ pub struct PickerState<'a> {
     pub field: Option<&'a TextField>,
     /// Index into the filtered choices (the preview's widget).
     pub selected: usize,
-    pub scroll: &'a Scroll,
+    pub scroll: &'a mut Scroll,
+    pub reveal_selection: bool,
     pub now: std::time::Instant,
     /// A refusal to show under the preview ("No room on this display").
     pub notice: Option<&'a str>,
@@ -615,6 +636,14 @@ pub fn picker(
     }
     let row_h = f.px(theme.metrics.row_single);
     let header_h = (f.px(theme.metrics.row_single) * 2.0 / 3.0).round();
+    if state.reveal_selection && state.selected < shown.len() {
+        let headers = 1 + shown[..=state.selected].windows(2)
+            .filter(|pair| pair[0].category != pair[1].category).count();
+        let top = row_h * state.selected as f32 + header_h * headers as f32;
+        let at = state.scroll.offset(state.now);
+        let by = (top - at).min(0.0) + (top + row_h - at - rows.height()).max(0.0);
+        state.scroll.scroll_by(by, false, state.now);
+    }
     if shown.is_empty() {
         f.empty(rows, Some(Icon::Search), "No widgets match", None);
     } else {
@@ -650,6 +679,10 @@ pub fn picker(
     }
     // The preview pane.
     let card = f.card(pane);
+    let (top, card) = card.take_top(f.px(theme.metrics.control), f.px(4.0));
+    let (close, heading) = top.take_right(top.height(), f.px(4.0));
+    f.text_in(heading, "Preview", TextRole::Headline, theme.color.secondary, Align::Start);
+    f.quiet_icon_button(PICK_CLOSE, close, Icon::Close, "Close gallery (Esc)", true, false);
     if let Some(choice) = shown.get(state.selected) {
         let c = theme.color;
         let (title, rest) = card.take_bottom(f.px(theme.metrics.control), f.px(10.0));
@@ -688,6 +721,8 @@ pub fn picker(
             2,
         );
         f.button(PICK_ADD, title, "Add widget", Some(Icon::Add), ButtonKind::Filled, true);
+    } else {
+        f.empty(card, Some(Icon::Apps), "No preview", Some("Try a different search"));
     }
     f.list
 }
@@ -720,6 +755,22 @@ pub fn widget_icon(id: &str) -> Icon {
 mod tests {
     use super::*;
     use glaze_widgets::layout::{GridSpec, Layout, RectF};
+
+    #[test]
+    fn grid_clicks_use_the_widget_origin_even_on_a_negative_screen() {
+        use glaze_ui::{Button, Event, Point, Pointer};
+        let widget = Rect::new(-1720.0, -127.0, 400.0, 240.0);
+        let grid = Pointer { at: Point::new(219.0, 83.0), screen: (-1701, -107) };
+        let local = Pointer { at: Point::new(19.0, 20.0), ..grid };
+        for click in [Event::Press, Event::Release] {
+            for button in [Button::Left, Button::Right] {
+                assert_eq!(route_grid_click(click(grid, button), widget), Some(click(local, button)));
+            }
+        }
+        let outside = Pointer { screen: (-1320, -107), ..grid };
+        assert_eq!(route_grid_click(Event::Release(outside, Button::Right), widget), None);
+    }
+
     #[test]
     fn configured_bands_apply_without_appbar_and_do_not_double_reserve() {
         let area = RectF {

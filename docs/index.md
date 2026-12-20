@@ -241,10 +241,10 @@ create/delete events; Rust/.NET marker changes re-evaluate the affected subtree.
 The helper also consumes `glaze_tweaks::game_activity::Snapshot`: scan workers,
 generation streams and cache validators block at work boundaries while `pause_background`
 is true. Native notification readers keep draining and rearming their 2 MiB buffers during
-the game. They decode names into a bounded set of dirty **parent directories**, without
-rule/store lookups, metadata I/O or store writes. Delivery and the service coalesce those
-directories; resume scans only those subtrees, pruning descendants of an already-replayed
-parent. A directory move dirties both its old and new parent. Queries remain available.
+the game. They retain modified paths and coalesce structural changes into dirty parent
+directories without rule/store lookups, metadata I/O or store writes. On resume, a timestamp
+change on a known directory updates its record without scanning its siblings. A move dirties
+both the old and new parent. Replaying a parent covers its descendants. Queries remain available.
 This does perform event-driven CPU work during background disk writes; a quiet watch
 still blocks indefinitely. It does not promise zero CPU during a synthetic write burst.
 A genuine native-buffer overflow, or exceeding 8,192 distinct dirty directories, requests
@@ -258,8 +258,8 @@ Reconciliation/checkpoint/trim deadlines use a clock stopped for the entire paus
 directory notification wakes the game reader, and the checked publisher process handle
 joins its blocking wait set; missing, corrupt, disabled or dead publication resumes work.
 Index scheduling adds no polling timer. Initial-scan replay retains at most 128,000 exact
-paths; paused replay retains at most 8,192 dirty directories, falling back to affected
-volume reconciliation instead of retaining an unbounded list.
+paths. During a pause, more than 8,192 modified paths collapse to their parent directories.
+The 8,192-directory limit still bounds replay before volume reconciliation.
 
 Search is **names and paths only**, not document contents. Sizes count every accessible
 file's logical length, including each directory entry of a hard link. They do not

@@ -18,7 +18,7 @@ use windows::{
         },
         UI::{Shell::*, WindowsAndMessaging::PostMessageW},
     },
-    core::{BOOL, HRESULT, HSTRING, Ref, implement},
+    core::{BOOL, HRESULT, Ref, implement},
 };
 
 fn format(id: u16) -> FORMATETC {
@@ -40,28 +40,7 @@ impl Drop for Medium {
 }
 
 pub fn data_object(paths: &[String]) -> Result<IDataObject> {
-    ensure!(!paths.is_empty(), "No items selected");
-    let mut ids = Vec::new();
-    let result = (|| {
-        for path in paths {
-            let mut id = std::ptr::null_mut();
-            // SAFETY: each terminated parsing name stays live and its allocated PIDL is held in ids until binding ends.
-            unsafe {
-                SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
-            }
-            ids.push(id);
-        }
-        let pointers: Vec<_> = ids.iter().map(|id| *id as *const _).collect();
-        // SAFETY: all absolute PIDLs are live through array creation; the shell array retains its own items.
-        let items = unsafe { SHCreateShellItemArrayFromIDLists(&pointers) }?;
-        // SAFETY: the shell array is live on the initialized OLE UI thread and returns an owned IDataObject.
-        Ok(unsafe { items.BindToHandler(None, &BHID_DataObject) }?)
-    })();
-    for id in ids {
-        // SAFETY: each task-allocated absolute PIDL is freed once after shell array creation.
-        unsafe { CoTaskMemFree(Some(id.cast())) };
-    }
-    result
+    crate::native::selection_object(HWND::default(), paths)
 }
 
 fn effect_format() -> u16 {
@@ -215,6 +194,10 @@ struct Target {
 }
 impl Target_Impl {
     fn destination_at(&self, point: &POINTL) -> Option<String> {
+        // OLE reports screen coordinates. Hit rectangles live in client space
+        // and stay valid even when Windows moves the existing layered bitmap.
+        let (left, top) = crate::native::origin(HWND(self.hwnd as _));
+        let (x, y) = (point.x - left, point.y - top);
         let root = self.destination.lock().ok().and_then(|p| p.clone());
         self.regions
             .lock()
@@ -223,10 +206,7 @@ impl Target_Impl {
                 regions
                     .iter()
                     .find(|region| {
-                        point.x >= region.left
-                            && point.x < region.right
-                            && point.y >= region.top
-                            && point.y < region.bottom
+                        x >= region.left && x < region.right && y >= region.top && y < region.bottom
                     })
                     .map(|r| r.path.clone())
             })
@@ -278,6 +258,11 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if self.valid.get() && self.enabled.load(Ordering::Relaxed) {
+            crate::native::geometry_changed(crate::native::GeometryChange::DragOver(
+                point.x, point.y,
+            ));
+        }
         // SAFETY: OLE supplies a non-null writable effect pointer for the lifetime of this callback.
         unsafe {
             *effect = self.effect(keys, point);
@@ -323,6 +308,22 @@ impl IDropTarget_Impl for Target_Impl {
             let _ = unsafe { PostMessageW(Some(HWND(self.hwnd as _)), WAKE, WPARAM(0), LPARAM(0)) };
         }
         Ok(())
+    }
+}
+
+/// A narrow leading and trailing band inside the list only. The sidebar,
+/// tabs and preview pane have their own hit maps and must not scroll the list.
+pub fn edge_scroll(view: glaze_ui::Rect, at: glaze_ui::Point, scale: f32) -> f32 {
+    if !view.contains(at) {
+        return 0.0;
+    }
+    let band = (32.0 * scale).min(view.height() * 0.25);
+    if at.y < view.top + band {
+        -24.0 * scale
+    } else if at.y >= view.bottom - band {
+        24.0 * scale
+    } else {
+        0.0
     }
 }
 
@@ -376,5 +377,82 @@ impl Drop for DropTarget {
     fn drop(&mut self) {
         // SAFETY: this balances RegisterDragDrop for this window before its target is released.
         let _ = unsafe { RevokeDragDrop(self.hwnd) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glaze_ui::{Point, Rect};
+
+    #[test]
+    fn ole_keeps_the_folder_target_when_the_window_moves() -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+        struct Ole;
+        impl Drop for Ole {
+            fn drop(&mut self) {
+                // SAFETY: balances this thread's successful OleInitialize.
+                unsafe { OleUninitialize() }
+            }
+        }
+        // SAFETY: initializes OLE on this test thread only.
+        unsafe { OleInitialize(None)? };
+        let _ole = Ole;
+        let _ui = glaze_ui::Ui::new()?;
+        let surface = glaze_ui::Surface::new(
+            glaze_ui::Kind::App { min: (300, 250) },
+            "Drop test",
+            glaze_ui::Role::Window,
+        )?;
+        let hwnd = surface.hwnd();
+        let target = DropTarget::new(hwnd)?;
+        target.enabled.store(true, Ordering::Relaxed);
+        target.regions.lock().unwrap().push(DropRegion {
+            left: 40,
+            top: 40,
+            right: 90,
+            bottom: 90,
+            path: "hovered folder".into(),
+        });
+        let source = std::env::current_exe()?.to_string_lossy().into_owned();
+        let data = data_object(&[source])?;
+        for x in [-1100, 760] {
+            // SAFETY: the window stays hidden. This target only queues operations
+            // for our test receiver. No clipboard or file operation is invoked.
+            unsafe {
+                SetWindowPos(hwnd, None, x, 100, 400, 350, SWP_NOACTIVATE | SWP_NOZORDER)?;
+                let (left, top) = crate::native::origin(hwnd);
+                let point = POINTL {
+                    x: left + 60,
+                    y: top + 60,
+                };
+                let mut effect = DROPEFFECT_COPY;
+                target
+                    ._target
+                    .DragEnter(&data, Default::default(), point, &mut effect)?;
+                target
+                    ._target
+                    .DragOver(Default::default(), point, &mut effect)?;
+                target
+                    ._target
+                    .Drop(&data, Default::default(), point, &mut effect)?;
+            }
+            let Operation::Copy { destination, .. } = target.requests.try_recv()? else {
+                panic!("expected a copy")
+            };
+            assert_eq!(destination, "hovered folder");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dragging_scrolls_only_at_inner_list_edges() {
+        let view = Rect::new(230.0, 210.0, 400.0, 300.0);
+        let by = |x, y| edge_scroll(view, Point::new(x, y), 1.5);
+        assert_eq!(by(300.0, 216.0), -36.0);
+        assert_eq!(by(300.0, 500.0), 36.0);
+        assert_eq!(by(300.0, 312.0), 0.0);
+        assert_eq!(by(130.0, 500.0), 0.0);
+        assert_eq!(by(300.0, 512.0), 0.0);
     }
 }

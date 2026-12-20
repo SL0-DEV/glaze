@@ -698,7 +698,12 @@ fn row_content(
 ) {
     let h = row_height(b, caption);
     let r = Rect::new(c.x, c.y, c.w, h);
-    let k = key(("panel-row", c.view, label, caption));
+    // The same label can occur in several groups. Keep focus attached to
+    // the edited field even when the row stacks at a larger text scale.
+    let k = match &action {
+        Action::Choose(choices) => key(("panel-select", c.view, choices.edit.doc, choices.edit.path.as_ref())),
+        _ => key(("panel-row", c.view, label, caption)),
+    };
     let choice = matches!(&action, Action::Choose(_) | Action::Menu(_));
     let on = checked == Some(true);
     let area = b.list_row_area(r);
@@ -855,7 +860,10 @@ pub fn reset_mark(b: &mut B, c: &Col, top: f32, label: &str, reset: Action) {
     let size = b.px(24.0);
     let x = (c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0)).min(c.x + c.w * 0.55);
     let name = format!("Reset {}", label.to_lowercase());
-    let k = key(("panel-reset", c.view, label));
+    let k = match &reset {
+        Action::Unset(edit) | Action::Set(edit, _) => key(("panel-reset", c.view, edit.doc, edit.path.as_ref())),
+        _ => key(("panel-reset", c.view, label)),
+    };
     let r = Rect::new(x, center - size / 2.0, size, size);
     b.wash(k, r, b.control_radius(r));
     b.icon(r, glyph::RESET, 13.0, if b.hovered(k) { b.p.ink1 } else { b.p.ink3 });
