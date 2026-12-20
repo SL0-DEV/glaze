@@ -344,6 +344,10 @@ impl Layout {
         });
     }
 
+    /// The default desktop and the Calm starter use the same two cards.
+    pub const WELCOME: &'static [(&'static str, [u32; 2])] =
+        &[("clock", [6, 4]), ("weather", [6, 4])];
+
     /// The first-run layout: a column of widgets down the right edge of
     /// `monitor` (desktop icons fill from the left), stacked top to bottom
     /// while they fit in `cols` x `rows`. `widgets` is `(id, default size)`.

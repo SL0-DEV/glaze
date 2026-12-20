@@ -250,10 +250,12 @@ More in [docs/ui.md](docs/ui.md) and the [native plan](plans/council/native-plan
 
 ## Install
 
-Download the latest `Glaze-*-windows-x64.zip` from [Releases](https://github.com/Snowy7/glaze/releases),
-extract all of it and double-click `install.cmd` (not as administrator). It installs per user, and
-uninstalling from Settings > Apps first undoes every change Glaze made to Windows. See
-[docs/release.md](docs/release.md) for SmartScreen and signing.
+Download `GlazeSetup-*-x64.exe` from [Releases](https://github.com/Snowy7/glaze/releases).
+Save any open work in Studio and Files, then run Setup as your regular Windows user.
+Setup updates an existing installation in place and keeps your settings.
+Glaze alerts you when a new release is available and waits for you to choose **Download**.
+You can also use **Check for updates** in the tray menu. See the
+[installation guide](docs/release.md) for signing, the ZIP option and removal.
 
 ## Build from source
 

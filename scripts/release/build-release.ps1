@@ -10,6 +10,7 @@ param(
     [switch]$StageOnly
 )
 . "$PSScriptRoot\release-common.ps1"
+. "$PSScriptRoot\setup\build.ps1"
 $repo = Get-FullPath (Join-Path $PSScriptRoot '..\..')
 $workspace = Get-Content -LiteralPath "$repo\Cargo.toml" -Raw
 $appx = [xml](Get-Content -LiteralPath "$repo\scripts\package\AppxManifest.xml" -Raw)
@@ -90,7 +91,6 @@ try {
             Copy-Item -LiteralPath $dll.FullName -Destination $native.DirectoryName
         }
     }
-    & "$PSScriptRoot\audit-imports.ps1" -Directory $payload -Output (Join-Path $payload 'runtime-imports.json')
     $identity = Join-Path $payload 'identity'
     New-Item -ItemType Directory -Path $identity | Out-Null
     & "$repo\scripts\package\build.ps1" -OutputDirectory $identity -ExternalLocation $ForLocalInstall `
@@ -103,10 +103,13 @@ try {
         Export-Certificate -Cert (Get-Item "Cert:\CurrentUser\My\$CertificateThumbprint") `
             -FilePath (Join-Path $identity 'glaze-development.cer') -Force | Out-Null
     }
+    $certificate = Join-Path $identity 'glaze-development.cer'
+    New-GlazeExecutable -Output (Join-Path $payload 'GlazeUpdate.exe') -Resource $certificate -Version $GlazeVersion -Updater
+    & "$PSScriptRoot\audit-imports.ps1" -Directory $payload -Output (Join-Path $payload 'runtime-imports.json')
     foreach ($file in 'uninstall.ps1','uninstall.cmd','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $payload
     }
-    foreach ($file in 'install.ps1','install.cmd','release-common.ps1') {
+    foreach ($file in 'install.ps1','install.cmd','upgrade.ps1','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root
     }
     $docs = Join-Path $payload 'docs'
@@ -129,6 +132,7 @@ try {
 Glaze $GlazeVersion for Windows x64
 
 Extract this entire zip, then double-click install.cmd (do not run as administrator).
+An existing Glaze installation updates in place. Save open work in Glaze first.
 Installs to %LOCALAPPDATA%\Programs\Glaze. No Rust, SDK, repo checkout or paid certificate needed.
 Read payload\docs\release.md for certificate trust, SmartScreen and identity fallback limitations.
 Uninstall from Windows Settings > Apps, or the installed uninstall.cmd. Settings are kept by default.
@@ -161,6 +165,7 @@ Run payload\docs\release-test.md on a second PC before calling this release qual
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     "$hash  $name.zip" | Set-Content -LiteralPath ($zip + '.sha256') -Encoding ASCII
     Write-Host "$zip ($((Get-Item -LiteralPath $zip).Length) bytes), SHA256 $hash"
+    New-GlazeSetup -Zip $zip -Certificate $certificate -Version $GlazeVersion
 } finally {
     if ($stage) {
         $stage = Assert-ChildPath $stage $OutputDirectory

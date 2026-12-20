@@ -12,19 +12,19 @@ const STARTERS: [Starter; 4] = [
         name: "Calm",
         line: "Liquid glass, a menu bar and a dock",
         preset: "macos",
-        widgets: &[("clock", [3, 2]), ("weather", [3, 2])],
+        widgets: glaze_widgets::layout::Layout::WELCOME,
     },
     Starter {
         name: "Familiar",
         line: "Fluent, the Windows 11 taskbar",
         preset: "windows11",
-        widgets: &[("clock", [3, 2])],
+        widgets: &[("clock", [6, 4])],
     },
     Starter {
         name: "Bold",
         line: "One UI cards on islands",
         preset: "islands",
-        widgets: &[("clock", [3, 2]), ("system-monitor", [3, 2])],
+        widgets: &[("clock", [6, 4]), ("system-monitor", [6, 4])],
     },
     Starter {
         name: "Quiet",

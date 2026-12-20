@@ -903,6 +903,9 @@ fn save_failures_are_visible_on_the_affected_page_and_clear_after_a_valid_edit()
 fn display_navigation_and_home_shortcuts_do_not_edit_the_desktop() {
     let mut ui = Ui::new().unwrap();
     let mut app = app(&ui, true);
+    app.docs.edit("Split displays", &[crate::docs::Op {
+        doc: DocId::Studio, path: "/split_bars".into(), value: Some(json!(true)),
+    }]).unwrap();
     for page in [Page::Widgets, Page::Bars] {
         super::run(&mut app, Command::Open(page));
         let built = super::build(&app, &mut ui.text);
@@ -985,6 +988,7 @@ fn first_run_stays_in_the_panel_and_finishes_through_its_footer() {
         app.get(DocId::Studio, "/first_run_done"),
         Some(&json!(true))
     );
+    assert_eq!(app.get(DocId::Studio, "/onboarding_revision"), Some(&json!(crate::app::ONBOARDING_REVISION)));
     assert!(
         DocId::ALL
             .into_iter()

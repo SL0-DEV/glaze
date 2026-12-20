@@ -56,9 +56,21 @@ fn shared(path: &str) -> bool {
         || path.starts_with("/performance")
 }
 
-/// Each display edits its own layer; Windows taskbar and pinned apps remain shared.
+fn split(app: &App) -> bool {
+    app.docs.split_bars() && !matches!(app.overlay, Some(crate::app::Overlay::FirstRun { .. }))
+}
+
+fn scope_name(app: &App) -> String {
+    if !split(app) && app.monitors.len() > 1 {
+        "All displays".into()
+    } else {
+        crate::panel::controls::display_name(app, app.nav.display)
+    }
+}
+
+/// Per-display edits are opt-in. Taskbar settings and pins always stay shared.
 pub fn bar_path(app: &App, path: &str) -> String {
-    if !shared(path) && !path.starts_with("/overrides/") {
+    if split(app) && !shared(path) && !path.starts_with("/overrides/") {
         let prefix = format!("/overrides/{}", crate::docs::token(&display_key(app)));
         // Unplugging a second monitor must not redirect edits under an existing
         // device/role override and make the visible controls stop responding.
@@ -447,10 +459,10 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
         "Bars",
         &format!(
             "Top bar and dock · {}",
-            crate::panel::controls::display_name(app, app.nav.display)
+            scope_name(app)
         ),
     );
-    crate::panel::controls::displays(app, b, c);
+    if split(app) { crate::panel::controls::displays(app, b, c); }
     group(b, c, "Desktop bars", |b, c| {
         for (bar, page, label) in [
             (Bar::Top, Page::Top, "Top bar"),
@@ -501,7 +513,16 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
             Action::Panel(Command::Design(None)),
         );
     });
-    display_differences(app, b, c);
+    if app.monitors.len() > 1 || split(app) {
+        group(b, c, "Advanced", |b, c| {
+            row(b, c, Some(glyph::TOGGLES), "Edit displays separately",
+                if split(app) { "On" } else { "Off" },
+                "Off applies each new bar edit to all displays",
+                Some(split(app)),
+                Action::Set(Edit::new(DocId::Studio, "/split_bars", "Edit displays separately"), json!(!split(app))));
+        });
+    }
+    if split(app) { display_differences(app, b, c); }
 }
 
 fn display_differences(app: &App, b: &mut B, c: &mut Col) {
@@ -915,7 +936,7 @@ pub fn designs(app: &App, b: &mut B, c: &mut Col) {
                 Some(Bar::Dock) => "Dock",
                 None => "Top bar and dock",
             },
-            crate::panel::controls::display_name(app, app.nav.display)
+            scope_name(app)
         ),
     );
     // Keep custom backgrounds visible and editable alongside the design cards.
@@ -965,12 +986,11 @@ pub fn design_cards(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>) {
             )
         })
         .collect();
-    crate::panel::choosers::draw(
+    crate::panel::choosers::strips(
         app,
         b,
         c,
         key(("panel-bar-designs", bar)),
-        b.px(if bar == Some(Bar::Top) { 72.0 } else { 196.0 }),
         &choices,
         |b, index, pic| {
             let mut raw = match (index, bar) {
@@ -991,7 +1011,6 @@ pub fn design_cards(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>) {
                 }
             }
             raw["dock"]["pinned"] = bar_value(app, "/dock/pinned").unwrap_or(json!([]));
-            crate::panel::specimens::backdrop(app, b, pic);
             crate::panel::specimens::bars(app, b, pic, &raw, bar);
         },
     );
@@ -1010,10 +1029,10 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         &format!(
             "{} · {}",
             design_name(app, Some(bar)),
-            crate::panel::controls::display_name(app, app.nav.display)
+            scope_name(app)
         ),
     );
-    crate::panel::controls::displays(app, b, c);
+    if split(app) { crate::panel::controls::displays(app, b, c); }
     group(b, c, "", |b, c| {
         let ids: &[&str] = if bar == Bar::Top {
             &["top_enabled", "top_edge", "top_height"]
@@ -2247,6 +2266,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_edits_supersede_only_the_edited_display_fields() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        let old = json!({"dock":{"enabled":true},"overrides":{
+            "secondary":{"dock":{"size":48,"margin":8}},
+            "DISPLAY1":{"dock":{"size":32}}
+        }});
+        app.docs = crate::docs::Docs::fixture(["{}", &old.to_string(), "{}", "{}"]);
+        app.panel = Some(crate::panel::State::default());
+        let path = bar_path(&app, "/dock/size");
+        assert_eq!(path, "/dock/size");
+        app.set(&Edit::new(DocId::Bars, path, "Size"), json!(56));
+        for i in 0..2 {
+            assert_eq!(resolved_for(&app, i)["dock"]["size"].as_f64(), Some(56.0));
+        }
+        assert_eq!(app.get(DocId::Bars, "/overrides/secondary/dock/margin"), Some(&json!(8)));
+        app.run(Action::Undo);
+        assert_eq!(app.docs.doc(DocId::Bars).raw, old);
+    }
+
+    #[test]
     fn dock_visibility_updates_only_legacy_flags_on_selected_display_and_undoes_together() {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = fixture(&ui, json!({"dock":{"autohide":true,"hide_when_maximized":true},
@@ -2328,7 +2368,7 @@ mod tests {
 
     fn fixture(ui: &glaze_ui::Ui, bars: Value) -> App {
         let mut app = crate::goldens::app(true, ui);
-        app.docs = crate::docs::Docs::fixture(["{}", &bars.to_string(), "{}", "{}"]);
+        app.docs = crate::docs::Docs::fixture(["{}", &bars.to_string(), "{}", r#"{"split_bars":true}"#]);
         app.panel = Some(crate::panel::State::default());
         app
     }

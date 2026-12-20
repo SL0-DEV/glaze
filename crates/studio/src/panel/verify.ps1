@@ -89,7 +89,7 @@ if($Fixture){
     [System.IO.File]::WriteAllText((Join-Path $settings 'config.json'),'{"look":{"style":"liquid","material":{"clarity":0.55}},"desktop_menu":{"items":["view","sort","refresh"]}}')
     [System.IO.File]::WriteAllText((Join-Path $settings 'bars.json'),'{"version":1,"top":{"left":["start"],"right":["clock"]}}')
     [System.IO.File]::WriteAllText((Join-Path $settings 'widgets.json'),'{"version":2,"instances":[]}')
-    [System.IO.File]::WriteAllText((Join-Path $settings 'studio.json'),'{"first_run_done":true}')
+    [System.IO.File]::WriteAllText((Join-Path $settings 'studio.json'),'{"onboarding_revision":2}')
     $start.EnvironmentVariables['APPDATA']=$fixtureRoot
 }
 try {

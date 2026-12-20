@@ -291,23 +291,8 @@ impl Widgets {
             .unwrap_or_default();
         if missing && let Some(primary) = monitors.iter().find(|m| m.primary) {
             let grid = grid_for_bars(&layout, primary, &bars);
-            // The first-run default fits the plan's six-widget fixture. Existing layouts are
-            // never reseeded, including an intentionally empty layout.
-            let mut starter = Layout::default();
-            for id in [
-                "clock",
-                "calendar",
-                "now-playing",
-                "weather",
-                "system-monitor",
-                "notes",
-            ] {
-                let size = registry.get(id).expect("builtin").manifest.size.default;
-                if let Some(cell) = edit::vacancy(&grid, size, &starter.instances, &primary.device)
-                {
-                    starter.add(id, &primary.device, cell, size);
-                }
-            }
+            // Leave the icon columns and wallpaper center open. Never reseed a saved layout.
+            let starter = Layout::starter(&primary.device, grid.cols, grid.rows, Layout::WELCOME);
             starter.save(&path)?;
             layout = starter;
         }
@@ -522,9 +507,11 @@ impl Widgets {
             },
             WM_BOUNDS => {
                 if let Ok(bars) = bars_config::path().and_then(|p| BarsConfig::load(&p)) {
+                    let changed = self.monitors.iter().any(|m| usable_for(m, &self.bars) != usable_for(m, &bars));
+                    self.bars = bars;
+                    if !changed { return; }
                     self.cancel_drag();
                     self.settling.clear();
-                    self.bars = bars;
                     self.monitors = monitor_infos();
                     self.edit_geometry_dirty = true;
                     self.reconcile_needed = true;

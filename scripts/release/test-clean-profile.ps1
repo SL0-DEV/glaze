@@ -88,7 +88,7 @@ try {
     }
 
     # No activation means Studio skips its full-desktop onboarding Session (no other windows move).
-    $studio = Start-Owned 'glaze-studio' @('--no-activate','--onboarding')
+    $studio = Start-Owned 'glaze-studio' @('--no-activate')
     Wait-Until { $studio.Refresh(); $studio.HasExited -or $studio.MainWindowHandle -ne 0 } 45 'Studio created no window.'
     if ($studio.HasExited) { throw "Studio exited: $($studio.ExitCode)" }
     Start-Sleep -Seconds 2

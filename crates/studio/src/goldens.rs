@@ -257,10 +257,7 @@ fn window_hover_and_card_clicks_keep_previews_transient_and_undoable() {
     for (page, name, action) in [
         (Page::Look, "solid", Action::SetStyle(Some(glaze_config::look::Style::Solid))),
         (Page::Look, "mono", Action::SetStyle(Some(glaze_config::look::Style::Mono))),
-        (Page::BarDesign, "bar-preset", Action::Set(
-            crate::actions::Edit::new(crate::docs::DocId::Studio, "/panel/bar-preset", "Bar design"),
-            serde_json::json!("islands"),
-        )),
+        (Page::BarDesign, "bar-preset", Action::Preset("islands")),
     ] {
         let mut app = window_app(true, &ui, (1280, 800));
         app.run(Action::Panel(Command::Open(page)));

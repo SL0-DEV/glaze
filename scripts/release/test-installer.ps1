@@ -36,7 +36,19 @@ if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::T
     throw 'Installer overwrote malformed user data.'
 }
 Write-Host 'PASS malformed configuration kept byte for byte'
-Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } 'existing installation'
+Set-Content -LiteralPath "$install\local-test.txt" -Value 'local file'
+& "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
+if ((Get-Content -LiteralPath "$install\local-test.txt") -ne 'local file' -or
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
+    throw 'In-place repair did not preserve data.'
+}
+$record = Read-InstallState $install
+$record.version = '99.0.0'
+$record | ConvertTo-Json | Set-Content -LiteralPath "$install\glaze-install.json" -Encoding UTF8
+Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } 'downgrade'
+$record.version = $GlazeVersion
+$record | ConvertTo-Json | Set-Content -LiteralPath "$install\glaze-install.json" -Encoding UTF8
+Write-Host 'PASS in-place repair preserved settings and local files'
 # Exercise the same partial update as live.ps1, entirely inside this fixture.
 . "$PSScriptRoot\local-update.ps1"
 $build = Join-Path $TestRoot 'build'

@@ -860,10 +860,8 @@ pub(crate) fn face(
         }
     }
     let appearance = glaze_widgets::look::json_of(&resolved_appearance);
-    if !standalone && resolved_appearance.surface != Some(glaze_theme::Surface::None) {
-        b.fill(pic, b.px(radius::CONTROL), b.p.well);
-    } else if !standalone {
-        // Context belongs to the desktop; the widget itself keeps its background absent.
+    if !standalone {
+        // Show the desktop around each face so its shape and transparency are visible.
         if let Some(image) = crate::panel::specimens::wallpaper(app) {
             crate::stage::image_round(b, pic, &image, 1.0, b.px(8.0));
         } else {
@@ -1079,7 +1077,9 @@ pub(crate) fn face(
             list.ops = crate::stage::offset(&list.ops, -pad, -pad).collect();
             (width - 2 * pad as u32, height - 2 * pad as u32)
         } else { (width, height) };
-        let scale = (pic.width() / width as f32).min(pic.height() / height as f32);
+        let inset = if standalone { 0.0 } else { (pic.height() * 0.085).min(b.px(16.0)) };
+        let scale = ((pic.width() - 2.0 * inset) / width as f32)
+            .min((pic.height() - 2.0 * inset) / height as f32);
         for op in &mut list.ops {
             if let glaze_ui::Op::Image { rect, image, opacity, source } = op
                 && rect.left.abs() < 0.5 && rect.top.abs() < 0.5

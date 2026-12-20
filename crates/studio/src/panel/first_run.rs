@@ -81,11 +81,13 @@ fn finish(app: &mut App) {
     app.panel.as_ref().unwrap().first_run.borrow_mut().take();
     app.apply(
         "First run",
-        vec![Op {
-            doc: DocId::Studio,
-            path: "/first_run_done".into(),
-            value: Some(serde_json::json!(true)),
-        }],
+        vec![
+            Op { doc: DocId::Studio, path: "/first_run_done".into(), value: Some(true.into()) },
+            Op {
+                doc: DocId::Studio, path: "/onboarding_revision".into(),
+                value: Some(crate::app::ONBOARDING_REVISION.into()),
+            },
+        ],
     );
 }
 
@@ -153,7 +155,7 @@ fn write_choice(app: &mut App, starter: Option<usize>, taskbar: usize) {
     let mut edits = vec![op(
         DocId::Bars,
         "/taskbar/mode".into(),
-        Some(json!(if taskbar == 1 { "keep" } else { "hide" })),
+        Some(json!(if taskbar == 0 { "hide" } else { "keep" })),
     )];
     let picked = starter.and_then(|index| Some((index, crate::editing::first_run::panel_starter(index)?)));
     if let Some((index, (preset, widgets))) = picked {
@@ -162,19 +164,17 @@ fn write_choice(app: &mut App, starter: Option<usize>, taskbar: usize) {
         for bar in ["top", "dock"] {
             edits.push(op(DocId::Bars, format!("/{bar}/design"), None));
         }
-        if taskbar != 2 {
-            let monitor = app.display().map_or("", |display| display.device.as_str());
-            let mut row = 0;
-            let instances: Vec<_> = widgets
-                .iter()
-                .enumerate()
-                .map(|(i, (widget, size))| {
-                    let instance = json!({"instance":format!("{widget}-{}", i+1),"widget":widget,"monitor":monitor,"cell":[20,row],"size":size});
-                    row += size[1];
-                    instance
-                })
-                .collect();
-            edits.push(op(DocId::Widgets, "/instances".into(), Some(json!(instances))));
+        // Only replace an untouched starter. A returning user's custom placements stay put.
+        use glaze_widgets::layout::Layout;
+        if taskbar != 2
+            && let Some(monitor) = app.monitors.iter().find(|m| m.primary).or_else(|| app.display())
+            && let Ok(existing) = Layout::parse(&docs[2].to_string())
+        {
+            let grid = crate::stage::grid_for(&existing, monitor);
+            let starter = |items: &[(&str, [u32; 2])]| Layout::starter(&monitor.device, grid.cols, grid.rows, items);
+            if existing.instances.is_empty() || existing == starter(Layout::WELCOME) {
+                edits.push(op(DocId::Widgets, "/instances".into(), Some(json!(starter(widgets).instances))));
+            }
         }
     }
     if taskbar == 2 {
@@ -184,7 +184,7 @@ fn write_choice(app: &mut App, starter: Option<usize>, taskbar: usize) {
     for bar in ["top", "dock"] {
         let enabled = if taskbar != 0 {
             Some(json!(false))
-        } else if bar == "dock" && matches!(preset, Some("macos" | "islands")) {
+        } else if bar == "dock" && matches!(preset, None | Some("macos" | "islands")) {
             Some(json!(true))
         } else {
             None
@@ -240,11 +240,11 @@ fn contents(index: usize, taskbar: usize) -> String {
     )
 }
 
-/// A starter's picture: its material, shown as one readable widget over your wallpaper.
 fn starter_preview(app: &App, b: &mut B, index: usize, rect: Rect) {
     use glaze_config::look::Style;
-    let style = [Style::Liquid, Style::Fluent, Style::Oneui, Style::Mono][index.min(3)];
-    super::specimens::material(app, b, rect, style);
+    let Some((preset, widgets)) = crate::editing::first_run::panel_starter(index) else { return };
+    let style = [Style::Liquid, Style::Fluent, Style::Oneui, Style::Mono][index];
+    super::specimens::desktop_card(app, b, rect, preset, widgets, style, current(app).2 == 0);
 }
 
 fn current(app: &App) -> (u8, Option<usize>, usize) {
@@ -357,9 +357,9 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
         WELCOME => {}
         TASKBAR => group(b, c, "", |b, c| {
             for (i, (icon, label, caption)) in [
-                (glyph::BARS, "Use Glaze's bars", "A top bar and dock · Windows' taskbar hides"),
+                (glyph::BARS, "Use Glaze's bars", "Replace the Windows taskbar on all displays"),
                 (glyph::APP, "Keep Windows' taskbar", "Add widgets to your Windows desktop"),
-                (glyph::WALLPAPERS, "Just the wallpaper", "No bars or widgets"),
+                (glyph::WALLPAPERS, "Just the wallpaper", "Remove widgets and keep the Windows taskbar"),
             ]
             .into_iter()
             .enumerate()
@@ -582,7 +582,7 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
             }
         }
         1 => super::specimens::material(app, b, pic, glaze_config::look::Style::Liquid),
-        _ => bars_sketch(app, b, pic),
+        _ => super::specimens::desktop_card(app, b, pic, "macos", &[], glaze_config::look::Style::Liquid, true),
     });
     if alpha < 1.0 {
         let ops = b.list.ops.split_off(start);
@@ -595,37 +595,6 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     let line_h = super::controls::height(b, 22.0);
     text(b, Rect::new(r.left, top, r.width(), line_h), name, 15.0, 600, b.p.ink1.with_alpha(alpha), Align::Start);
     text(b, Rect::new(r.left, top + line_h, r.width(), line_h), line, 13.0, 400, b.p.ink3.with_alpha(alpha), Align::Start);
-}
-
-/// A wallpaper with a plain top bar and dock over it: large, simple shapes, nothing tiny.
-fn bars_sketch(app: &App, b: &mut B, pic: Rect) {
-    let shown = wallpapers(app);
-    if let Some(i) = ["rain-city", "snow-city"]
-        .iter()
-        .find_map(|id| shown.iter().copied().find(|&i| app.library.items[i].id == *id))
-        .or(shown.first().copied())
-    {
-        photo(app, b, pic, i);
-    }
-    let glass = glaze_ui::Rgba::new(0.06, 0.07, 0.10, 0.55);
-    let bar = Rect::new(pic.left, pic.top, pic.width(), pic.height() * 0.09);
-    b.fill(bar, 0.0, glass);
-    let dot = bar.height() * 0.32;
-    for (i, x) in [0.04, 0.88, 0.93].into_iter().enumerate() {
-        let w = if i == 0 { dot * 3.0 } else { dot };
-        b.fill(Rect::new(pic.left + pic.width() * x, bar.top + (bar.height() - dot) / 2.0, w, dot), dot / 2.0, glaze_ui::Rgba::new(1.0, 1.0, 1.0, 0.8));
-    }
-    let tile = pic.height() * 0.11;
-    let gap = tile * 0.35;
-    let count = 6.0;
-    let dock_w = count * tile + (count + 1.0) * gap;
-    let dock = Rect::new(pic.left + (pic.width() - dock_w) / 2.0, pic.bottom - tile - gap * 3.0, dock_w, tile + gap * 2.0);
-    b.fill(dock, dock.height() * 0.35, glass);
-    for i in 0..count as usize {
-        let r = Rect::new(dock.left + gap + i as f32 * (tile + gap), dock.top + gap, tile, tile);
-        let shade = [0.95, 0.75, 0.85, 0.65, 0.9, 0.7][i];
-        b.fill(r, tile * 0.25, glaze_ui::Rgba::new(shade, shade, shade, 0.9));
-    }
 }
 
 fn welcome(app: &App, b: &mut B, full: Rect, t: f32) {

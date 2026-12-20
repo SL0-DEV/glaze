@@ -134,7 +134,6 @@ pub fn claim_raster(app: &App) -> bool {
 }
 
 /// Each choice has a readable picture; hover/focus previews on the real desktop.
-/// Keep the height argument for existing callers; cards share a 16:9 picture area.
 pub fn draw(
     app: &App,
     b: &mut B,
@@ -144,7 +143,18 @@ pub fn draw(
     choices: &[(&str, bool, Action)],
     picture: impl FnMut(&mut B, Option<usize>, Rect),
 ) -> Option<usize> {
-    cards(app, b, c, id, None, choices, picture)
+    cards(app, b, c, id, None, choices, false, picture)
+}
+
+pub fn strips(
+    app: &App,
+    b: &mut B,
+    c: &mut Col,
+    id: Key,
+    choices: &[(&str, bool, Action)],
+    picture: impl FnMut(&mut B, Option<usize>, Rect),
+) -> Option<usize> {
+    cards(app, b, c, id, None, choices, true, picture)
 }
 
 /// Compact material cards reserve a permanent caption, so hover changes no layout.
@@ -157,7 +167,7 @@ pub fn captioned(
     captions: &[&str],
     picture: impl FnMut(&mut B, Option<usize>, Rect),
 ) -> Option<usize> {
-    cards(app, b, c, id, Some(captions), choices, picture)
+    cards(app, b, c, id, Some(captions), choices, false, picture)
 }
 
 /// History rows share the cards' pointer/focus arbitration and preview debounce.
@@ -201,17 +211,19 @@ struct Metrics {
     row_height: f32,
 }
 
-fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option<&[&str]>) -> Metrics {
-    let columns = if b.t.text_scale > 1.0 || w < b.px(252.0) {
+fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option<&[&str]>, strip: bool) -> Metrics {
+    let columns = if b.t.text_scale > 1.0 || w < b.px(if strip { 514.0 } else { 290.0 }) {
         1
-    } else if w >= b.px(500.0) {
+    } else if w >= b.px(if strip { 800.0 } else { 670.0 }) {
         3
     } else {
         2
     };
     let gap = b.px(10.0);
     let width = (w - (columns - 1) as f32 * gap) / columns as f32;
-    let picture_height = if captions.is_some() {
+    let picture_height = if strip {
+        (width * 0.38).clamp(b.px(88.0), b.px(158.0))
+    } else if captions.is_some() {
         (width * 10.0 / 16.0).max(b.px(72.0))
     } else {
         width * 9.0 / 16.0
@@ -225,7 +237,7 @@ fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option
         .max(1);
     let label_height = height(b, 22.0 * label_lines as f32);
     let caption_font = super::controls::font(b, 11.0, 400);
-    let caption_lines = captions.map_or(1, |captions| {
+    let caption_lines = captions.map_or(usize::from(!strip), |captions| {
         captions
             .iter()
             .map(|caption| b.text.lines(caption, &caption_font, width - b.px(16.0), 2).len())
@@ -238,7 +250,7 @@ fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option
         + b.px(12.0)
         + label_height
         + height(b, 17.0 * caption_lines as f32)
-        + b.px(8.0)
+        + b.px(if strip { 2.0 } else { 8.0 })
         + gap;
     Metrics { columns, width, picture_height, label_height, row_height }
 }
@@ -250,13 +262,14 @@ fn cards(
     id: Key,
     captions: Option<&[&str]>,
     choices: &[(&str, bool, Action)],
+    strip: bool,
     mut picture: impl FnMut(&mut B, Option<usize>, Rect),
 ) -> Option<usize> {
     if choices.is_empty() {
         return None;
     }
     let Metrics { columns, width, picture_height, label_height, row_height } =
-        metrics(b, c.w, choices, captions);
+        metrics(b, c.w, choices, captions, strip);
     app.panel
         .as_ref()
         .unwrap()
@@ -365,7 +378,9 @@ fn cards(
                     }
                 }
                 if hovered && index < choices.len() {
-                    if captions.is_none() {
+                    if strip && label.width() - b.measure(name, &title_font).0 > height(b, 100.0) {
+                        text(b, label, "Previewing", 11.0, 400, b.p.ink2, Align::End);
+                    } else if !strip && captions.is_none() {
                         text(
                             b,
                             Rect::new(
@@ -489,7 +504,7 @@ fn popover(
     let pad = b.px(14.0);
     let header = height(b, 36.0);
     let inner_w = anchor.width() - pad * 2.0;
-    let metrics = metrics(b, inner_w, choices, None);
+    let metrics = metrics(b, inner_w, choices, None, false);
     let count = choices.len() + usize::from(!choices.iter().any(|(_, selected, _)| *selected));
     let cards_h = count.div_ceil(metrics.columns) as f32 * metrics.row_height + b.px(6.0);
     // The last row's gap below the cards is the popover's bottom padding.

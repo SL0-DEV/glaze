@@ -531,7 +531,7 @@ fn choice_documents(app: &App, action: &Action) -> Option<Vec<wire::PreviewDocum
     let mut after = before.clone();
     for operation in &ops {
         let (_, raw) = after.iter_mut().find(|(id, _)| *id == operation.doc)?;
-        crate::docs::apply_op(raw, operation);
+        app.docs.apply_edit(raw, operation);
     }
     // Use the owning parsers before sending; an incomplete/invalid face never reaches the host.
     for ((id, old), (_, new)) in before.iter().zip(&after) {
@@ -1341,6 +1341,9 @@ mod tests {
     fn bar_choices_preview_each_display_without_changing_its_neighbors() {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
+        app.docs.edit("Split displays", &[Op {
+            doc: DocId::Studio, path: "/split_bars".into(), value: Some(serde_json::json!(true)),
+        }]).unwrap();
         if let Some(first) = app.monitors.first().cloned() {
             let mut second = first;
             second.device = r"\\.\DISPLAY2".into();

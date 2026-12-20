@@ -391,12 +391,14 @@ impl Shell {
         }
         at = wakes.spent("integrations", at);
         let mut config_changed = false;
+        let mut bars_changed = false;
         loop {
             if let Some(msg) = inbox::next() {
                 if let Some(widgets) = &mut self.widgets {
                     widgets.handle(ui, msg);
                 }
                 match msg.message {
+                    inbox::WM_BARS => bars_changed = true,
                     WM_CONFIG | WM_PALETTE => {
                         config_changed = true;
                         self.bars.config_changed();
@@ -451,6 +453,8 @@ impl Shell {
         // The menu's look follows the theme and its palette, so both count.
         if config_changed {
             self.follow_config(ui);
+        }
+        if config_changed || bars_changed {
             self.flyouts.config_changed(ui, self.inbox);
         }
         at

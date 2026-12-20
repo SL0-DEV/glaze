@@ -67,6 +67,7 @@ const ID_ICONS_SMALL: usize = 14;
 const ID_DESKTOP_MENU: usize = 15;
 const ID_CLASSIC_MENU: usize = 16;
 const ID_OVERLAY_WIDGETS: usize = 17;
+const ID_CHECK_UPDATES: usize = 18;
 /// Theme `i` in the Themes submenu has id `ID_THEME + i`.
 const ID_THEME: usize = 100;
 
@@ -304,6 +305,7 @@ enum Command {
     TogglePause,
     SetTheme(String),
     OpenStudio,
+    CheckUpdates,
     RestartWallpaper,
     EditWidgets,
     ToggleOverlay,
@@ -325,6 +327,7 @@ fn decode(id: usize, themes: &[String]) -> Option<Command> {
     match id {
         ID_PAUSE => Some(Command::TogglePause),
         ID_STUDIO => Some(Command::OpenStudio),
+        ID_CHECK_UPDATES => Some(Command::CheckUpdates),
         ID_RESTART => Some(Command::RestartWallpaper),
         ID_QUIT => Some(Command::Quit),
         ID_EDIT_WIDGETS => Some(Command::EditWidgets),
@@ -454,6 +457,9 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         );
         append(menu, MF_POPUP, desktop_menu.0 as usize, "Desktop");
         append(menu, MF_STRING | studio_flags, ID_STUDIO, "Open Studio");
+        if crate::updater().is_some() {
+            append(menu, MF_STRING, ID_CHECK_UPDATES, "Check for updates");
+        }
         append(menu, MF_STRING, ID_RESTART, "Restart wallpaper");
         append(menu, MF_SEPARATOR, 0, "");
         append(menu, MF_STRING, ID_QUIT, "Quit");
@@ -503,6 +509,7 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
                 log::error!("could not start {}: {e}", path.display());
             }
         }
+        Some(Command::CheckUpdates) => crate::check_for_updates(false),
         Some(Command::RestartWallpaper) => {
             // SAFETY: posting to the supervisor loop's thread, which is this one.
             let _ = unsafe {

@@ -188,7 +188,7 @@ impl App {
         app.panel.as_mut().unwrap().windowed = !docked;
         app.nav.display = app.monitors.iter().position(|m| m.primary).unwrap_or(0);
         app.system.gpus();
-        if first_run_due(&app.docs) {
+        if !docked && first_run_due(&app.docs) {
             app.panel.as_mut().unwrap().page = crate::panel::Page::FirstRun;
             app.overlay = Some(Overlay::FirstRun { step: 0, starter: None, taskbar: 0 });
         }
@@ -1625,13 +1625,26 @@ pub fn theme_name(docs: &Docs) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// First run: no settings of any kind yet, and Studio hasn't finished it.
+/// Advance only when an existing installation needs to see a new setup flow.
+pub(crate) const ONBOARDING_REVISION: u64 = 2;
+
 fn first_run_due(docs: &Docs) -> bool {
-    let done = docs.get(DocId::Studio, "/first_run_done").and_then(Value::as_bool) == Some(true);
-    let fresh = DocId::ALL[..3]
-        .iter()
-        .all(|id| docs.doc(*id).path.as_ref().is_none_or(|p| !p.exists()));
-    !done && fresh
+    docs.get(DocId::Studio, "/onboarding_revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) < ONBOARDING_REVISION
+}
+
+#[test]
+fn onboarding_runs_once_for_new_and_legacy_installs() {
+    for studio in ["{}", r#"{"first_run_done":true}"#] {
+        let mut docs = Docs::fixture(["{}", r#"{"preset":"macos"}"#, "{}", studio]);
+        assert!(first_run_due(&docs));
+        docs.edit("Setup", &[Op {
+            doc: DocId::Studio, path: "/onboarding_revision".into(),
+            value: Some(Value::from(ONBOARDING_REVISION)),
+        }]).unwrap();
+        assert!(!first_run_due(&docs));
+    }
 }
 
 impl Setting {

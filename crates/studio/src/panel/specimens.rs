@@ -27,16 +27,22 @@ pub(super) fn draw_picture(b: &mut B, drawing: &Drawing, target: Rect) {
 
 /// Keep only a page's small previews; large libraries must not grow the panel's footprint.
 pub fn remember(app: &App, key: String, image: &Arc<Image>) {
-    if image.pixels.len() > 2 << 20 {
+    // The Windows editor keeps a full-size backdrop and the glass pass beside
+    // its thumbnails. Clearing them together on every pointer move stalls edits.
+    const BUDGET: usize = 12 << 20;
+    if image.pixels.len() > BUDGET {
         return;
     }
     let state = app.panel.as_ref().unwrap();
     state.chooser.borrow_mut().image_live.insert(key.clone());
     let mut cache = state.specimens.borrow_mut();
     let bytes: usize = cache.values().map(|image| image.pixels.len()).sum();
-    if cache.len() >= 48 || bytes + image.pixels.len() > 2 << 20 {
-        cache.clear();
-        state.reclaim_heap.set(true);
+    if cache.len() >= 48 || bytes + image.pixels.len() > BUDGET {
+        let chooser = state.chooser.borrow();
+        cache.retain(|key, _| chooser.image_live.contains(key));
+        if cache.len() >= 48 || cache.values().map(|i| i.pixels.len()).sum::<usize>() + image.pixels.len() > BUDGET {
+            return;
+        }
     }
     cache.insert(key, image.clone());
 }
@@ -403,50 +409,17 @@ fn material_backdrop_from(app: &App, size: (u32, u32), source: Option<Arc<Image>
     let (width, height) = (size.0.max(1) as usize, size.1.max(1) as usize);
     let pixels = if let Some(source) = source {
         let aspect = width as f32 / height as f32;
-        let sw = (source.width as f32 * 0.46).min(source.height as f32 * aspect);
+        // Keep the same horizon as the desktop. Enlarging a bright corner of an
+        // already reduced poster lost the detail behind glass and washed out text.
+        let sw = (source.width as f32).min(source.height as f32 * aspect);
         let sh = sw / aspect;
-        let mut best = (f32::MIN, 0.0, 0.0);
-        for row in 0..4 {
-            for col in 0..4 {
-                let x = (source.width as f32 - sw) * col as f32 / 3.0;
-                let y = (source.height as f32 - sh) * row as f32 / 3.0;
-                let mut sum = 0.0;
-                let mut squares = 0.0;
-                for j in 0..12 {
-                    for i in 0..12 {
-                        let sx = (x + i as f32 * sw / 12.0) as usize;
-                        let sy = (y + j as f32 * sh / 12.0) as usize;
-                        let at = (sy.min(source.height as usize - 1) * source.width as usize
-                            + sx.min(source.width as usize - 1))
-                            * 4;
-                        let light = (source.pixels[at] as f32
-                            + source.pixels[at + 1] as f32
-                            + source.pixels[at + 2] as f32)
-                            / 765.0;
-                        sum += light;
-                        squares += light * light;
-                    }
-                }
-                let mean = sum / 144.0;
-                let score = mean * 0.45 + (squares / 144.0 - mean * mean) * 5.0;
-                if score > best.0 {
-                    best = (score, x, y);
-                }
-            }
-        }
-        let mut pixels = area_crop(&source, Rect::new(best.1, best.2, sw, sh), size).pixels;
-        // Expose a dim wallpaper crop so clear glass and opaque plates remain comparable.
-        let mean = pixels
-            .chunks_exact(4)
-            .map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 765.0)
-            .sum::<f32>() / (width * height) as f32;
-        let lift = ((0.52 - mean) / (1.0 - mean).max(0.01)).clamp(0.0, 0.3);
-        for pixel in pixels.chunks_exact_mut(4) {
-            for channel in &mut pixel[..3] {
-                *channel = (*channel as f32 * (1.0 - lift) + 255.0 * lift).round() as u8;
-            }
-        }
-        pixels
+        let crop = Rect::new(
+            (source.width as f32 - sw) / 2.0,
+            (source.height as f32 - sh) / 2.0,
+            sw,
+            sh,
+        );
+        area_crop(&source, crop, size).pixels
     } else {
         // Neutral context makes the material legible without suggesting a different wallpaper.
         let mut pixels = vec![255; width * height * 4];
@@ -578,9 +551,6 @@ impl MaterialSample {
 /// editor; choice pictures stay comparable even after the current style has been tuned.
 pub fn material(app: &App, b: &mut B, r: Rect, style: Style) {
     material_sample(app, b, r, MaterialSample::defaults(app, style), None);
-    let track = Rect::new(r.left + r.width() * 0.17, r.bottom - r.height() * 0.19, r.width() * 0.54, b.px(3.0));
-    b.fill(track, b.px(2.0), highlight_color(app).with_alpha(0.22));
-    b.fill(Rect::new(track.left, track.top, track.width() * 0.65, track.height()), b.px(2.0), highlight_color(app));
 }
 
 /// The same explicit highlight as the shell; automatic follows the wallpaper palette.
@@ -753,23 +723,7 @@ pub fn material_sample(
     );
     let content_start = b.list.ops.len();
     if let Some(widget) = app.registry.get("weather") {
-        let instance = glaze_widgets::layout::Instance {
-            instance: "style-weather".into(),
-            widget: "weather".into(),
-            monitor: String::new(),
-            cell: [0, 0],
-            size: [3, 2],
-            settings: Default::default(),
-            appearance: glaze_theme::Appearance {
-                surface: Some(glaze_theme::Surface::None),
-                text: Some(if desktop_dark(app) {
-                    glaze_theme::TextTone::Light
-                } else {
-                    glaze_theme::TextTone::Dark
-                }),
-                ..Default::default()
-            },
-        };
+        let instance = preview_widget(app, "weather", [3, 2]);
         super::editors::widgets::face(app, b, &instance, &widget.manifest, "", "", surface);
     }
     let content = b.list.ops.split_off(content_start);
@@ -993,19 +947,43 @@ fn window_at(app: &App, b: &mut B, r: Rect, look: Option<usize>, thumbnail: bool
         win.width() - 20.0 * scale,
         (win.bottom - caption.bottom - 16.0 * scale).max(1.0),
     );
-    let sidebar = Rect::new(body.left, body.top, body.width() * 0.25, body.height());
-    b.fill(sidebar, 3.0 * scale, ink.with_alpha(0.08));
-    for n in 0..3 {
-        b.fill(
-            Rect::new(
-                win.left + win.width() * 0.36,
-                body.top + body.height() * (0.12 + n as f32 * 0.28),
-                win.width() * (0.5 - n as f32 * 0.08),
-                (body.height() * 0.08).max(1.0),
-            ),
-            1.5 * scale,
-            ink.with_alpha(if look == 2 { 0.75 } else { 0.35 }),
-        );
+    use crate::theme::glyph;
+    let rail = if thumbnail { 25.0 } else { 138.0 } * scale;
+    let sidebar = Rect::new(body.left, body.top, rail, body.height());
+    b.fill(sidebar, 6.0 * scale, ink.with_alpha(0.06));
+    let row_h = (sidebar.height() / 3.0).min(36.0 * scale);
+    for (i, (symbol, title)) in [
+        (glyph::HOME, "Home"),
+        (glyph::CLOCK, "Recent"),
+        (glyph::STAR, "Favorites"),
+    ].into_iter().enumerate() {
+        let row = Rect::new(sidebar.left, sidebar.top + row_h * i as f32, rail, row_h);
+        if i == 0 {
+            b.fill(row, 5.0 * scale, ink.with_alpha(0.12));
+        }
+        let icon_w = if thumbnail { rail } else { row_h };
+        if row_h >= b.px(12.0) {
+            b.icon(Rect::new(row.left, row.top, icon_w, row_h), symbol, 14.0 * scale / b.s, ink);
+        }
+        if !thumbnail {
+            text(b, Rect::new(row.left + icon_w, row.top, rail - icon_w, row_h),
+                title, 13.0, 500, ink, Align::Start);
+        }
+    }
+    let gap = 10.0 * scale;
+    let area = Rect::new(sidebar.right + gap, body.top, body.width() - rail - gap, body.height());
+    let row_h = (area.height() / 3.0).min(50.0 * scale);
+    for (i, label) in ["Documents", "Pictures", "Music"].into_iter().enumerate() {
+        let row = Rect::new(area.left, area.top + row_h * i as f32, area.width(), row_h);
+        let icon = Rect::new(row.left, row.top, row_h, row_h);
+        let size = row_h * 0.60;
+        let folder = Rect::new(icon.left + row_h * 0.20, icon.top + row_h * 0.29, size, size * 0.73);
+        b.fill(Rect::new(folder.left, folder.top - size * 0.11, size * 0.49, size * 0.3),
+            size * 0.1, hex(0xf9ae33));
+        b.fill(folder, size * 0.1, hex(0xffcf5c));
+        b.fill(Rect::new(folder.left, folder.top, size, size * 0.14), size * 0.04, hex(0xffe7a6));
+        text(b, Rect::new(icon.right, row.top, row.width() - row_h, row_h),
+            label, if thumbnail { 12.0 * scale / b.s } else { 14.0 }, 500, ink, Align::Start);
     }
     let content = b.list.ops.split_off(content_start);
     b.list.ops.push(glaze_ui::Op::Clipped {
@@ -1047,26 +1025,67 @@ pub fn bars(
     raw: &serde_json::Value,
     only: Option<crate::actions::Bar>,
 ) {
-    // A bar strip, rather than a whole monitor: modules and the silhouette remain readable.
-    let width = 400;
-    let height = match only {
-        Some(crate::actions::Bar::Top) => 100,
-        Some(crate::actions::Bar::Dock) => 140,
-        None => 250,
-    };
-    let mut specimen = raw.clone();
-    if only != Some(crate::actions::Bar::Top) {
-        specimen["dock"]["enabled"] = serde_json::json!(true);
+    backdrop(app, b, rect);
+    let width = if only.is_some() { 330 } else { 380 };
+    bars_at(app, b, rect, raw, only, (width, 140), true);
+}
+
+fn preview_widget(app: &App, name: &str, size: [u32; 2]) -> glaze_widgets::layout::Instance {
+    glaze_widgets::layout::Instance {
+        instance: format!("style-{name}"),
+        widget: name.into(),
+        monitor: String::new(),
+        cell: [0, 0],
+        size,
+        settings: Default::default(),
+        appearance: glaze_theme::Appearance {
+            surface: Some(glaze_theme::Surface::None),
+            text: Some(if desktop_dark(app) {
+                glaze_theme::TextTone::Light
+            } else {
+                glaze_theme::TextTone::Dark
+            }),
+            ..Default::default()
+        },
     }
-    let background = material_backdrop(
-        app,
-        (
-            rect.width().ceil().max(1.0) as u32,
-            rect.height().ceil().max(1.0) as u32,
-        ),
-    );
-    crate::stage::image_round(b, rect, &background, 1.0, b.px(6.0));
-    bars_at(app, b, rect, &specimen, only, (width, height), true);
+}
+
+/// Compose the same bar preset and starter column that first run applies.
+pub(super) fn desktop_card(
+    app: &App,
+    b: &mut B,
+    rect: Rect,
+    preset: &str,
+    widgets: &[(&str, [u32; 2])],
+    style: Style,
+    show_bars: bool,
+) {
+    backdrop(app, b, rect);
+    let scale = rect.width() / 520.0;
+    let height = (rect.height() / scale).round() as u32;
+    if show_bars {
+        let mut raw = serde_json::json!({"preset":preset});
+        if matches!(preset, "macos" | "islands") {
+            raw["dock"]["enabled"] = true.into();
+        }
+        raw["dock"]["pinned"] = super::editors::bar_value(app, "/dock/pinned").unwrap_or(serde_json::json!([]));
+        bars_at(app, b, rect, &raw, None, (520, height), false);
+    }
+    let sample = MaterialSample::defaults(app, style);
+    let top = if show_bars && preset != "windows11" { 48.0 } else { 20.0 };
+    let bottom = if show_bars { 92.0 } else { 20.0 };
+    let h = ((height as f32 - top - bottom - 8.0) / widgets.len().max(1) as f32)
+        .clamp(42.0, 112.0) * scale;
+    for (i, &(name, size)) in widgets.iter().enumerate() {
+        let Some(widget) = app.registry.get(name) else { continue };
+        let w = h * size[0] as f32 / size[1].max(1) as f32;
+        let tile = Rect::new(rect.right - w - 18.0 * scale,
+            rect.top + top * scale + i as f32 * (h + 8.0 * scale), w, h);
+        b.fill(tile, (sample.radius * w / 300.0).min(h * 0.28),
+            sample.tint.with_alpha((1.0 - sample.clarity).max(0.68)));
+        let instance = preview_widget(app, name, size);
+        super::editors::widgets::face(app, b, &instance, &widget.manifest, "", "", tile);
+    }
 }
 
 fn bars_at(
@@ -1080,15 +1099,30 @@ fn bars_at(
 ) {
     use glaze_shell::preview::bars as shell;
     use glaze_ui::{DisplayList, Op};
-    let compact = size.0 <= 560;
+    let mut specimen = raw.clone();
+    // A single-bar chooser still needs to show the design when that bar is off.
+    if let Some(bar) = only {
+        specimen[bar.key()]["enabled"] = true.into();
+    }
+    if only != Some(crate::actions::Bar::Top) {
+        let mut pins = specimen["dock"]["pinned"].take().as_array().cloned().unwrap_or_default();
+        // Sample slots stay in this picture, even if the real dock is empty.
+        while pins.len() < 4 {
+            let index = pins.len();
+            pins.push(serde_json::json!({"path":format!("preview:{index}"),"name":format!("Sample {index}")}));
+        }
+        pins.truncate(4);
+        specimen["dock"]["pinned"] = pins.into();
+    }
+    let raw = &specimen;
     let icon_stamp: Vec<_> = raw
         .pointer("/dock/pinned")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|_| only != Some(crate::actions::Bar::Top))
-        .take(if compact { 4 } else { 8 })
         .filter_map(|pin| pin["path"].as_str())
+        .filter(|path| !path.starts_with("preview:"))
         .map(|path| {
             super::icons::image(app, path)
                 .as_ref()
@@ -1111,10 +1145,10 @@ fn bars_at(
             return None;
         }
         let mut config = glaze_bars::BarsConfig::parse(&raw.to_string()).ok()?;
-        config.resolve(shell::default_pins);
+        config.resolve(Vec::new);
         let desktop = desktop.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         let skin = skin.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-        if compact {
+        {
             // Keep the design's native geometry with a small, plausible set of modules.
             // A monitor's entire status area cannot fit in a 200-DIP choice card.
             use glaze_bars::config::{Module, ModuleRef};
@@ -1141,6 +1175,11 @@ fn bars_at(
             });
             config.dock.clock.format = Some("HH:mm".into());
             config.dock.titles = false;
+            if config.dock.style == glaze_bars::config::DockStyle::Taskbar && strip {
+                // Leave the status area its own space even on centered taskbars.
+                config.dock.pinned.as_mut()?.truncate(3);
+                config.dock.right.retain(|module| matches!(module, ModuleRef::Builtin(Module::Clock)));
+            }
         }
         let mut ui = super::measure::raster_ui(app)?;
         ui.text.clear_cache();
@@ -1222,7 +1261,7 @@ fn bars_at(
                 .clone()
                 .unwrap_or_default()
                 .into_iter()
-                .take(if compact { 4 } else { 8 })
+                .take(4)
                 .map(|pin| glaze_bars::apps::Item {
                     key: glaze_bars::apps::pin_key(&pin.path),
                     name: pin
@@ -1251,14 +1290,15 @@ fn bars_at(
                 None,
             );
             let x = (raster.0 as f32 - frame.size.0 as f32) / 2.0;
-            let y = if only.is_some() || strip && !config.top.enabled {
+            let y = if strip && (only.is_some() || !config.top.enabled) {
                 (raster.1 as f32 - frame.size.1 as f32) / 2.0
             } else if strip {
                 (raster.1 as f32 * 0.62)
                     .min(raster.1 as f32 - frame.size.1 as f32 - 6.0 * scale)
                     .max(0.0)
             } else {
-                raster.1 as f32 - frame.size.1 as f32 - 16.0 * scale
+                let margin = if config.dock.style == glaze_bars::config::DockStyle::Taskbar { 0.0 } else { 16.0 };
+                raster.1 as f32 - frame.size.1 as f32 - margin * scale
             };
             append(frame, x, y, &tokens);
         }
@@ -1304,10 +1344,13 @@ fn bars_at(
 fn real_pinned_icons(app: &App, frame: &mut glaze_shell::preview::bars::Frame) {
     use glaze_shell::preview::bars::Target;
     use glaze_ui::Op;
+    let mut slots = 0;
     for (index, target) in frame.targets.iter().enumerate() {
         let Target::Dock(item) = target else {
             continue;
         };
+        let slot_index = slots;
+        slots += 1;
         let Some(slot) = frame
             .list
             .hits
@@ -1317,9 +1360,8 @@ fn real_pinned_icons(app: &App, frame: &mut glaze_shell::preview::bars::Frame) {
         else {
             continue;
         };
-        let Some(image) = super::icons::image(app, &item.path) else {
-            continue;
-        };
+        let image = (!item.path.starts_with("preview:"))
+            .then(|| super::icons::image(app, &item.path)).flatten();
         let initial = item
             .name
             .chars()
@@ -1335,18 +1377,34 @@ fn real_pinned_icons(app: &App, frame: &mut glaze_shell::preview::bars::Frame) {
                 && (*radius - rect.width() * 0.225).abs() < 0.2
             {
                 let target = *rect;
-                *op = Op::Image {
-                    rect: target,
-                    image: image.clone(),
-                    opacity: 1.0,
-                    source: None,
-                };
+                if let Some(image) = &image {
+                    *op = Op::Image {
+                        rect: target, image: image.clone(), opacity: 1.0, source: None,
+                    };
+                }
                 replaced = Some(target);
                 break;
             }
         }
         if let Some(icon) = replaced {
-            frame.list.ops.retain(|op| !matches!(op,Op::Text {rect,text,..} if text.as_ref() == initial && rect.intersects(&icon)));
+            frame.list.ops.retain(|op| !matches!(op, Op::Text {rect,text,..} if text.as_ref() == initial && rect.intersects(&icon)));
+            if image.is_none() {
+                use glaze_ui::icons::Icon;
+                let samples = [
+                    (Icon::Folder, 0xde9428),
+                    (Icon::Photo, 0x3281de),
+                    (Icon::Music, 0xd94b76),
+                    (Icon::Calendar, 0x7660cb),
+                ];
+                let (symbol, color) = samples[slot_index % samples.len()];
+                frame.list.ops.push(Op::Fill {
+                    rect: icon, radius: icon.width() * 0.225, color: hex(color),
+                });
+                frame.list.ops.push(Op::Icon {
+                    rect: icon.inflate(-icon.width() * 0.17), icon: symbol,
+                    weight: (icon.width() * 0.052).max(1.0), color: hex(0xffffff),
+                });
+            }
         }
     }
 }

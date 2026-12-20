@@ -79,6 +79,24 @@ fn main() -> ExitCode {
     }
 }
 
+fn updater() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let helper = exe.with_file_name("GlazeUpdate.exe");
+    (exe.with_file_name("glaze-install.json").is_file() && helper.is_file()).then_some(helper)
+}
+
+fn check_for_updates(background: bool) {
+    if let Some(path) = updater() {
+        let mut cmd = std::process::Command::new(&path);
+        if background {
+            cmd.arg("--background");
+        }
+        if let Err(error) = cmd.spawn() {
+            log::warn!("launching update check: {error}");
+        }
+    }
+}
+
 /// Startup order (docs/performance.md, "Startup"): the children start first, so they work
 /// while core sets up its own tray and styling. Before the spawn, core only checks it's the one
 /// instance, takes the panic hotkey and waits for Explorer if it is not up yet. The shell is
@@ -174,7 +192,13 @@ fn run() -> Result<()> {
         .then(|| start_optional("styler", styler_exe.clone()))
         .flatten();
 
+    // Installed releases only. Keep HTTP and all update UI out of the desktop loop.
+    let mut update_due = updater().map(|_| Instant::now() + Duration::from_secs(90));
     let panicked = loop {
+        if update_due.is_some_and(|at| Instant::now() >= at) {
+            check_for_updates(true);
+            update_due = Some(Instant::now() + Duration::from_secs(12 * 3600));
+        }
         let children = [
             Some(&wallpaper),
             shell.as_ref(),
@@ -196,6 +220,7 @@ fn run() -> Result<()> {
             .iter()
             .flatten()
             .filter_map(|c| c.restart_at())
+            .chain(update_due)
             .min();
         let timeout = next_restart.map_or(INFINITE, |t| {
             t.saturating_duration_since(Instant::now())

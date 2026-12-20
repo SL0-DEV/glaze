@@ -634,7 +634,7 @@ impl Default for DockConfig {
         Self {
             design: DockDesign::default(),
             enabled: false,
-            monitors: Monitors::Primary,
+            monitors: Monitors::All,
             style: DockStyle::Floating,
             position: DockPosition::Bottom,
             size: None,
@@ -1123,6 +1123,10 @@ impl BarsConfig {
     /// and checked.
     fn merged(raw: &Map<String, Value>) -> Result<Self> {
         let mut config: Self = serde_json::from_value(layered(raw)?)?;
+        // A dock replaces Explorer unless the user explicitly chose coexistence.
+        if config.dock.enabled && raw.get("taskbar").and_then(|v| v.get("mode")).is_none() {
+            config.taskbar.mode = TaskbarMode::Hide;
+        }
         config.validate()?;
         config.raw = raw.clone();
         Ok(config)
@@ -1440,6 +1444,16 @@ mod tests {
     }
 
     #[test]
+    fn dock_on_all_displays_replaces_explorer_unless_explicitly_scoped_or_kept() {
+        let config = BarsConfig::parse(r#"{"dock":{"enabled":true}}"#).unwrap();
+        assert!(config.dock.monitors.includes("DISPLAY2", false));
+        assert_eq!(config.taskbar_mode(), TaskbarMode::Hide);
+        let explicit = BarsConfig::parse(r#"{"dock":{"enabled":true,"monitors":"primary"},"taskbar":{"mode":"keep"}}"#).unwrap();
+        assert!(!explicit.dock.monitors.includes("DISPLAY2", false));
+        assert_eq!(explicit.taskbar_mode(), TaskbarMode::Keep);
+    }
+
+    #[test]
     fn no_file_and_empty_object_mean_the_defaults() {
         let config = BarsConfig::parse("{}").unwrap();
         assert_eq!(config.preset, Preset::Monochrome);
@@ -1447,7 +1461,7 @@ mod tests {
         assert!(!config.dock.enabled);
         assert_eq!(config.taskbar.mode, TaskbarMode::Keep);
         assert_eq!(config.taskbar.alignment, None);
-        assert_eq!(config.dock.monitors, Monitors::Primary);
+        assert_eq!(config.dock.monitors, Monitors::All);
         assert_eq!(config.top.monitors, Monitors::All);
         let defaults = BarsConfig::default();
         assert_eq!(

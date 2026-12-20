@@ -27,6 +27,8 @@ pub const CLASS: PCWSTR = w!("glaze.shell.inbox");
 pub const WM_CONFIG: u32 = WM_APP + 10;
 /// The wallpaper wrote a new `palette.json`.
 pub const WM_PALETTE: u32 = WM_APP + 11;
+/// The bars have accepted a new bars.json. Flyouts share their settings.
+pub const WM_BARS: u32 = WM_APP + 13;
 
 /// A message waiting for the UI loop.
 #[derive(Debug, Clone, Copy)]

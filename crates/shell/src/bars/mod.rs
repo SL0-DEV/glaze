@@ -127,6 +127,8 @@ pub struct Bars {
     services: Services,
     config: BarsConfig,
     taskbar: Taskbar<NativeShell>,
+    applied_taskbar: Option<Wanted>,
+    reload_theme: bool,
     journal: Option<JournalLease>,
     broadcast: Option<Broadcast>,
     _control: Option<glaze_desktop::ControlWindow>,
@@ -213,6 +215,8 @@ impl Bars {
             services,
             config,
             taskbar,
+            applied_taskbar: None,
+            reload_theme: false,
             journal: None,
             broadcast: None,
             _control: None,
@@ -368,6 +372,7 @@ impl Bars {
         .min_by_key(|d| d.0)
     }
     pub fn config_changed(&mut self) {
+        self.reload_theme = true;
         self.config_due = Some(Instant::now() + Duration::from_millis(100));
     }
 
@@ -499,6 +504,7 @@ impl Bars {
                     || monitors.iter().any(|m| {
                         !self.monitors.iter().any(|old| {
                             old.device == m.device && old.rect == m.rect && old.dpi == m.dpi
+                                && old.primary == m.primary
                         })
                     })
                 {
@@ -516,11 +522,12 @@ impl Bars {
         let max_config = self.config_due.is_some_and(|at| at <= now);
         let max_display = self.display_due.is_some_and(|at| at <= now);
         at = tick_spent("services", at);
-        if changes.config || changes.theme {
-            self.config_changed();
-            if load_config().is_ok() {
-                crate::inbox::post(crate::inbox::WM_CONFIG, 0);
-            }
+        if changes.theme {
+            crate::inbox::post(crate::inbox::WM_CONFIG, 0);
+        }
+        if changes.config {
+            // Coalesce a burst without starving edits during a continuous drag.
+            self.config_due.get_or_insert(now + Duration::from_millis(80));
         }
         // A plugin patched or reset a bar's style: restyle in place like a settings change.
         if plugin_style::take_changed() {
@@ -533,13 +540,15 @@ impl Bars {
         if services::take_due(&mut self.config_due, now) {
             match load_config() {
                 Ok(config) => {
+                    let bars_changed = config.raw() != self.config.raw();
+                    let reload = std::mem::take(&mut self.reload_theme) || self.config.icons != config.icons;
                     self.config = config;
-                    self.read_theme();
+                    if reload { self.read_theme(); }
+                    if bars_changed { crate::inbox::post(crate::inbox::WM_BARS, 0); }
                     if let Err(e) = self.reconcile(ui) {
                         log::error!("bars: {e:#}");
                     }
                     self.subscribe();
-                    self.update_items();
                 }
                 Err(e) => log::warn!("bars.json: {e:#}; keeping the last valid config"),
             }
@@ -571,13 +580,14 @@ impl Bars {
                     !self
                         .monitors
                         .iter()
-                        .any(|old| old.device == m.device && old.rect == m.rect && old.dpi == m.dpi)
+                        .any(|old| old.device == m.device && old.rect == m.rect && old.dpi == m.dpi
+                            && old.primary == m.primary)
                 });
             if changed {
                 if let Err(e) = self.reconcile(ui) {
                     log::error!("display layout: {e:#}");
                 }
-                self.update_items();
+                self.subscribe();
             } else {
                 for b in &mut self.bars {
                     if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
@@ -657,14 +667,19 @@ impl Bars {
                 self.subscribe();
             }
         }
-        if changes.taskbar && self.config.taskbar_mode() == TaskbarMode::Hide {
+        if recovery && self.applied_taskbar.is_none() {
+            self.apply_taskbar();
+        }
+        let hiding = self.applied_taskbar.is_some_and(|w| w.mode == TaskbarMode::Hide);
+        if (changes.taskbar || max_display || recovery) && hiding {
             self.rehide_due
                 .get_or_insert(now + Duration::from_millis(50));
         }
-        if services::take_due(&mut self.rehide_due, now)
-            && self.config.taskbar_mode() == TaskbarMode::Hide
-        {
-            providers::taskbar::hide_visible();
+        if services::take_due(&mut self.rehide_due, now) && hiding {
+            // Explorer can reset auto-hide independently of replacing its main HWND.
+            if !providers::taskbar::hide_visible().1 {
+                self.apply_taskbar();
+            }
         }
         let maximized_event = changes.windows
             || changes.moved
@@ -2367,6 +2382,7 @@ impl Bars {
         for ((kind, config, monitor, tokens, animate), kept) in wanted.into_iter().zip(kept) {
             let mut bar = match kept {
                 Some(mut bar) => {
+                    bar.monitor = monitor;
                     bar.restyle(config, tokens, animate);
                     bar
                 }
@@ -2403,7 +2419,9 @@ impl Bars {
         // dropped old appbars, so every bar settles its band again before returning to the loop;
         // a restyle keeps every band as it was.
         if self.journal.is_some() {
-            self.apply_taskbar();
+            if self.applied_taskbar != Some(self.wanted_taskbar()) {
+                self.apply_taskbar();
+            }
             if rebuilt {
                 for bar in &mut self.bars {
                     bar.reserve();
@@ -2510,24 +2528,34 @@ impl Bars {
             }
         }
     }
-    fn apply_taskbar(&mut self) {
-        let wanted = Wanted {
-            mode: if self.bars.is_empty() {
+    fn wanted_taskbar(&self) -> Wanted {
+        let has_dock = self.bars.iter().any(|b| !b.studio_only && b.kind == BarKind::Dock);
+        Wanted {
+            mode: if self.bars.iter().all(|b| b.studio_only) {
                 TaskbarMode::Keep
+            } else if has_dock && self.config.raw().get("taskbar").and_then(|v| v.get("mode")).is_none() {
+                TaskbarMode::Hide
             } else {
                 self.config.taskbar_mode()
             },
             alignment: self.config.taskbar.alignment,
-        };
+        }
+    }
+    fn apply_taskbar(&mut self) {
+        let wanted = self.wanted_taskbar();
         providers::hooks::watch_taskbar(wanted.mode == TaskbarMode::Hide);
-        if let Err(e) = self.taskbar.apply(wanted) {
-            log::warn!("native taskbar: {e:#}");
+        match self.taskbar.apply(wanted) {
+            Ok(()) => self.applied_taskbar = Some(wanted),
+            Err(e) => {
+                self.applied_taskbar = None;
+                log::warn!("native taskbar: {e:#}");
+            }
         }
     }
     fn read_theme(&mut self) {
-        let desktop = Config::load().unwrap_or_default().look;
-        let loaded = Config::load()
-            .and_then(|c| glaze_theme::locate(Some(&c.theme)))
+        let config = Config::load().unwrap_or_default();
+        let desktop = config.look;
+        let loaded = glaze_theme::locate(Some(&config.theme))
             .and_then(LoadedTheme::load)
             .ok();
         self.images.configure(

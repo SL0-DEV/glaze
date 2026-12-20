@@ -558,6 +558,26 @@ impl Docs {
         Ok(())
     }
 
+    pub(crate) fn split_bars(&self) -> bool {
+        self.get(DocId::Studio, "/split_bars").and_then(Value::as_bool) == Some(true)
+    }
+
+    // Clear only the edited field from older per-display layers. Otherwise a shared
+    // edit can save successfully but still be hidden by a previous device setting.
+    pub(crate) fn apply_edit(&self, raw: &mut Value, op: &Op) {
+        if op.doc == DocId::Bars && !self.split_bars()
+            && !op.path.is_empty() && !op.path.starts_with("/overrides")
+            && let Some(layers) = raw.get_mut("overrides").and_then(Value::as_object_mut)
+        {
+            let path = tokens(&op.path);
+            layers.retain(|_, layer| !remove(layer, &path));
+            if layers.is_empty() {
+                raw.as_object_mut().unwrap().remove("overrides");
+            }
+        }
+        apply_op(raw, op);
+    }
+
     /// Applies `ops` in memory only (a drag in progress); [`commit_live`](Self::commit_live)
     /// writes them as one step.
     pub fn live(&mut self, ops: &[Op]) -> Result<()> {
@@ -570,7 +590,7 @@ impl Docs {
                 staged.push((op.doc, self.doc(op.doc).raw.clone()));
             }
             let raw = &mut staged.iter_mut().find(|(id, _)| *id == op.doc).unwrap().1;
-            apply_op(raw, op);
+            self.apply_edit(raw, op);
         }
         let mut checked = Vec::new();
         for (id, raw) in staged {
@@ -806,7 +826,7 @@ impl Docs {
             let before = self.doc(id).raw.clone();
             let mut after = before.clone();
             for op in ops.iter().filter(|op| op.doc == id) {
-                apply_op(&mut after, op);
+                self.apply_edit(&mut after, op);
             }
             if after == before {
                 continue;

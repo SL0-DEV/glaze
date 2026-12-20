@@ -1,7 +1,8 @@
-# Glaze 0.1.2 installation and release packaging
+# Glaze 0.1.3 installation and release packaging
 
-Glaze ships as `Glaze-0.1.2-windows-x64.zip`. Extract the whole archive, then double-click
-`install.cmd` as your ordinary Windows user. No administrator prompt, Rust, Visual Studio,
+Download `GlazeSetup-0.1.3-x64.exe` from [GitHub Releases](https://github.com/Snowy7/glaze/releases)
+and run it as your regular Windows user. Alternatively, extract the entire
+`Glaze-0.1.3-windows-x64.zip` archive and double-click `install.cmd`. No administrator prompt, Rust, Visual Studio,
 Windows SDK, repo checkout, or paid certificate is needed to run the application.
 Requirements: Windows 10 2004 (build 19041) or Windows 11, x64. Wallpaper rendering uses
 Direct3D 12. Web wallpapers additionally need Microsoft's Evergreen WebView2 Runtime;
@@ -19,13 +20,24 @@ The installer verifies SHA256 hashes of the payload, copies it to
 using `glaze-core --autostart on`, and creates **Glaze Studio** in your Start Menu. Core uses
 a per-user, least-privilege logon task, falling back to the HKCU Run value if Task Scheduler
 is unavailable. Both point to the installed executable, never a build folder. An HKCU
-Uninstall entry makes **Glaze 0.1.2** available in Windows Settings > Apps. Launching after
+Uninstall entry makes **Glaze 0.1.3** available in Windows Settings > Apps. Launching after
 install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
-Quit any running Glaze before installing. The installer refuses to replace an existing
-installation or redirect a live development identity. To upgrade, uninstall the previous
-version while keeping settings, then install again. The application does not download updates.
-The extracted zip folder may be deleted after a successful install.
+Save your work in Studio and Files first. Running setup over a previous release updates
+Glaze in place. It stages the new files before stopping Glaze, keeps startup preferences,
+the optional Windows identity, shortcuts and settings, and rolls back a failed swap.
+Glaze refuses to overwrite an unrelated installation or install an older version.
+You can delete the downloaded installer or extracted ZIP after installation.
+
+## Updates
+
+Installed copies check [GitHub Releases](https://docs.github.com/en/rest/releases/releases#list-releases)
+90 seconds after startup and every 12 hours while running. Choose **Check for updates** in
+Glaze's tray menu to check manually. Builds in the 0.x series include pre-releases.
+Click **Download** to get the installer. You can cancel before the download or before installation.
+Glaze verifies the downloaded installer's name, version and SHA-256 against a detached RSA
+signature using the public key bundled with the currently installed updater.
+If verification fails, download a trusted installer manually after checking the release.
 
 ## Updating a local development installation
 
@@ -123,9 +135,13 @@ MakeAppx/SignTool and an installed MSVC x64 CRT redistributable source are neede
 packaging machine. `-CrtDirectory` can supply `Microsoft.VC*.CRT` explicitly. The packager
 copies those redistributable DLLs app-locally, avoiding dependence on the build PC's PATH.
 
-Output is `dist/Glaze-0.1.2-windows-x64.zip` and `.zip.sha256` (`dist/` is gitignored).
+Publish `GlazeSetup-0.1.3-x64.exe`, its `.exe.sig` and `.exe.sha256` alongside
+`Glaze-0.1.3-windows-x64.zip` and its `.zip.sha256` from `dist/` (gitignored).
+The packager uses the Windows .NET Framework C# compiler and the package signer's RSA key.
+Keep the update signing key consistent across releases. A changed key requires a manual upgrade.
+The update signature is separate from Windows Authenticode and SmartScreen reputation.
 `-CertificateThumbprint` and `-TimestampUrl` select a matching existing signing key instead
-of generating/reusing the development key. This switches MSIX signing only; production
+of generating/reusing the development key. This selects the MSIX and update signer. Production
 binary/script signing must happen before packaging, with matching embedded publishers.
 
 The installer creates `config.json` containing `{}` only when it does not exist. This is

@@ -83,8 +83,12 @@ overrides. Theme `bars.appearance` supplies the appearance under `bars.json`'s a
   load for compatibility; their decoration is dropped. Top/dock designs still select metrics,
   modules, layout and family independently.
 - `taskbar.mode`: keep, autohide or hide. `taskbar.alignment`: left/center, or omitted to leave it alone.
-  With both bars disabled the native taskbar is kept.
-- `monitors`: all, primary, or a list of device names. Overrides apply first by primary/secondary,
+  With both bars disabled the native taskbar is kept. Enabling the dock hides the Windows
+  taskbar unless you explicitly set the taskbar mode.
+- Studio edits the bars on all displays by default. To edit a single display, turn on
+  **Bars → Advanced → Edit displays separately**. A shared edit clears earlier overrides
+  for the same field and leaves unrelated overrides alone.
+- `monitors`: all (default for both bars), primary, or a list of device names. Overrides apply first by primary/secondary,
   then by device name. `DISPLAY2` and `\\.\DISPLAY2` are equivalent, case-insensitively.
 - `performance`: on, off or auto (on battery). Windows' animation-effects setting and
   `animation.reduceMotion` also control motion.

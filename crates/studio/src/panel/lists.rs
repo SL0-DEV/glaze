@@ -690,7 +690,7 @@ mod tests {
             "{}",
             r#"{"version":1,"top":{"left":["start","network"],"center":[],"right":["clock"]},"dock":{"left":[],"right":["volume"]}}"#,
             "{}",
-            "{}",
+            r#"{"split_bars":true}"#,
         ]);
         app
     }
