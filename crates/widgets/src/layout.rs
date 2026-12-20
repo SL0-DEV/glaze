@@ -687,27 +687,41 @@ impl Layout {
     /// name. `last` maps each monitor's device path to the display name it had
     /// when last seen ([`remember_displays`]); `now` is `(display name, device
     /// path)` for each display connected now. All renames apply at once, so two
-    /// displays trading names trade their widgets too. True when any moved.
+    /// displays trading names trade their widgets too. Returns the new display
+    /// memory, or None for an ambiguous snapshot. In that case neither file
+    /// should change until Windows finishes enumerating the displays.
     pub fn follow_renamed_displays(
         &mut self,
         last: &BTreeMap<String, String>,
         now: &[(String, String)],
-    ) -> bool {
-        let renames: BTreeMap<&str, &str> = now
-            .iter()
-            .filter_map(|(name, path)| {
-                let old = last.get(path)?;
-                (old != name).then_some((old.as_str(), name.as_str()))
-            })
-            .collect();
-        let mut moved = false;
-        for instance in &mut self.instances {
-            if let Some(&name) = renames.get(instance.monitor.as_str()) {
-                instance.monitor = name.to_owned();
-                moved = true;
+    ) -> Option<BTreeMap<String, String>> {
+        let mut renames = BTreeMap::new();
+        for (name, path) in now {
+            if let Some(old) = last.get(path)
+                && old != name
+                && renames.insert(old, name).is_some()
+            {
+                return None;
             }
         }
-        moved
+        // A waking monitor can borrow a disconnected one's number. Only a
+        // simultaneous move out of that slot makes it safe to move into it.
+        let occupied = |name: &String| {
+            last.values().any(|old| old == name)
+                || self.instances.iter().any(|i| &i.monitor == name)
+        };
+        if renames
+            .values()
+            .any(|&name| occupied(name) && !renames.contains_key(name))
+        {
+            return None;
+        }
+        for instance in &mut self.instances {
+            if let Some(&name) = renames.get(&instance.monitor) {
+                instance.monitor.clone_from(name);
+            }
+        }
+        Some(remember_displays(last, now))
     }
 }
 
@@ -1188,6 +1202,35 @@ mod tests {
     }
 
     #[test]
+    fn reconnecting_one_monitor_first_never_merges_the_two_widget_layouts() {
+        let mut layout = Layout {
+            instances: vec![
+                at("clock", "1", [0, 0], [4, 2]),
+                at("weather", "2", [0, 0], [4, 2]),
+            ],
+            ..Layout::default()
+        };
+        let both = [("1".into(), "main".into()), ("2".into(), "side".into())];
+        let last = remember_displays(&BTreeMap::new(), &both);
+        // During wake Windows temporarily gives the side monitor the main monitor's name.
+        let partial = [("1".into(), "side".into())];
+        assert!(layout.follow_renamed_displays(&last, &partial).is_none());
+        assert_ne!(layout.instances[0].monitor, layout.instances[1].monitor);
+        assert_eq!(
+            layout.follow_renamed_displays(&last, &both),
+            Some(last.clone())
+        );
+        assert_eq!(layout.instances[0].monitor, "1");
+        assert_eq!(layout.instances[1].monitor, "2");
+
+        // A real swap, even with the same two display numbers, is unambiguous.
+        let swapped = [("1".into(), "side".into()), ("2".into(), "main".into())];
+        assert!(layout.follow_renamed_displays(&last, &swapped).is_some());
+        assert_eq!(layout.instances[0].monitor, "2");
+        assert_eq!(layout.instances[1].monitor, "1");
+    }
+
+    #[test]
     fn widgets_follow_their_monitor_when_windows_renumbers_displays() {
         let mut layout = Layout {
             instances: vec![at("a", r"\\.\DISPLAY39", [0, 0], [1, 1]), at("b", r"\\.\DISPLAY40", [0, 0], [1, 1]), at("c", "elsewhere", [0, 0], [1, 1])],
@@ -1195,10 +1238,15 @@ mod tests {
         };
         let last = BTreeMap::from([("left".to_owned(), r"\\.\DISPLAY40".to_owned()), ("right".to_owned(), r"\\.\DISPLAY39".to_owned())]);
         let now = [(r"\\.\DISPLAY1".to_owned(), "right".to_owned()), (r"\\.\DISPLAY2".to_owned(), "left".to_owned())];
-        assert!(layout.follow_renamed_displays(&last, &now));
+        let remembered = layout.follow_renamed_displays(&last, &now).unwrap();
         let monitors: Vec<_> = layout.instances.iter().map(|i| i.monitor.as_str()).collect();
         assert_eq!(monitors, [r"\\.\DISPLAY1", r"\\.\DISPLAY2", "elsewhere"]);
-        assert!(!layout.follow_renamed_displays(&remember_displays(&last, &now), &now));
+        let before = layout.clone();
+        assert_eq!(
+            layout.follow_renamed_displays(&remembered, &now),
+            Some(remembered)
+        );
+        assert_eq!(layout, before);
     }
 
     #[test]

@@ -21,6 +21,10 @@ glass content receives pointer input. Corners remain click-through. Monitor work
 cells are stored logically, then converted to physical pixels with each monitor's DPI; a monitor
 change rebuilds text, images and surface geometry.
 
+Glaze remembers each monitor's Windows device path. If a monitor temporarily takes another
+monitor's display number during wake, Glaze keeps both saved layouts intact. Once Windows
+reports an unambiguous mapping, widgets follow their monitors, including a swap of display numbers.
+
 Widget geometry is published through `crate::glass::publish(Source::Widgets, &Monitor, &[Plate])`.
 `Plate { id, rect, radius, material: Material { clarity, blur, refraction, highlight, tint } }`
 uses monitor-local physical pixels; `id` is the client HWND as `u64`. The merger keeps bar and widget

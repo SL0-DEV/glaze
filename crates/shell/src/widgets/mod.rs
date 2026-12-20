@@ -173,6 +173,8 @@ pub struct Widgets {
     monitors: Vec<Monitor>,
     /// The display names the saved layout was last checked against ([`Self::follow_display_names`]).
     names_checked: Vec<String>,
+    /// A partial wake-up can put a different physical display under a saved name.
+    display_names_stable: bool,
     covered: Vec<bool>,
     windows: WindowEvents,
     _control: control::Control,
@@ -346,6 +348,7 @@ impl Widgets {
             desktop_events,
             monitors,
             names_checked: Vec::new(),
+            display_names_stable: false,
             covered: Vec::new(),
             windows: WindowEvents::install(),
             _control,
@@ -410,6 +413,8 @@ impl Widgets {
     pub fn raw_message(&mut self, msg: &MSG) {
         self.plugin_events.message(msg);
         if (msg.message == WM_DISPLAY && msg.hwnd.is_invalid()) || msg.message == WM_TIMECHANGE {
+            // The same display numbers may now refer to different monitor paths.
+            self.names_checked.clear();
             self.cancel_drag();
             self.settling.clear();
             self.edit_geometry_dirty = true;
@@ -1178,8 +1183,8 @@ impl Widgets {
         let devices: Vec<_> = self.monitors.iter().map(|m| m.device.clone()).collect();
         let primary = self.monitors.iter().position(|m| m.primary).unwrap_or(0);
         if self.studio_layout.is_none() && self.names_checked != devices {
+            self.display_names_stable = self.follow_display_names(&devices);
             self.names_checked = devices.clone();
-            self.follow_display_names();
         }
         let mut effective = self.studio_layout.clone().unwrap_or_else(|| self.layout.clone());
         let mut constrained = effective.clone();
@@ -1193,7 +1198,9 @@ impl Widgets {
             );
         }
         if constrained != effective {
-            if self.studio_layout.is_none() { self.commit_layout(constrained.clone()); }
+            if self.studio_layout.is_none() && self.display_names_stable {
+                self.commit_layout(constrained.clone());
+            }
             effective = constrained;
         }
         // Widgets whose display is gone show on the main one, never over another widget.
@@ -3771,27 +3778,37 @@ impl Widgets {
     /// Windows renumbers displays (`\\.\DISPLAY39` becomes `\\.\DISPLAY1`) after driver
     /// resets and some reboots. `displays.json` remembers which name each monitor had;
     /// widgets saved under a name that moved follow their monitor to its new one.
-    fn follow_display_names(&mut self) {
+    fn follow_display_names(&mut self, devices: &[String]) -> bool {
         let now = glaze_desktop::display_paths();
-        if now.is_empty() {
-            return;
+        if now.is_empty()
+            || now.len() != devices.len()
+            || !devices
+                .iter()
+                .all(|d| now.iter().any(|(name, _)| name == d))
+        {
+            return false;
         }
         let file = self.path.with_file_name("displays.json");
         let last = layout::load_displays(&file);
         let mut next = self.layout.clone();
-        if next.follow_renamed_displays(&last, &now) {
-            log::info!("displays renamed since last run: widgets follow their monitors ({now:?})");
+        let Some(remembered) = next.follow_renamed_displays(&last, &now) else {
+            log::debug!("deferring widget display remap while a saved name is occupied");
+            return false;
+        };
+        if next != self.layout {
+            log::info!("displays renamed: moving widgets with their monitors");
             // Keep the old names on a failed save, so the next check can still move them.
             if !self.commit_layout(next) {
-                return;
+                return false;
             }
         }
-        let remembered = layout::remember_displays(&last, &now);
-        if remembered != last {
-            if let Err(e) = layout::save_displays(&file, &remembered) {
-                log::warn!("{}: {e:#}", file.display());
-            }
+        if remembered != last
+            && let Err(e) = layout::save_displays(&file, &remembered)
+        {
+            log::warn!("{}: {e:#}", file.display());
+            return false;
         }
+        true
     }
 
     fn commit_layout(&mut self, next: Layout) -> bool {
