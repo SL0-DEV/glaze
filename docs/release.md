@@ -1,6 +1,6 @@
-# Glaze 0.1.1 installation and release packaging
+# Glaze 0.1.2 installation and release packaging
 
-Glaze ships as `Glaze-0.1.1-windows-x64.zip`. Extract the whole archive, then double-click
+Glaze ships as `Glaze-0.1.2-windows-x64.zip`. Extract the whole archive, then double-click
 `install.cmd` as your ordinary Windows user. No administrator prompt, Rust, Visual Studio,
 Windows SDK, repo checkout, or paid certificate is needed to run the application.
 Requirements: Windows 10 2004 (build 19041) or Windows 11, x64. Wallpaper rendering uses
@@ -19,12 +19,12 @@ The installer verifies SHA256 hashes of the payload, copies it to
 using `glaze-core --autostart on`, and creates **Glaze Studio** in your Start Menu. Core uses
 a per-user, least-privilege logon task, falling back to the HKCU Run value if Task Scheduler
 is unavailable. Both point to the installed executable, never a build folder. An HKCU
-Uninstall entry makes **Glaze 0.1.1** available in Windows Settings > Apps. Launching after
+Uninstall entry makes **Glaze 0.1.2** available in Windows Settings > Apps. Launching after
 install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
 Quit any running Glaze before installing. The installer refuses to replace an existing
-installation or redirect a live development identity. To replace v0.1, uninstall it while
-keeping settings, then install again. The application does not download updates.
+installation or redirect a live development identity. To upgrade, uninstall the previous
+version while keeping settings, then install again. The application does not download updates.
 The extracted zip folder may be deleted after a successful install.
 
 ## Updating a local development installation
@@ -123,7 +123,7 @@ MakeAppx/SignTool and an installed MSVC x64 CRT redistributable source are neede
 packaging machine. `-CrtDirectory` can supply `Microsoft.VC*.CRT` explicitly. The packager
 copies those redistributable DLLs app-locally, avoiding dependence on the build PC's PATH.
 
-Output is `dist/Glaze-0.1.1-windows-x64.zip` and `.zip.sha256` (`dist/` is gitignored).
+Output is `dist/Glaze-0.1.2-windows-x64.zip` and `.zip.sha256` (`dist/` is gitignored).
 `-CertificateThumbprint` and `-TimestampUrl` select a matching existing signing key instead
 of generating/reusing the development key. This switches MSIX signing only; production
 binary/script signing must happen before packaging, with matching embedded publishers.
