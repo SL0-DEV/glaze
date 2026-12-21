@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "description": "Manual Phase 3 compatibility matrix record for Glaze. All real-world rows start as not_tested; never mark pass without observed evidence.",
+  "environment": {
+    "glaze_version": "",
+    "glaze_commit": "",
+    "windows_build": "",
+    "gpu_driver_family": "",
+    "monitor_count": 0,
+    "mixed_dpi": false,
+    "app_styler_enabled": false,
+    "during_games": "pause",
+    "pause_on_fullscreen": true
+  },
+  "synthetic_baseline": {
+    "verdict": "not_tested",
+    "evidence_file": "",
+    "notes": ""
+  },
+  "matrix": [
+    {
+      "id": "game-borderless-single",
+      "category": "gaming",
+      "scenario": "Borderless fullscreen game (primary monitor)",
+      "observe_scenario": "game-fullscreen",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_cleanly": "not_tested",
+        "pause_engaged": "not_tested",
+        "bars_hidden_on_game_monitor": "not_tested",
+        "alt_tab_recovers": "not_tested",
+        "exit_resumes_cleanly": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "game-exclusive-d3d",
+      "category": "gaming",
+      "scenario": "Exclusive fullscreen Direct3D game",
+      "observe_scenario": "game-fullscreen",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_cleanly": "not_tested",
+        "pause_engaged": "not_tested",
+        "no_gpu_or_desktop_lost": "not_tested",
+        "alt_tab_recovers": "not_tested",
+        "exit_resumes_cleanly": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "game-windowed",
+      "category": "gaming",
+      "scenario": "Windowed game (non-fullscreen)",
+      "observe_scenario": "ordinary-app",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_cleanly": "not_tested",
+        "no_false_fullscreen_pause": "not_tested",
+        "bars_remain_usable": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "game-multi-monitor",
+      "category": "gaming",
+      "scenario": "Multi-monitor fullscreen game (pause vs keep policy + secondary bars)",
+      "observe_scenario": "game-fullscreen",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "target_monitor_bars_hidden": "not_tested",
+        "secondary_monitor_bars_intact": "not_tested",
+        "wallpaper_matches_during_games_policy": "not_tested",
+        "exit_resumes_all_screens": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "game-long-hold-release",
+      "category": "gaming",
+      "scenario": "Fullscreen game held >12s (wallpaper resource release and clean resume)",
+      "observe_scenario": "game-fullscreen",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "released_flag_seen": "not_tested",
+        "resume_without_black_frame": "not_tested",
+        "no_process_restart": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "anticheat-kernel-borderless",
+      "category": "anti_cheat",
+      "scenario": "Kernel anti-cheat protected game (borderless fullscreen, read-only Glaze observe only)",
+      "observe_scenario": "game-fullscreen",
+      "anti_cheat_family": "",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_without_anticheat_warning_or_kick": "not_tested",
+        "pause_engaged": "not_tested",
+        "no_input_or_cursor_interference": "not_tested",
+        "alt_tab_and_exit_resume_cleanly": "not_tested"
+      },
+      "notes": "Read-only observe mode only; never attach tools or inspect protected processes."
+    },
+    {
+      "id": "anticheat-kernel-exclusive",
+      "category": "anti_cheat",
+      "scenario": "Kernel anti-cheat protected game (exclusive fullscreen, read-only Glaze observe only)",
+      "observe_scenario": "game-fullscreen",
+      "anti_cheat_family": "",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_without_anticheat_warning_or_kick": "not_tested",
+        "pause_engaged": "not_tested",
+        "no_gpu_or_desktop_lost": "not_tested",
+        "alt_tab_and_exit_resume_cleanly": "not_tested"
+      },
+      "notes": "Read-only observe mode only; never attach tools or inspect protected processes."
+    },
+    {
+      "id": "anticheat-usermode",
+      "category": "anti_cheat",
+      "scenario": "User-mode anti-cheat protected game (read-only Glaze observe only)",
+      "observe_scenario": "game-fullscreen",
+      "anti_cheat_family": "",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "launches_without_anticheat_warning_or_kick": "not_tested",
+        "pause_engaged": "not_tested",
+        "alt_tab_and_exit_resume_cleanly": "not_tested"
+      },
+      "notes": "Read-only observe mode only; never attach tools or inspect protected processes."
+    },
+    {
+      "id": "ordinary-maximized-productivity",
+      "category": "ordinary_apps",
+      "scenario": "Maximized browser / IDE / File Explorer / Office app",
+      "observe_scenario": "ordinary-app",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "no_false_game_pause": "not_tested",
+        "top_bar_visible": "not_tested",
+        "dock_follows_maximized_setting": "not_tested",
+        "no_process_restart": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "ordinary-fullscreen-video-presentation",
+      "category": "ordinary_apps",
+      "scenario": "Browser F11 / fullscreen video player / slideshow presentation",
+      "observe_scenario": "game-fullscreen",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "pause_engaged_on_fullscreen": "not_tested",
+        "bars_hidden_on_fullscreen_monitor": "not_tested",
+        "escape_or_f11_resumes_cleanly": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "ordinary-overlays-and-pip",
+      "category": "ordinary_apps",
+      "scenario": "Picture-in-Picture / Snipping Tool / Task Manager / screen recorder overlay",
+      "observe_scenario": "ordinary-app",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "no_false_fullscreen_pause": "not_tested",
+        "bars_and_flyouts_unaffected": "not_tested"
+      },
+      "notes": ""
+    },
+    {
+      "id": "ordinary-uac-lock-sleep",
+      "category": "ordinary_apps",
+      "scenario": "UAC prompt, Windows Lock/Unlock, and Sleep/Resume with ordinary apps open",
+      "observe_scenario": "ordinary-app",
+      "verdict": "not_tested",
+      "evidence_file": "",
+      "checks": {
+        "no_stuck_pause_after_return": "not_tested",
+        "bars_and_wallpaper_recovered": "not_tested",
+        "no_process_restart_loop": "not_tested"
+      },
+      "notes": ""
+    }
+  ]
+}

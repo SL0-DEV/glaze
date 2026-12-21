@@ -257,13 +257,20 @@ Glaze alerts you when a new release is available and waits for you to choose **D
 You can also use **Check for updates** in the tray menu. See the
 [installation guide](docs/release.md) for signing, the ZIP option and removal.
 
+## Local development after 0.2.0
+
+The [agent CLI](docs/agent-control.md) previews settings and widget layout changes, checks
+for concurrent edits, and provides undo. The [compatibility runner](docs/compatibility.md)
+checks how Glaze responds to fullscreen windows and ordinary apps. Both are available from
+source in this development version.
+
 ## Build from source
 
 You need Windows 10 or 11 and [rustup](https://rustup.rs); the pinned nightly toolchain installs
 itself.
 
 ```powershell
-cargo build --release --workspace
+powershell -NoProfile -File scripts/cargo1.ps1 build --release --workspace
 target\release\glaze-core.exe      # engine + shell + tray icon
 target\release\glaze-studio.exe    # Studio (also: tray › Open Studio, or the desktop menu)
 ```
