@@ -1,11 +1,11 @@
-# Glaze 0.1.3: ten-minute second-PC check
+# Glaze 0.1.4: ten-minute second-PC check
 
 Before moving to another PC, run the packaged updater in its own process. From the source
 checkout, use a fresh test directory and the previous release ZIP. This fetches GitHub release
 metadata without showing an update prompt or downloading assets.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-setup.ps1 -TestRoot "D:\glaze-targets\setup-$([guid]::NewGuid())" -PreviousArchive dist\Glaze-0.1.2-windows-x64.zip -CheckGitHub
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-setup.ps1 -TestRoot "D:\glaze-targets\setup-$([guid]::NewGuid())" -PreviousArchive dist\Glaze-0.1.3-windows-x64.zip -CheckGitHub
 ```
 
 Use a second x64 Windows 11 PC or an existing VM as an ordinary user. Do not install Rust,
@@ -14,20 +14,21 @@ Have the Setup executable and its published SHA256 file. This checklist makes re
 desktop changes; save your work first. Record Windows build, GPU/driver, screen count,
 DPI/scaling and whether WebView2 is installed. Do not record private notification content.
 
-1. **0–1 min — Download and trust.** Verify `Get-FileHash .\GlazeSetup-0.1.3-x64.exe`.
+1. **0–1 min — Download and trust.** Verify `Get-FileHash .\GlazeSetup-0.1.4-x64.exe`.
    Run Setup without elevation. Record any SmartScreen or Smart App Control warning and
    publisher. Keep protection and policies enabled. For the upgrade pass, begin with
-   0.1.2 installed and a saved layout. Confirm Setup offers **Update**.
+   0.1.3 installed and a saved layout. Confirm Setup offers **Update**.
 2. **1–2 min — Installation.** Confirm `%LOCALAPPDATA%\Programs\Glaze` contains apps,
    CRT DLLs, `themes`, `effects`, `plugins`, identity, docs and uninstaller. Confirm Glaze
-   0.1.3 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
+   0.1.4 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
    `Get-AppxPackage glaze.Desktop`, and `Cert:\CurrentUser\TrustedPeople` leaf added by
    the install. A failed self-signed identity should leave Glaze running with live
    notification access unavailable; it must not request admin or enable Developer Mode.
-3. **2–4 min — First run.** Confirm full-screen animated onboarding. Choose a starter on a
-   fresh profile or skip setup on upgrade and verify the saved layout. Check the dock and
+3. **2–4 min — First run.** Confirm full-screen animated onboarding on a fresh profile and
+   choose a starter. Upgrading a profile that completed setup in 0.1.3 should preserve its
+   layout without repeating onboarding. Check the dock and
    taskbar on each display. Change the icon size, confirm it applies on both screens and
-   try **Edit displays separately**. Check About says 0.1.3. Confirm that **Check for updates**
+   try **Edit displays separately**. Check About says 0.1.4. Confirm that **Check for updates**
    in the tray reports the current release or offers a newer one without downloading it. Reopen
    Studio from Start. Verify `%APPDATA%\glaze\config.json` parses, the selected theme
    resolves inside the installed content/user theme folder, and settings persist after
