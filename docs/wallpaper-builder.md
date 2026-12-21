@@ -202,6 +202,11 @@ engine writes `%LOCALAPPDATA%\glaze\stack-errors.json` on every load of a stack:
   no layer moves).
 - **A moving stack is split.** The static prefix of the layers (everything before the first
   animated layer) is baked once. Only the rest runs at `fps`, at `scale`.
+- **Adjacent effects can share a draw.** In the moving part of the stack, a full-size normal
+  pass at full mix can feed a single-pass normal filter that reads only `sample_src(uv)`.
+  The filter still gets its own parameters and mix. The engine preserves the intermediate
+  8-bit color step, though rounding can differ slightly across drivers. Neighbor samples,
+  other scales and unsupported shaders keep their separate passes. No theme edits are needed.
 - Studio shows the sum of the `cost` of the active layers that run every frame, scaled by
   resolution, fps and scale, as an estimate such as "about 2% GPU at 30 fps". Studio and the
   engine split at the same layer (`glaze_theme::stack::per_frame_from`). A layer is active when

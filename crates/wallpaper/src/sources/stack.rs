@@ -25,6 +25,8 @@ use super::wic::{Budget, Decoder, Picture};
 use super::{Frame, Redraw, Source, begin};
 use crate::gpu::Gpu;
 
+mod fusion;
+
 /// Immediate data of an effect pass: `struct Paper` in effects/prelude.wgsl.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -243,6 +245,7 @@ enum LayerDraw {
 struct EffectDraw {
     passes: Vec<(wgpu::RenderPipeline, f32)>,
     params: wgpu::Buffer,
+    post_params: Option<wgpu::Buffer>,
     mix: f32,
     flags: u32,
     animated: bool,
@@ -343,13 +346,22 @@ impl StackSource {
         };
         let mut effect_dirs = Vec::new();
         let mut layers = Vec::new();
+        let mut moving = base.moves();
+        let mut last_shader = None;
         for layer in &config.layers {
+            let previous = last_shader.take().zip(layers.last_mut());
             if !layer.active() {
                 layers.push(LayerDraw::Skip);
                 continue;
             }
-            match LayerDraw::new(gpu, &kit, theme, roots, layer, &mut effect_dirs) {
-                Ok(draw) => layers.push(draw),
+            // Never join the baked prefix to a layer that runs on every frame.
+            let mut plan = fusion::Plan::new(previous.filter(|_| moving));
+            match LayerDraw::new(gpu, &kit, theme, roots, layer, &mut effect_dirs, &mut plan) {
+                Ok(draw) => {
+                    moving |= draw.moves();
+                    last_shader = plan.next;
+                    layers.push(draw);
+                }
                 Err(error) => {
                     let (line, message) = describe(&error);
                     log::error!("stack layer {:?}: {message} (line {line:?})", layer.id());
@@ -367,7 +379,7 @@ impl StackSource {
             }
         }
         let per_frame = stack::per_frame_from(base.moves(), layers.iter().map(LayerDraw::moves));
-        let moving = per_frame.is_some();
+        debug_assert_eq!(moving, per_frame.is_some());
         let reads_mouse = match &config.base {
             Base::Shader(_) | Base::Glsl(_) => {
                 matches!(&base, BaseDraw::Source(s) if !s.shared())
@@ -604,6 +616,14 @@ impl StackSource {
                                 entry(3, wgpu::BindingResource::TextureView(depth)),
                                 entry(4, effect.params.as_entire_binding()),
                                 entry(5, wgpu::BindingResource::TextureView(input)),
+                                entry(
+                                    6,
+                                    effect
+                                        .post_params
+                                        .as_ref()
+                                        .unwrap_or(&effect.params)
+                                        .as_entire_binding(),
+                                ),
                             ],
                         })
                     });
@@ -875,6 +895,16 @@ impl Kit {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         };
+        let uniform = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let effect_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effect"),
             entries: &[
@@ -882,17 +912,9 @@ impl Kit {
                 sampler_entry(1),
                 texture(2, true),
                 texture(3, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                uniform(4),
                 texture(5, true),
+                uniform(6),
             ],
         });
         let effect_pipeline_layout =
@@ -933,6 +955,31 @@ impl Kit {
             flat_depth: depth.create_view(&Default::default()),
         })
     }
+}
+
+fn effect_pipeline(
+    gpu: &Gpu,
+    kit: &Kit,
+    module: wgpu::naga::Module,
+    label: &str,
+    fragment: &str,
+) -> Result<wgpu::RenderPipeline> {
+    gpu.checked(|| {
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
+            });
+        pipeline(
+            gpu,
+            &kit.effect_pipeline_layout,
+            &shader,
+            "glaze_vs",
+            &shader,
+            fragment,
+        )
+    })
 }
 
 fn pipeline(
@@ -1268,6 +1315,7 @@ impl LayerDraw {
         roots: &[PathBuf],
         layer: &Layer,
         effect_dirs: &mut Vec<PathBuf>,
+        plan: &mut fusion::Plan<'_>,
     ) -> Result<Self> {
         Ok(match layer {
             Layer::Effect(l) => {
@@ -1277,6 +1325,14 @@ impl LayerDraw {
                 }
                 let manifest = &effect.manifest;
                 let mut passes = Vec::new();
+                let bytes = stack::params_bytes(&manifest.params, &l.params);
+                let params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("effect params"),
+                    size: bytes.len() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                gpu.queue.write_buffer(&params, 0, &bytes);
                 for (i, pass) in manifest.passes.iter().enumerate() {
                     let built = effect.pass(i)?;
                     let module = stack::check::wgsl(&built.code, |line| built.source_line(line))
@@ -1286,35 +1342,31 @@ impl LayerDraw {
                             }
                             diagnostic(d)
                         })?;
-                    let pipeline = gpu.checked(|| {
-                        let module =
-                            gpu.device
-                                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                                    label: Some(&manifest.id),
-                                    source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
-                                });
-                        pipeline(
-                            gpu,
-                            &kit.effect_pipeline_layout,
-                            &module,
-                            "glaze_vs",
-                            &module,
-                            "glaze_fx",
-                        )
-                    })?;
-                    passes.push((pipeline, pass.scale));
+                    if i + 1 == manifest.passes.len()
+                        && pass.scale == 1.0
+                        && l.blend == Blend::Normal
+                    {
+                        if i == 0
+                            && let Some(previous) = plan.join(gpu, kit, &built.code, &module)
+                        {
+                            previous.post_params = Some(params);
+                            previous.mix = l.mix;
+                            previous.animated |= manifest.animated;
+                            return Ok(LayerDraw::Skip);
+                        }
+                        if l.mix == 1.0 {
+                            plan.next = Some(built.code);
+                        }
+                    }
+                    passes.push((
+                        effect_pipeline(gpu, kit, module, &manifest.id, "glaze_fx")?,
+                        pass.scale,
+                    ));
                 }
-                let bytes = stack::params_bytes(&manifest.params, &l.params);
-                let params = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("effect params"),
-                    size: bytes.len() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                gpu.queue.write_buffer(&params, 0, &bytes);
                 LayerDraw::Effect(EffectDraw {
                     passes,
                     params,
+                    post_params: None,
                     mix: l.mix,
                     flags: OPAQUE | blend_bits(l.blend),
                     animated: manifest.animated,
@@ -1448,6 +1500,70 @@ mod tests {
     const COLOR: &str = r##""base": { "kind": "color", "color": "#203040" }"##;
 
     #[test]
+    fn adjacent_pixel_filters_match_the_separate_passes() {
+        let gpu = Gpu::headless().expect("a DX12 GPU");
+        let layers = r#"
+            {"kind":"effect","effect":"rain","params":{"fog":0.71}},
+            {"kind":"effect","effect":"light-leaks","mix":0.4},
+            {"kind":"effect","effect":"halftone"},
+            {"kind":"effect","effect":"color","params":{"exposure":-0.26,"warmth":0.87}}"#;
+        let json = format!(r#"{{ "kind": "stack", {COLOR}, "layers": [{layers}] }}"#);
+        let (theme, mut config) = stack_in("paired", &json, &[]);
+        let make = |config: &StackWallpaper| {
+            let source = StackSource::new_in(&gpu, &theme, config, &roots()).unwrap();
+            assert!(source.errors.is_empty(), "{:?}", source.errors);
+            source
+        };
+        let mut paired = make(&config);
+        assert!(matches!(paired.layers[1], LayerDraw::Skip));
+        assert!(matches!(paired.layers[2], LayerDraw::Effect(_)));
+        assert!(matches!(paired.layers[3], LayerDraw::Skip));
+        // A disabled layer between each pair leaves the draws separate.
+        let mut off = config.layers[0].clone();
+        let Layer::Effect(layer) = &mut off else {
+            unreachable!()
+        };
+        layer.enabled = false;
+        config.layers.insert(3, off.clone());
+        config.layers.insert(1, off);
+        let mut reference = make(&config);
+        for seconds in [1.0, 9.0] {
+            let want = render(&gpu, &mut reference, (257, 133), seconds);
+            let got = render(&gpu, &mut paired, (257, 133), seconds);
+            let worst = want
+                .iter()
+                .zip(&got)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 1, "maximum channel difference {worst}");
+        }
+        assert!(paired.targets[0].chain[1].is_none());
+        assert!(reference.targets[0].chain[1].is_some());
+    }
+
+    #[test]
+    fn neighborhood_filters_and_the_bake_boundary_keep_their_own_passes() {
+        let gpu = Gpu::headless().expect("a DX12 GPU");
+        let layers = r#"
+            {"kind":"effect","effect":"color"},
+            {"kind":"effect","effect":"light-leaks"},
+            {"kind":"effect","effect":"halftone","mix":0.5},
+            {"kind":"effect","effect":"color"}"#;
+        let json = format!(r#"{{ "kind":"stack", {COLOR}, "layers":[{layers}] }}"#);
+        let (theme, config) = stack_in("separate", &json, &[]);
+        let source = StackSource::new_in(&gpu, &theme, &config, &roots()).unwrap();
+        assert!(source.errors.is_empty(), "{:?}", source.errors);
+        assert_eq!(source.split, 1);
+        assert!(
+            source
+                .layers
+                .iter()
+                .all(|layer| matches!(layer, LayerDraw::Effect(_)))
+        );
+    }
+
+    #[test]
     fn mixed_multipass_effect_blends_with_the_base_without_a_full_size_scratch_target() {
         let gpu = Gpu::headless().expect("a DX12 GPU");
         let make = |mix: f32| {
@@ -1508,7 +1624,15 @@ mod tests {
             let layer: Layer =
                 serde_json::from_str(&format!(r#"{{ "kind": "effect", "effect": "{id}" }}"#))
                     .unwrap();
-            match LayerDraw::new(&gpu, &kit, &theme, &roots(), &layer, &mut Vec::new()) {
+            match LayerDraw::new(
+                &gpu,
+                &kit,
+                &theme,
+                &roots(),
+                &layer,
+                &mut Vec::new(),
+                &mut fusion::Plan::default(),
+            ) {
                 Ok(_) => compiled += 1,
                 Err(e) => failures.push(format!("{id}: {:?}", describe(&e))),
             }

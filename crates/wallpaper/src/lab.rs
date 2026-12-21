@@ -12,6 +12,9 @@
 //! Fields: theme folder (from the repo root); output folder; capture times in seconds; timed
 //! frames. Each capture writes `<t>s.bgra` (the final 2560x1440 frame) and `<t>s-kept.bgra`
 //! (the wallpaper at its render scale), tightly packed BGRA, with sizes in `frames.json`.
+//! Set `GLAZE_LAB_PACED=1` to space the timed wallpaper frames at 30 Hz, giving a desktop
+//! GPU a chance to drop to the clocks it uses between real frames. The paced run also saves
+//! `wallpaper.csv` for matching individual frames to clock samples. Glass-only stays unpaced.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -436,8 +439,16 @@ fn lab() {
     lab.profile();
     let mut wallpaper = [vec![], vec![], vec![], vec![], vec![]];
     let mut wallpaper_passes = Passes::default();
+    let paced = std::env::var_os("GLAZE_LAB_PACED").is_some();
+    let mut timestamps = Vec::new();
+    let started = std::time::Instant::now();
     for f in 0..frames {
-        let clock = Duration::from_secs_f64(5.0 + f64::from(f) / 30.0);
+        let elapsed = Duration::from_secs_f64(f64::from(f) / 30.0);
+        if paced {
+            std::thread::sleep(elapsed.saturating_sub(started.elapsed()));
+            timestamps.push(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis());
+        }
+        let clock = Duration::from_secs(5) + elapsed;
         let (ms, cpu, passes) = lab.timed(clock, f, true);
         for (k, v) in ms.iter().enumerate() {
             wallpaper[k].push(*v);
@@ -445,6 +456,19 @@ fn lab() {
         wallpaper[3].push(ms.iter().sum());
         wallpaper[4].push(cpu);
         wallpaper_passes.add(&passes);
+    }
+    if paced {
+        use std::fmt::Write;
+        let mut csv = String::from("unix_ms,wallpaper_ms,restore_ms,glass_ms,total_ms\n");
+        for (i, timestamp) in timestamps.iter().enumerate() {
+            writeln!(
+                csv,
+                "{timestamp},{},{},{},{}",
+                wallpaper[0][i], wallpaper[1][i], wallpaper[2][i], wallpaper[3][i]
+            )
+            .unwrap();
+        }
+        std::fs::write(out.join("wallpaper.csv"), csv).unwrap();
     }
     let mut glass = [vec![], vec![], vec![], vec![]];
     let mut glass_passes = Passes::default();
