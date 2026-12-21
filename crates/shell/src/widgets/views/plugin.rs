@@ -235,6 +235,11 @@ fn grid_columns(f: &Frame<'_>, columns: usize, children: &[View], width: f32) ->
     }
 }
 
+/// Compact a large title only when its text actually needs the space.
+fn title_overflows(f: &mut Frame<'_>, text: &str, width: f32) -> bool {
+    f.text.measure(text, &f.font(TextRole::LargeTitle)).0 > width
+}
+
 /// A node's natural height at `width`.
 fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
     match view {
@@ -259,7 +264,7 @@ fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
             let header = title.as_ref().map_or(0.0, |_| f.line(TextRole::Subheadline) + f.px(6.0));
             header + height(f, child, width - pad) + pad
         }
-        View::Text { role: VRole::LargeTitle, .. } if width < f.px(180.0) => f.line(TextRole::Title2),
+        View::Text { text, role: VRole::LargeTitle, .. } if title_overflows(f, text, width) => f.line(TextRole::Title2),
         View::Text { role: r, .. } => f.line(role(*r)),
         View::Icon { size, .. } => f.px(size.unwrap_or(16.0)),
         View::Button { .. } | View::Field { .. } | View::Select { .. } => f.px(f.theme.metrics.control),
@@ -388,7 +393,7 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             };
             let ink = tone(f, color.as_ref(), f.theme.color.label);
             let mut font = role(*r);
-            if matches!(font, TextRole::LargeTitle) && rect.width() < f.px(180.0) {
+            if matches!(font, TextRole::LargeTitle) && title_overflows(f, text, rect.width()) {
                 font = TextRole::Title2;
             }
             if matches!(font, TextRole::Subheadline | TextRole::Footnote | TextRole::Title2)

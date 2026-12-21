@@ -573,8 +573,10 @@ fn usage(state: &State, size: SizeClass) -> View {
     let sessions: u64 = history.providers.iter().map(|p| p.sessions).sum();
     let mut providers: Vec<_> = history.providers.iter().collect();
     providers.sort_by_key(|p| std::cmp::Reverse(p.cost.iter().sum::<u64>()));
+    // Reserve a complete first provider row on compact widgets.
+    let total_role = if size == SizeClass::Small { Role::Title2 } else { Role::LargeTitle };
     let mut children = vec![View::Stack {
-        children: vec![View::text(dollars(total), Role::LargeTitle), View::tinted(format!("30d · {sessions} sessions"), Role::Footnote, Tone::Secondary)],
+        children: vec![View::text(dollars(total), total_role), View::tinted(format!("30d · {sessions} sessions"), Role::Footnote, Tone::Secondary)],
         gap: Some(0.0),
     }];
     if size == SizeClass::Large && history.days.len() > 1 {
