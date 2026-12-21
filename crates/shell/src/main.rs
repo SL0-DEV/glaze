@@ -207,7 +207,7 @@ fn run() -> Result<()> {
                 if let Some(widgets) = &mut shell.widgets {
                     widgets.raw_message(&msg);
                 }
-                if shell.bars.message(&msg) {
+                if shell.bars.message(&msg) || shell.flyouts.accelerator(&mut ui, &mut shell.bars, &msg) {
                     continue;
                 }
                 if msg.hwnd.is_invalid() && msg.message == WM_FACT {

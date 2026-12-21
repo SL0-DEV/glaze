@@ -203,9 +203,9 @@ pub fn design_name(app: &App, bar: Option<Bar>) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "monochrome".into());
     let designs: &[(&str, &str)] = match bar {
-        Some(Bar::Top) => &crate::editing::bars::TOP_DESIGNS,
-        Some(Bar::Dock) => &crate::editing::bars::DOCK_DESIGNS,
-        None => &crate::editing::bars::PRESETS,
+        Some(Bar::Top) => crate::editing::bars::TOP_DESIGNS,
+        Some(Bar::Dock) => crate::editing::bars::DOCK_DESIGNS,
+        None => crate::editing::bars::PRESETS,
     };
     designs
         .iter()
@@ -715,8 +715,8 @@ pub fn same_bars(app: &mut App) {
 }
 
 pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
-    if edit.doc == DocId::Bars && edit.path.ends_with("/top/design")
-        && let Some(ops) = top_design_ops(app, &edit.path, value)
+    if edit.doc == DocId::Bars && (edit.path.ends_with("/top/design") || edit.path.ends_with("/dock/design"))
+        && let Some(ops) = bar_design_ops(app, &edit.path, value)
     {
         app.apply(&edit.label, ops);
         return true;
@@ -893,12 +893,15 @@ fn top_transparency(app: &App, design_path: &str, transparent: bool) -> Option<c
     })
 }
 
-pub(crate) fn top_design_ops(app: &App, path: &str, design: &Value) -> Option<Vec<crate::docs::Op>> {
+pub(crate) fn bar_design_ops(app: &App, path: &str, design: &Value) -> Option<Vec<crate::docs::Op>> {
     let name = design.as_str()?;
-    let base = glaze_bars::BarsConfig::parse(&json!({"top":{"design":name}}).to_string()).ok()?;
+    let (parent, _) = path.rsplit_once("/design")?;
+    let (scope, bar) = parent.rsplit_once('/')?;
+    let base = glaze_bars::BarsConfig::parse(&json!({bar:{"design":name}}).to_string()).ok()?;
     let mut ops = vec![crate::docs::Op {
         doc: DocId::Bars, path: path.into(), value: Some(design.clone()),
     }];
+    ops.extend(crate::editing::bars::layout_ops(bar, scope, Some(&base)));
     ops.extend(top_transparency(app, path, base.top.look.is_transparent()));
     Some(ops)
 }
@@ -908,15 +911,19 @@ pub(crate) fn top_design_ops(app: &App, path: &str, design: &Value) -> Option<Ve
 pub(crate) fn display_preset_ops(app: &App, preset: &Value) -> Option<Vec<crate::docs::Op>> {
     let base = glaze_bars::BarsConfig::parse(&json!({"preset":preset}).to_string()).ok()?;
     let transparent = base.top.look.is_transparent();
-    let base = serde_json::to_value(base).ok()?;
+    let fields = serde_json::to_value(&base).ok()?;
     let op = |path: &str, value| crate::docs::Op {
         doc: DocId::Bars, path: bar_path(app, path), value: Some(value),
     };
     let mut ops = vec![op("/preset", preset.clone())];
+    let path = bar_path(app, "/preset");
+    let scope = path.strip_suffix("/preset")?;
     for bar in ["top", "dock"] {
+        ops.extend(crate::editing::bars::layout_ops(bar, scope, Some(&base)));
         for field in ["design", "enabled"] {
             let path = format!("/{bar}/{field}");
-            ops.push(op(&path, base.pointer(&path)?.clone()));
+            let value = if path == "/dock/enabled" { json!(true) } else { fields.pointer(&path)?.clone() };
+            ops.push(op(&path, value));
         }
     }
     ops.extend(top_transparency(app, &bar_path(app, "/top/design"), transparent));
@@ -954,10 +961,14 @@ pub fn designs(app: &App, b: &mut B, c: &mut Col) {
 /// Pictured designs for one bar (or presets for both, with `None`); a pick applies at once.
 /// Shared with onboarding.
 pub fn design_cards(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>) {
+    design_gallery(app, b, c, bar, "panel-bar-designs");
+}
+
+pub(crate) fn design_gallery(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>, group: &'static str) {
     let designs: &[(&str, &str)] = match bar {
-        Some(Bar::Top) => &crate::editing::bars::TOP_DESIGNS,
-        Some(Bar::Dock) => &crate::editing::bars::DOCK_DESIGNS,
-        None => &crate::editing::bars::PRESETS,
+        Some(Bar::Top) => crate::editing::bars::TOP_DESIGNS,
+        Some(Bar::Dock) => crate::editing::bars::DOCK_DESIGNS,
+        None => crate::editing::bars::PRESETS,
     };
     let path = bar.map_or_else(|| "/preset".into(), |bar| format!("/{}/design", bar.key()));
     let current = bar_value(app, &path).unwrap_or(json!("monochrome"));
@@ -990,27 +1001,22 @@ pub fn design_cards(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>) {
         app,
         b,
         c,
-        key(("panel-bar-designs", bar)),
+        key((group, bar)),
         &choices,
         |b, index, pic| {
-            let mut raw = match (index, bar) {
-                (Some(index), Some(bar)) => {
-                    json!({bar.key(): {"design":designs[index].0,"enabled":true}})
-                }
-                (Some(index), None) => json!({"preset":designs[index].0}),
-                (None, _) => bar_values(app).raw.clone(),
-            };
-            // Pinned appearance choices survive a design pick. Copy the raw
-            // overrides, never the previous design's resolved defaults.
-            let current = bar_values(app);
-            for path in ["/appearance", "/look", "/top/look", "/dock/look"] {
-                if let Some(value) = current.raw.pointer(path) {
-                    crate::docs::apply_op(&mut raw, &crate::docs::Op {
-                        doc: DocId::Bars, path: path.into(), value: Some(value.clone()),
-                    });
+            // Preview the same edits the chooser commits, including removing stale
+            // transparency. Keep the user's real pins, overrides and module choices.
+            let mut raw = bar_values(app).raw.clone();
+            if let Some(index) = index {
+                let design = designs[index].0;
+                let ops = match bar {
+                    None => crate::editing::bars::preset_ops(app, design),
+                    Some(_) => bar_design_ops(app, &path, &json!(design)).unwrap_or_default(),
+                };
+                for op in ops {
+                    crate::docs::apply_op(&mut raw, &op);
                 }
             }
-            raw["dock"]["pinned"] = bar_value(app, "/dock/pinned").unwrap_or(json!([]));
             crate::panel::specimens::bars(app, b, pic, &raw, bar);
         },
     );
@@ -2374,6 +2380,26 @@ mod tests {
     }
 
     #[test]
+    fn paired_picks_keep_the_dock_and_pins_and_undo_visibility_together() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let pins = json!([{"path":"test.exe"}]);
+        let mut app = fixture(&ui, json!({"dock":{"enabled":false,"pinned":pins,"style":"taskbar","titles":true}}));
+        let before = app.docs.doc(DocId::Bars).raw.clone();
+        app.run(Action::Preset("paper"));
+        assert_eq!(bar_value(&app, "/dock/enabled"), Some(json!(true)));
+        assert_eq!(bar_value(&app, "/dock/pinned").unwrap()[0]["path"], "test.exe");
+        assert_eq!(bar_value(&app, "/dock/style"), Some(json!("floating")));
+        assert_eq!(bar_value(&app, "/dock/titles"), Some(json!(false)));
+        app.run(Action::Undo);
+        assert_eq!(app.docs.doc(DocId::Bars).raw, before);
+        app.nav.display = 1;
+        app.set(&Edit::new(DocId::Studio, "/panel/bar-preset", "Design"), json!("midnight"));
+        assert_eq!(bar_value(&app, "/dock/enabled"), Some(json!(true)));
+        app.nav.display = 0;
+        assert_eq!(bar_value(&app, "/dock/enabled"), Some(json!(false)));
+    }
+
+    #[test]
     fn design_picks_release_stale_transparency_only_on_the_selected_display() {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = fixture(&ui, json!({
@@ -2463,12 +2489,12 @@ mod tests {
             Action::Choose(c) if c.edit.path.as_ref() == path => Some(c),
             _ => None,
         }).unwrap();
-        assert_eq!(choices.current, Some(json!("fade")));
-        let pop = choices.options.iter().position(|(v, _)| v == "pop").unwrap();
-        app.chose(choices, pop);
-        assert_eq!(setting_value(&app, menu), Some(json!("pop")));
-        app.nav.display = 1;
+        assert_eq!(choices.current, Some(json!("pop")));
+        let fade = choices.options.iter().position(|(v, _)| v == "fade").unwrap();
+        app.chose(choices, fade);
         assert_eq!(setting_value(&app, menu), Some(json!("fade")));
+        app.nav.display = 1;
+        assert_eq!(setting_value(&app, menu), Some(json!("pop")));
     }
 
     #[test]

@@ -134,16 +134,27 @@ fn panel(f: &mut kit::Frame, out: &mut Out, rect: Rect, radius: f32, tokens: &To
             color: shadow.color,
         });
     }
-    if !glass {
+    if let Some(gradient) = &tokens.styles.background {
+        f.push(Op::Gradient { rect, radius, width: 0.0, gradient: gradient.clone() });
+    } else if !glass {
         f.fill_continuous(
             rect,
             radius,
             tokens.glass_style.smoothing,
             tokens.fill.unwrap_or(tokens.theme.color.surface),
         );
-        let edge = tokens.styles.edges[state];
-        let width = edge.width * f.s;
-        if width > 0.0 {
+    }
+    let edge = tokens.styles.edges[state];
+    let width = edge.width * f.s;
+    if width > 0.0 {
+        if let Some(gradient) = &tokens.styles.edge_gradients[state] {
+            f.push(Op::Gradient {
+                rect: rect.inflate(-width / 2.0),
+                radius: (radius - width / 2.0).max(0.0),
+                width,
+                gradient: gradient.clone(),
+            });
+        } else if !glass {
             f.push(if tokens.glass_style.smoothing > 0.0 {
                 Op::Continuous {
                     rect: rect.inflate(-width / 2.0),
@@ -173,7 +184,7 @@ fn item_wash(
 ) {
     f.fill(rect, radius, visual.fill);
     let width = visual.edge.width * f.s;
-    if tokens.material.is_none() && width > 0.0 {
+    if width > 0.0 {
         f.push(Op::Stroke {
             rect: rect.inflate(-width / 2.0),
             radius: (radius - width / 2.0).max(0.0),
@@ -2352,6 +2363,12 @@ pub(super) fn dock_with_drag(
             } else {
                 thickness / 2.0
             };
+            if d.indicator == IndicatorStyle::Glow && active {
+                for (spread, alpha) in [(3.0, 0.10), (1.5, 0.22)] {
+                    let spread = px(spread);
+                    f.fill(dot.inflate(spread), radius + spread, color.with_alpha(color.a * alpha));
+                }
+            }
             f.fill(dot, radius, color);
         }
         let notifications = badges.get(i).copied().unwrap_or_default();

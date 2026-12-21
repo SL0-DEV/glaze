@@ -1602,6 +1602,38 @@ impl Flyouts {
         self.ticker.schedule(true);
     }
 
+    /// Handle only the launcher's own shortcuts before RichEdit translates them into text.
+    pub fn accelerator(&mut self, ui: &mut Ui, bars: &mut Bars, msg: &windows::Win32::UI::WindowsAndMessaging::MSG) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_K, VK_MENU};
+        use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+        if msg.message != WM_KEYDOWN || msg.hwnd != self.surface.hwnd()
+            || !self.open.as_ref().is_some_and(|o| o.kind == Kind::Launcher)
+            || self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open)
+        {
+            return false;
+        }
+        // SAFETY: read the input thread's key state. Leave AltGr and text selection to RichEdit.
+        let down = |key: u16| (unsafe { GetKeyState(i32::from(key)) }) < 0;
+        let key = msg.wParam.0 as u16;
+        if !down(VK_CONTROL.0) || down(VK_MENU.0) || down(VK_SHIFT.0)
+            || (key != VK_K.0 && key != VK_TAB.0)
+        {
+            return false;
+        }
+        if msg.lParam.0 & (1 << 30) == 0 {
+            self.sync_field(ui, bars);
+            if key == VK_K.0 {
+                if let Some(hit) = self.open.as_ref().and_then(|o| o.panel.action_target()) {
+                    self.target(hit);
+                    self.with_panel(ui, bars, |panel, cx| panel.context(hit, cx));
+                }
+            } else {
+                self.with_panel(ui, bars, |panel, cx| panel.activate(launcher::SCOPE, cx));
+            }
+        }
+        true
+    }
+
     /// Input for the flyout's window.
     pub fn event(&mut self, ui: &mut Ui, bars: &mut Bars, id: SurfaceId, event: &Event) {
         if let Some(menu) = &mut self.menu

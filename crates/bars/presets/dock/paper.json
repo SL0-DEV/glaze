@@ -1,0 +1,23 @@
+{
+  "style": "floating",
+  "size": 38,
+  "margin": 10,
+  "padding": 8,
+  "spacing": 8,
+  "indicator": "dot",
+  "islands": false,
+  "counter": false,
+  "magnify": {"enabled":true,"scale":1.22,"range":2.5},
+  "extras": ["desktop","trash"],
+  "look": {
+    "scheme": "light",
+    "family": "macos",
+    "glyphs": "symbols",
+    "background": {"type":"solid","color":"#f6efdff5"},
+    "radius": 11,
+    "border": {"rest":{"width":1,"color":"#90512b55"}},
+    "items": {"radius":8,"hover":{"background":"#90512b1d"},"active":{"background":"#90512b30","scale":0.94}},
+    "indicator": {"active":"#90512b","running":"#90512baa","attention":"#c04221"}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

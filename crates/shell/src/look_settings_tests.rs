@@ -445,3 +445,24 @@ fn menus_and_flyouts_share_explicit_round_or_square_corners_and_edge() {
         }));
     }
 }
+
+#[test]
+fn automatic_tint_preserves_design_gradients_and_user_colors_take_priority() {
+    let ui = Ui::new().unwrap();
+    let user = settings(json!({"style":"liquid","material":{"tint":"auto"}}));
+    let bars = BarsConfig::parse(r#"{"preset":"midnight"}"#).unwrap();
+    for key in ["top", "dock"] {
+        let tokens = resolve(&user, &bars, key, &ui.text);
+        assert!(tokens.material.is_none());
+        let stops = &tokens.styles.background.as_ref().unwrap().stops;
+        assert_eq!(stops.len(), 3);
+        assert_eq!(stops[1].offset, 0.5);
+        assert_ne!(stops[0].color, stops[1].color);
+    }
+    let blue = settings(json!({"material":{"tint":"#3377aa"}}));
+    let tinted = resolve(&blue, &bars, "dock", &ui.text);
+    assert!(tinted.styles.background.is_none() && tinted.live_blur);
+    let neon = BarsConfig::parse(r#"{"preset":"neon-glass"}"#).unwrap();
+    let tokens = resolve(&user, &neon, "top", &ui.text);
+    assert!(tokens.styles.edge_gradients.iter().all(Option::is_some));
+}

@@ -1,0 +1,23 @@
+{
+  "style": "floating",
+  "size": 36,
+  "margin": 6,
+  "padding": 6,
+  "spacing": 5,
+  "indicator": "glow",
+  "islands": true,
+  "counter": false,
+  "magnify": false,
+  "extras": ["desktop","trash"],
+  "look": {
+    "scheme": "dark",
+    "family": "mono",
+    "glyphs": "fluent",
+    "background": {"type":"gradient","angle":110,"stops":["#281922fa","#492623fa"]},
+    "radius": 10,
+    "border": {"rest":{"width":1,"color":"#ff9b6955"}},
+    "items": {"radius":7,"hover":{"background":"#ff9b6924"},"active":{"background":"#ff9b693b","scale":0.94}},
+    "indicator": {"active":"#ff9b69","running":"#ff9b69aa","attention":"#ffd577"}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

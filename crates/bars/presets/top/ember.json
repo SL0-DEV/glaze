@@ -1,0 +1,22 @@
+{
+  "layout": "floating",
+  "height": 32,
+  "margin": 6,
+  "padding": 8,
+  "spacing": 3,
+  "left": ["start","app"],
+  "center": ["workspaces"],
+  "right": ["media","tray","volume","quick","clock"],
+  "clock": {"format":"HH:mm"},
+  "look": {
+    "scheme": "dark",
+    "family": "mono",
+    "glyphs": "fluent",
+    "font": {"size":13,"weight":500},
+    "background": {"type":"gradient","angle":110,"stops":["#281922fa","#492623fa"]},
+    "radius": 10,
+    "border": {"rest":{"width":1,"color":"#ff9b6955"}},
+    "items": {"radius":7,"hover":{"background":"#ff9b6924"},"active":{"background":"#ff9b693b"}}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

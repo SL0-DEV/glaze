@@ -1,0 +1,26 @@
+{
+  "style": "taskbar",
+  "size": 28,
+  "margin": 10,
+  "padding": 8,
+  "spacing": 5,
+  "indicator": "pill",
+  "islands": false,
+  "counter": false,
+  "align": "center",
+  "left": ["start"],
+  "right": ["notifications","power"],
+  "button": 46,
+  "magnify": false,
+  "look": {
+    "scheme": "dark",
+    "family": "material",
+    "glyphs": "default",
+    "background": {"type":"solid","color":"#2e3440f5"},
+    "radius": 12,
+    "border": {"rest":{"width":1,"color":"#88c0d055"}},
+    "items": {"radius":9,"hover":{"background":"#88c0d024"},"active":{"background":"#88c0d03b"}},
+    "indicator": {"active":"#88c0d0","running":"#88c0d0aa","attention":"#ffd577"}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

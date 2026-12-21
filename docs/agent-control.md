@@ -3,6 +3,15 @@
 `glaze-ctl` reads and edits the same four configuration files as Studio. Changes start
 as a preview. Applying them requires a state token, and each applied patch has an undo record.
 
+## Installed copy
+
+Open PowerShell and run the following to inspect the command set without changing any settings.
+
+```powershell
+$ctl = Join-Path $env:LOCALAPPDATA 'Programs\Glaze\glaze-ctl.exe'
+& $ctl capabilities
+```
+
 ## Try it in a separate profile
 
 Build the local CLI from the repository root. These examples assume the default target

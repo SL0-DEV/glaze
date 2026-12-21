@@ -3,14 +3,36 @@
   "height": 32,
   "look": {
     "family": "mono",
-    "background": { "type": "wallpaper", "brightness": 0.85 },
+    "background": {
+      "type": "wallpaper",
+      "brightness": 0.85
+    },
     "tint": 0.6,
     "saturation": 1.15,
     "noise": 0.025,
-    "glass": { "highlight": 0.25 },
+    "glass": {
+      "highlight": 0.16
+    },
     "items": {
-      "radius": 7
+      "radius": 7,
+      "hover": {
+        "background": "var(--fill-1)"
+      },
+      "active": {
+        "background": "var(--fill-2)",
+        "scale": 0.98
+      }
     }
   },
-  "animation": { "duration": 200, "curve": "smooth", "bar": { "style": "fade" }, "open": { "style": "pop", "duration": 150 } }
+  "animation": {
+    "duration": 200,
+    "curve": "smooth",
+    "bar": {
+      "style": "fade"
+    },
+    "open": {
+      "style": "pop",
+      "duration": 150
+    }
+  }
 }

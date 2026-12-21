@@ -3,20 +3,53 @@
   "size": 22,
   "padding": 6,
   "margin": 0,
-  "spacing": 2,
+  "spacing": 3,
   "button": 40,
   "indicator": "bar",
   "counter": false,
   "align": "start",
-  "left": ["start", "search"],
-  "right": ["tray", "network", "volume", "battery", "clock"],
+  "left": [
+    "start",
+    "search"
+  ],
+  "right": [
+    "tray",
+    "network",
+    "volume",
+    "battery",
+    "clock"
+  ],
   "extras": [],
-  "clock": { "format": "HH:mm" },
+  "clock": {
+    "format": "HH:mm"
+  },
   "look": {
     "family": "mono",
     "radius": 0,
-    "items": { "radius": 6 },
-    "indicator": { "running": "var(--t2)", "active": "accent" }
+    "items": {
+      "radius": 6,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.95
+      }
+    },
+    "indicator": {
+      "running": "var(--t2)",
+      "active": "accent"
+    }
   },
-  "animation": { "duration": 160, "curve": "snappy", "bar": { "style": "slide" }, "open": { "style": "pop", "duration": 140 } }
+  "animation": {
+    "duration": 160,
+    "curve": "snappy",
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "pop",
+      "duration": 140
+    }
+  }
 }

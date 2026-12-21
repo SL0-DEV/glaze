@@ -8,7 +8,8 @@
   "counter": false,
   "attention": "bounce",
   "magnify": {
-    "scale": 1.65,
+    "enabled": true,
+    "scale": 1.45,
     "range": 3
   },
   "extras": [
@@ -41,13 +42,20 @@
     "glass": {
       "style": "liquid",
       "intensity": 1,
-      "refraction": 0.55,
+      "refraction": 0.38,
       "highlight": 0.5,
-      "tint": 0.08,
-      "blur": 0.5
+      "tint": 0.16,
+      "blur": 0.38
     },
     "items": {
-      "radius": 10
+      "radius": 12,
+      "hover": {
+        "background": "var(--fill-1)"
+      },
+      "active": {
+        "background": "var(--fill-2)",
+        "scale": 0.94
+      }
     }
   },
   "animation": {
@@ -58,7 +66,7 @@
       "dock": {
         "magnify": {
           "curve": "linear",
-          "duration": 70
+          "duration": 85
         },
         "bounce": {
           "duration": 620
@@ -66,9 +74,9 @@
       }
     },
     "open": {
-      "style": "fade",
+      "style": "pop",
       "curve": "ease-out",
-      "duration": 130
+      "duration": 155
     }
   }
 }

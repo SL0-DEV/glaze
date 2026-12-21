@@ -5,13 +5,12 @@
 use glaze_config::look::Style;
 use glaze_ui::controls::{Align, Behavior, key};
 use glaze_ui::{Rect, Rgba, Role};
-use serde_json::json;
 
 use super::controls::{button, display_name, display_order, font, height, icon_button, text};
 use super::specimens::{self, MaterialSample};
 use super::tokens::{hex, radius, status_ok, status_warn};
 use super::{Command, Page};
-use crate::actions::{Action, Bar, Edit};
+use crate::actions::{Action, Bar};
 use crate::app::App;
 use crate::docs::DocId;
 use crate::theme::glyph;
@@ -1186,60 +1185,6 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         w: content_w,
         view: key("window-stage"),
     };
-    stage_bar_presets(app, b, &mut col, target_bar);
+    super::editors::design_gallery(app, b, &mut col, target_bar, "stage-bar-designs");
     col.y.max(viewport.bottom)
-}
-
-/// Compact multi-column bar preset/design cards for the Bars stage, with live hover preview.
-fn stage_bar_presets(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>) {
-    let designs: &[(&str, &str)] = match bar {
-        Some(Bar::Top) => &crate::editing::bars::TOP_DESIGNS,
-        Some(Bar::Dock) => &crate::editing::bars::DOCK_DESIGNS,
-        None => &crate::editing::bars::PRESETS,
-    };
-    let path = bar.map_or_else(|| "/preset".into(), |bar| format!("/{}/design", bar.key()));
-    let current = super::editors::bar_value(app, &path).unwrap_or(json!("monochrome"));
-    let choices: Vec<_> = designs
-        .iter()
-        .map(|(id, label)| {
-            (
-                *label,
-                current == *id,
-                if bar.is_none() {
-                    if super::editors::bar_path(app, "/preset") == "/preset" {
-                        Action::Preset(id)
-                    } else {
-                        Action::Set(
-                            Edit::new(DocId::Studio, "/panel/bar-preset", "Bar design"),
-                            json!(id),
-                        )
-                    }
-                } else {
-                    Action::Set(
-                        Edit::new(DocId::Bars, super::editors::bar_path(app, &path), "Bar design"),
-                        json!(id),
-                    )
-                },
-            )
-        })
-        .collect();
-    super::choosers::strips(
-        app,
-        b,
-        c,
-        key(("stage-bar-designs", bar)),
-        &choices,
-        |b, index, pic| {
-            let mut raw = match (index, bar) {
-                (Some(index), Some(bar)) => {
-                    json!({bar.key(): {"design": designs[index].0, "enabled": true}})
-                }
-                (Some(index), None) => json!({"preset": designs[index].0}),
-                (None, _) => app.docs.doc(DocId::Bars).raw.clone(),
-            };
-            raw["dock"]["pinned"] =
-                super::editors::bar_value(app, "/dock/pinned").unwrap_or(json!([]));
-            specimens::bars(app, b, pic, &raw, bar);
-        },
-    );
 }

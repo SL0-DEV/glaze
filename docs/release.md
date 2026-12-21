@@ -1,8 +1,8 @@
-# Glaze 0.2.0 installation and release packaging
+# Glaze 0.3.0 installation and release packaging
 
-Download `GlazeSetup-0.2.0-x64.exe` from [GitHub Releases](https://github.com/Snowy7/glaze/releases)
+Download `GlazeSetup-0.3.0-x64.exe` from [GitHub Releases](https://github.com/Snowy7/glaze/releases)
 and run it as your regular Windows user. Alternatively, extract the entire
-`Glaze-0.2.0-windows-x64.zip` archive and double-click `install.cmd`. No administrator prompt, Rust, Visual Studio,
+`Glaze-0.3.0-windows-x64.zip` archive and double-click `install.cmd`. No administrator prompt, Rust, Visual Studio,
 Windows SDK, repo checkout, or paid certificate is needed to run the application.
 Requirements: Windows 10 2004 (build 19041) or Windows 11, x64. Wallpaper rendering uses
 Direct3D 12. Web wallpapers additionally need Microsoft's Evergreen WebView2 Runtime;
@@ -20,7 +20,7 @@ The installer verifies SHA256 hashes of the payload, copies it to
 using `glaze-core --autostart on`, and creates **Glaze Studio** in your Start Menu. Core uses
 a per-user, least-privilege logon task, falling back to the HKCU Run value if Task Scheduler
 is unavailable. Both point to the installed executable, never a build folder. An HKCU
-Uninstall entry makes **Glaze 0.2.0** available in Windows Settings > Apps. Launching after
+Uninstall entry makes **Glaze 0.3.0** available in Windows Settings > Apps. Launching after
 install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
 Save your work in Studio and Files first. Running setup over a previous release updates
@@ -135,8 +135,8 @@ MakeAppx/SignTool and an installed MSVC x64 CRT redistributable source are neede
 packaging machine. `-CrtDirectory` can supply `Microsoft.VC*.CRT` explicitly. The packager
 copies those redistributable DLLs app-locally, avoiding dependence on the build PC's PATH.
 
-Publish `GlazeSetup-0.2.0-x64.exe`, its `.exe.sig` and `.exe.sha256` alongside
-`Glaze-0.2.0-windows-x64.zip` and its `.zip.sha256` from `dist/` (gitignored).
+Publish `GlazeSetup-0.3.0-x64.exe`, its `.exe.sig` and `.exe.sha256` alongside
+`Glaze-0.3.0-windows-x64.zip` and its `.zip.sha256` from `dist/` (gitignored).
 The packager uses the Windows .NET Framework C# compiler and the package signer's RSA key.
 Keep the update signing key consistent across releases. A changed key requires a manual upgrade.
 The update signature is separate from Windows Authenticode and SmartScreen reputation.

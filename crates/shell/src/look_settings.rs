@@ -74,6 +74,10 @@ pub fn preview_bar(
     look::glass_layer(config, key, &mut own, skin.glass);
     bar(desktop, Family::Bars, config, key, &mut own, &mut base, system, text);
     let mut tokens = look::Tokens::resolve_settings(&own, &base, system, desktop, text);
+    if tokens.fill.is_some() {
+        tokens.adapt_ink(&own, None);
+        tokens.cache_config(&own, config);
+    }
     tokens.explicit_radius |= look::explicit_look(config, key, "/radius");
     tokens
 }
@@ -165,7 +169,12 @@ pub fn bar(
     // must not leak onto a plate (or vice versa) when a material changes.
     let own_body = own("/transparent");
     let own_fill = own("/background");
-    if own_fill {
+    // Automatic wallpaper tint should leave a design's painted palette intact.
+    // An explicit glass tint or body selection can still replace it.
+    let painted = matches!(bar.background, Some(glaze_bars::style::Fill::Solid { .. }
+        | glaze_bars::style::Fill::Gradient(_)));
+    let keep_paint = painted && !own_body && !matches!(material.tint, Some(Paint::Color(_)));
+    if own_fill || keep_paint {
         if !own_body {
             bar.transparent = None;
         }

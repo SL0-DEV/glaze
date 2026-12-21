@@ -131,7 +131,17 @@ impl PreviewOp {
             (Document::Bars, ["dock", "design"]) => {
                 return optional(serde_json::from_value::<glaze_bars::config::DockDesign>(self.value.clone()).is_ok());
             }
-            (Document::Bars, ["top" | "dock", "enabled"]) => return optional(self.value.is_boolean()),
+            (Document::Bars, ["top", "layout"]) => {
+                return optional(serde_json::from_value::<glaze_bars::config::TopLayout>(self.value.clone()).is_ok());
+            }
+            (Document::Bars, ["dock", "style"]) => {
+                return optional(serde_json::from_value::<glaze_bars::config::DockStyle>(self.value.clone()).is_ok());
+            }
+            (Document::Bars, ["dock", "indicator"]) => {
+                return optional(serde_json::from_value::<glaze_bars::config::IndicatorStyle>(self.value.clone()).is_ok());
+            }
+            (Document::Bars, ["top" | "dock", "enabled"] | ["dock", "islands" | "titles"]
+                | ["top", "look", "transparent"]) => return optional(self.value.is_boolean()),
             (Document::Bars, ["look", "style"] | ["top" | "dock", "look", "style"]) => {
                 return optional(serde_json::from_value::<glaze_bars::style::NativeStyle>(self.value.clone()).is_ok());
             }

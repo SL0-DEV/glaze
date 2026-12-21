@@ -79,9 +79,15 @@ overrides. Theme `bars.appearance` supplies the appearance under `bars.json`'s a
 }
 ```
 
-- `preset`: monochrome, macos, windows11, windows10, chromeos, islands, floating. Existing neon names
-  load for compatibility; their decoration is dropped. Top/dock designs still select metrics,
-  modules, layout and family independently.
+- `preset` selects a pair. The built-in identifiers are `monochrome`, `macos`, `windows11`,
+  `windows10`, `chromeos`, `islands`, `neon-glass`, `floating`, `pill`, `edge`, `graphite`,
+  `paper`, `midnight`, `nord`, `mocha`, `terminal`, `ember` and `porcelain`.
+- Studio's paired picker turns on the dock and applies the preset's top-bar visibility.
+  Choosing a design releases stale layout overrides on that bar, including the dock's style,
+  titles, islands and indicator. Pins, monitor assignments and custom modules stay in place.
+  Undo reverses the pick. In a hand-written configuration, set `dock.enabled` explicitly.
+- `top.design` and `dock.design` can be mixed independently. Run `glaze-ctl capabilities`
+  to list every available design.
 - `taskbar.mode`: keep, autohide or hide. `taskbar.alignment`: left/center, or omitted to leave it alone.
   With both bars disabled the native taskbar is kept. Enabling the dock hides the Windows
   taskbar unless you explicitly set the taskbar mode.
@@ -336,8 +342,9 @@ and state controls, separate motion leaves and show/open styles, and inheritance
 first-round handoff, renderer knobs and Windows style synchronization remained pending; the
 round-two section above and C25 record their later implementations and remaining contracts.
 
-CSS, gradient/image **surface fills**, noise, glow, neon and shaped corners are ignored with one
-warning per process. Image app icons are retained. There is no CSS renderer or DWM blur fallback.
+Native bar backgrounds and borders support linear and radial gradients. Neon glass uses a
+gradient rim and a glow indicator. Conic gradients, image backgrounds, CSS, noise, decorative
+glows and bevel, scoop or notch corners remain unsupported. App icons can still use images.
 
 ## Geometry and input
 
@@ -526,7 +533,7 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 | Language | Keyboard header, type-to-filter installed layouts in a grouped card with short codes, the front app's checked; choosing switches it | `flyouts::language` |
 | Power | Power header, grouped card separating immediate actions (lock, sleep) from session-ending ones (sign out, restart, shut down); the last three show a destructive confirmation that Escape cancels back to the list | `system::power` |
 | TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar, and it stays open behind an icon's menu (see below) | `Bars::tray`, `Bars::click_tray` |
-| Launcher | Win11 pin grid or Compact list; RichEdit search/IME with clear `×`, inline calculator and unit converter answer card (Enter/click copies), Apps/Settings/Recent files/Files sections, result actions `…` / right-click menu (Open, Run as administrator, Open file location, Copy path, Pin), all apps, filterable rich clipboard history cards, user/hint + Settings/Power footer | `apps.json`, eight-second initial build, Start-folder watcher/ten-minute stale check; `launcher.json` usage count/recency |
+| Launcher | Win11 pin grid or Compact list. Ctrl+Tab cycles All, Apps, Files and Settings, skipping Files when disabled. Ctrl+K, Ctrl+Enter and right-click open result actions. Enter opens a result or copies an answer or clipboard entry. Escape clears the search, then backs out of the current view. | `apps.json` caches Start entries and `launcher.json` tracks local recency and frequency |
 
 - **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
   `winkey` hook, installed while `launcher.winKey` is on and the taskbar is hidden; a fullscreen app

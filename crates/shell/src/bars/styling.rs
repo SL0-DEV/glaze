@@ -1,7 +1,26 @@
 //! Flat item and surface states, resolved once per look. Explicit surface hairlines may draw
 //! over glass; the engine owns its specular rim and shadow.
 use glaze_bars::style::{BorderStyle, ColorRef, ItemStyle, Look, Paint, ShadowStyle};
+use glaze_ui::paint::{Gradient, GradientStop};
 use glaze_ui::{Rgba, Theme};
+
+fn gradient(source: &glaze_bars::style::Gradient, color: &impl Fn(&ColorRef) -> Rgba) -> Option<Gradient> {
+    use glaze_bars::style::{GradientKind, Stop};
+    let angle = match source.kind {
+        GradientKind::Linear => Some((source.angle - 90.0).to_radians()),
+        GradientKind::Radial => None,
+        GradientKind::Conic => return None,
+    };
+    let last = source.stops.len().saturating_sub(1).max(1);
+    let stops: Vec<_> = source.stops.iter().enumerate().map(|(i, stop)| {
+        let (ink, offset) = match stop {
+            Stop::Color(c) => (c, i as f32 / last as f32),
+            Stop::At { color, at } => (color, *at),
+        };
+        GradientStop { color: color(ink), offset }
+    }).collect();
+    Some(Gradient::new(&stops, angle))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Edge {
@@ -32,6 +51,8 @@ pub struct Styles {
     pub configured_items: bool,
     pub press_sink: bool,
     pub edges: [Edge; 3],
+    pub edge_gradients: [Option<Gradient>; 3],
+    pub background: Option<Gradient>,
     pub shadows: [Option<Shadow>; 3],
     pub outset: f32,
 }
@@ -130,7 +151,23 @@ impl Styles {
             .flatten()
             .map(|s| s.blur + s.spread.max(0.0) + s.x.abs().max(s.y.abs()) + 1.0)
             .fold(0.0_f32, f32::max);
+        let edge_gradient = |border: Option<&BorderStyle>| {
+            match border.and_then(|style| style.color.as_ref())
+                .or_else(|| look.border.rest.as_ref()?.color.as_ref()) {
+                Some(Paint::Gradient(g)) => gradient(g, &color),
+                _ => None,
+            }
+        };
         Self {
+            background: match &look.background {
+                Some(glaze_bars::style::Fill::Gradient(g)) => gradient(g, &color),
+                _ => None,
+            },
+            edge_gradients: [
+                edge_gradient(None),
+                edge_gradient(look.border.hover.as_ref()),
+                edge_gradient(look.border.active.as_ref()),
+            ],
             items: [rest, hover, active],
             item_radius: look.items.radius,
             configured_items: look.items.rest.is_some()

@@ -1,0 +1,22 @@
+{
+  "layout": "floating",
+  "height": 36,
+  "margin": 8,
+  "padding": 12,
+  "spacing": 5,
+  "left": ["start","app"],
+  "center": ["clock"],
+  "right": ["media","tray","network","volume","quick"],
+  "clock": {"format":"ddd, MMM d   HH:mm"},
+  "look": {
+    "scheme": "light",
+    "family": "macos",
+    "glyphs": "symbols",
+    "font": {"family":"Georgia","size":14,"weight":400},
+    "background": {"type":"solid","color":"#f6efdff5"},
+    "radius": 11,
+    "border": {"rest":{"width":1,"color":"#90512b55"}},
+    "items": {"radius":8,"hover":{"background":"#90512b1d"},"active":{"background":"#90512b30"}}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

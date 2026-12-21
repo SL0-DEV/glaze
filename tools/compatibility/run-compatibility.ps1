@@ -74,14 +74,14 @@ function Resolve-CompatibilityExecutable {
         'release' { 'release' }
     }
     $resolvedTarget = [IO.Path]::GetFullPath($TargetDir)
-    $candidate = Join-Path $resolvedTarget "$profileDir\examples\compatibility.exe"
+    $candidate = Join-Path $resolvedTarget "$profileDir\glaze-compat.exe"
 
     if ($ShouldBuild) {
         $cargo1 = Join-Path $repoRoot 'scripts\cargo1.ps1'
         if (-not (Test-Path -LiteralPath $cargo1)) {
             throw "Missing workspace cargo wrapper: $cargo1"
         }
-        $buildArgs = @('build', '-p', 'glaze-core', '--example', 'compatibility')
+        $buildArgs = @('build', '-p', 'glaze-core', '--bin', 'glaze-compat')
         if ($BuildProfile -eq 'release') {
             $buildArgs += '--release'
         } elseif ($BuildProfile -eq 'live') {
@@ -100,7 +100,7 @@ function Resolve-CompatibilityExecutable {
                 $ErrorActionPreference = $oldPref
             }
             if ($buildCode -ne 0) {
-                throw "Failed to build compatibility example (exit $buildCode)"
+                throw "Failed to build glaze-compat (exit $buildCode)"
             }
         } finally {
             $env:CARGO_TARGET_DIR = $oldTarget
@@ -112,12 +112,12 @@ function Resolve-CompatibilityExecutable {
         return $candidate
     }
 
-    $fallback = Join-Path $repoRoot "target\$profileDir\examples\compatibility.exe"
+    $fallback = Join-Path $repoRoot "target\$profileDir\glaze-compat.exe"
     if (Test-Path -LiteralPath $fallback) {
         return $fallback
     }
 
-    throw "Compatibility executable not found at '$candidate' or '$fallback'. Pass -Build or build with: powershell -NoProfile -File scripts/cargo1.ps1 build -p glaze-core --example compatibility"
+    throw "glaze-compat.exe not found at '$candidate' or '$fallback'. Pass -Build or specify -Executable."
 }
 
 $exePath = Resolve-CompatibilityExecutable -ExplicitPath $Executable -TargetDir $Target -BuildProfile $Profile -ShouldBuild:$Build.IsPresent

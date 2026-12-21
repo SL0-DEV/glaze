@@ -3,7 +3,7 @@
   "size": 24,
   "padding": 12,
   "margin": 0,
-  "spacing": 0,
+  "spacing": 2,
   "button": 44,
   "magnify": false,
   "indicator": "pill",
@@ -49,7 +49,7 @@
       }
     },
     "items": {
-      "radius": 4,
+      "radius": 7,
       "rest": {
         "color": "text"
       },
@@ -57,13 +57,18 @@
         "background": "var(--fill-1)"
       },
       "active": {
-        "background": "var(--fill-1)"
+        "background": "var(--fill-2)",
+        "scale": 0.96
       }
     },
     "indicator": {
       "running": "var(--t2)",
       "active": "system-accent-light-2",
       "attention": "#ffb900"
+    },
+    "glass": {
+      "style": "frosted",
+      "highlight": 0.18
     }
   },
   "animation": {

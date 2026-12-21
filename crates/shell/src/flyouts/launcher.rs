@@ -2,7 +2,7 @@
 //! instant calculator & unit conversions, Start-menu apps (`glaze_bars::flyouts::index`, cached
 //! in `apps.json`), Settings pages, recent/indexed files, and a filterable clipboard history.
 //! Typing filters live; Up/Down move the choice, Enter opens (or copies a calculated answer),
-//! and Ctrl+Enter, `…` or right-click opens per-result actions (Run as administrator, Open file location,
+//! and Ctrl+K, Ctrl+Enter, `…` or right-click opens per-result actions (Run as administrator, Open file location,
 //! Copy path, Pin/Unpin).
 
 use std::cell::OnceCell;
@@ -41,12 +41,43 @@ const CLIPBOARD: HitId = 13;
 const CLEAR_QUERY: HitId = 14;
 const ANSWER: HitId = 15;
 const BACK_CLIPBOARD: HitId = 16;
+pub(super) const SCOPE: HitId = 17;
+const ACTIONS: HitId = 18;
+const PRIMARY: HitId = 19;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Apps,
+    Files,
+    Settings,
+}
+
+impl Scope {
+    fn next(self, files: bool) -> Self {
+        match self {
+            Self::All => Self::Apps,
+            Self::Apps if files => Self::Files,
+            Self::Apps | Self::Files => Self::Settings,
+            Self::Settings => Self::All,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Apps => "Apps",
+            Self::Files => "Files",
+            Self::Settings => "Settings",
+        }
+    }
+}
 const RECOMMENDED: HitId = 20_000;
 const CLIP: HitId = 30_000;
 /// Trailing `…` actions button for result row `i`: `ROW_MENU + i`.
 const ROW_MENU: HitId = 40_000;
 /// The search field's height, design px.
-const FIELD: f32 = 42.0;
+const FIELD: f32 = 46.0;
 /// How old the app index may be before it is rebuilt in the background.
 const STALE: Duration = Duration::from_secs(10 * 60);
 /// Clipboard preview card height, design px.
@@ -263,7 +294,7 @@ pub struct Launcher {
     clipboard: Option<glaze_bars::flyouts::clipboard::History>,
     clip_thumbs: Vec<Option<Arc<Image>>>,
     menu_entries: Vec<Entry<PanelCommand>>,
-    user: String,
+    scope: Scope,
 }
 
 /// The search field's well and the text's rectangle inside it at scale `s` (device px): the
@@ -274,7 +305,7 @@ fn field_rects(s: f32, pad: f32) -> (Rect, Rect) {
     let well = Rect::new(px(pad), px(pad), width - 2.0 * px(pad), px(FIELD));
     let inner = Rect {
         left: well.left + px(12.0) + px(18.0) + px(8.0),
-        right: well.right - px(34.0),
+        right: well.right - px(168.0),
         ..well
     };
     let line = (FIELD_TEXT * s * 1.33).ceil().min(inner.height());
@@ -290,13 +321,14 @@ fn field_rects(s: f32, pad: f32) -> (Rect, Rect) {
 }
 
 /// The search text's size, design px (Spotlight's large field).
-const FIELD_TEXT: f32 = 16.0;
+const FIELD_TEXT: f32 = 17.0;
+const MIN_ROW: f32 = 42.0;
 
 impl Launcher {
     pub fn new(cx: &mut Cx, window: HWND) -> Self {
         let theme = cx.look.theme();
         let pad = theme.metrics.pad;
-        let row_h = theme.metrics.row_single;
+        let row_h = theme.metrics.row_single.max(MIN_ROW);
         let field_rect = field_rects(cx.scale, pad).1;
         let cache = files::local("apps.json").ok();
         let fresh = cache
@@ -360,20 +392,21 @@ impl Launcher {
             clipboard: None,
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
-            user: String::new(),
+            scope: Scope::All,
         };
         launcher.resolve_pins();
+        launcher.update_recommended();
         launcher
     }
 
-    const WIDTH: f32 = 560.0;
+    const WIDTH: f32 = 620.0;
 
     /// A launcher over `apps` with `field` (tests), as it opens at scale 1.
     #[cfg(test)]
     pub fn with(field: TextField, apps: Vec<App>, history: History) -> Self {
         let theme = super::look::Look::default().theme();
         let pad = theme.metrics.pad;
-        let row_h = theme.metrics.row_single;
+        let row_h = theme.metrics.row_single.max(MIN_ROW);
         Self {
             field: Some(field),
             window: None,
@@ -409,7 +442,7 @@ impl Launcher {
             clipboard: None,
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
-            user: String::new(),
+            scope: Scope::All,
         }
     }
 
@@ -421,7 +454,7 @@ impl Launcher {
             field: None,
             window: None,
             field_rect: field_rects(1.0, pad).1,
-            row_h: theme.metrics.row_single,
+            row_h: theme.metrics.row_single.max(MIN_ROW),
             query: query.into(),
             answer: calc::evaluate(query),
             copied_notice: None,
@@ -452,7 +485,7 @@ impl Launcher {
             clipboard: None,
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
-            user: String::new(),
+            scope: Scope::All,
         };
         l.restart();
         l
@@ -500,7 +533,12 @@ impl Launcher {
     }
 
     fn grid(&self) -> bool {
-        !self.compact && !self.all_apps && self.query.trim().is_empty() && !self.clipboard_open
+        self.scope == Scope::All
+            && !self.compact
+            && !self.all_apps
+            && self.query.trim().is_empty()
+            && !self.clipboard_open
+            && !self.pinned_apps.is_empty()
     }
 
     fn resolve_pins(&mut self) {
@@ -509,6 +547,19 @@ impl Launcher {
             .pins
             .iter()
             .map(|pin| resolve_pin(pin, &self.apps, None))
+            .collect();
+    }
+
+    // App suggestions should not depend on whether recent-file access is enabled
+    // or which provider replies first.
+    fn update_recommended(&mut self) {
+        self.recommended = self.history.recent.iter()
+            .filter_map(|run| self.apps.iter().find(|a| a.id == run.id))
+            .filter(|app| !self.pinned_apps.iter().any(|p| p.id == app.id))
+            .take(2)
+            .chain(self.recent_files.iter())
+            .take(3)
+            .cloned()
             .collect();
     }
 
@@ -532,6 +583,7 @@ impl Launcher {
             return false;
         }
         self.pinned_apps = pins;
+        self.update_recommended();
         self.load_icons(cx);
         true
     }
@@ -543,6 +595,23 @@ impl Launcher {
         if self.grid() {
             return self.pinned_apps.iter().collect();
         }
+        let empty = self.query.trim().is_empty();
+        if self.scope == Scope::Files {
+            if !self.files {
+                return Vec::new();
+            }
+            if empty {
+                return self.recent_files.iter().collect();
+            }
+            if let Some(files) = &self.indexed_files {
+                return files.iter().collect();
+            }
+        }
+        if matches!(self.scope, Scope::Files | Scope::Settings) {
+            let order = self.extra_order.get_or_init(|| ranked(&self.extras, &self.history, &self.query));
+            return order.iter().map(|&i| &self.extras[i])
+                .filter(|app| kind(app) == self.scope.label()).collect();
+        }
         let order = self.app_order.get_or_init(|| {
             if self.all_apps && self.query.trim().is_empty() {
                 let mut order: Vec<_> = (0..self.apps.len()).collect();
@@ -553,7 +622,10 @@ impl Launcher {
             }
         });
         let mut found: Vec<_> = order.iter().map(|&i| &self.apps[i]).collect();
-        if !self.query.trim().is_empty() {
+        if self.scope == Scope::Apps {
+            return found;
+        }
+        if !empty {
             let order = self
                 .extra_order
                 .get_or_init(|| ranked(&self.extras, &self.history, &self.query));
@@ -604,6 +676,7 @@ impl Launcher {
             .into_iter()
             .skip(first)
             .take(count)
+            .chain(self.recommended.iter().filter(|_| self.grid()))
             .map(|a| (a.id.clone(), a.icon.clone()))
             .collect();
         self.icons = wanted
@@ -626,7 +699,8 @@ impl Launcher {
         let generation = self.index_generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.indexed_files = None;
         self.file_details.clear();
-        if !self.files || self.query.trim().is_empty() || self.clipboard_open {
+        if !self.files || self.query.trim().is_empty() || self.clipboard_open
+            || !matches!(self.scope, Scope::All | Scope::Files) {
             return;
         }
         let query = self.query.clone();
@@ -801,7 +875,11 @@ impl Launcher {
 
     fn update_search(&mut self, cx: &mut Cx) -> Effect {
         self.copied_notice = None;
-        self.answer = if self.clipboard_open { None } else { calc::evaluate(&self.query) };
+        self.answer = if !self.clipboard_open && self.scope == Scope::All {
+            calc::evaluate(&self.query)
+        } else {
+            None
+        };
         self.search_files(cx);
         self.restart();
         self.load_icons(cx);
@@ -834,7 +912,14 @@ impl Launcher {
                 opacity: 1.0,
                 source: None,
             }),
-            None => f.icon(icon, Icon::Apps, 26.0, c.label),
+            None => {
+                // Preserve a visual identity while Windows resolves the real shortcut icon.
+                let palette = [[67, 138, 245], [193, 90, 159], [32, 162, 151], [219, 126, 57], [135, 106, 220]];
+                let hash = app.id.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+                let color = Rgba::rgb8(palette[hash % palette.len()], 0.30);
+                f.fill(icon, f.px(9.0), color);
+                f.text_in(icon, &initial(app).to_string(), TextRole::Body, c.label, Align::Center);
+            }
         }
         let label = Rect::new(
             r.left + f.px(4.0),
@@ -967,6 +1052,36 @@ fn next_choice(current: usize, delta: isize, count: usize, grid: bool) -> usize 
 }
 
 /// What a result is, for its section header: an app, a Settings page or a file.
+fn shortcut(f: &mut Frame, id: HitId, rect: Rect, label: &str, key: &str, active: bool) {
+    let c = f.theme.color;
+    let r = rect.place(rect.width(), f.px(32.0).min(rect.height()), Align::Center, Align::Center);
+    let radius = f.px(f.theme.radius.small);
+    let key_style = f.font(TextRole::Footnote);
+    let key_width = f.text.measure(key, &key_style).0.ceil() + f.px(12.0);
+    let label_width = f.text.measure(label, &f.font(TextRole::Callout)).0;
+    if active {
+        f.fill(r, radius, c.accent_wash);
+    }
+    f.wash(id, r, radius, true);
+    if label_width + key_width + f.px(14.0) <= r.width() {
+        let content = r.place(label_width + key_width + f.px(8.0), r.height(), Align::Center, Align::Center);
+        let (key_area, name) = content.take_right(key_width, f.px(8.0));
+        let cap = key_area.place(key_width, f.px(21.0), Align::Center, Align::Center);
+        f.fill(cap, radius.min(f.px(5.0)), c.fill);
+        f.text_in(cap, key, TextRole::Footnote, c.secondary, Align::Center);
+        f.text_in(name, label, TextRole::Callout, c.label, Align::Center);
+    } else {
+        f.text_in(r, label, TextRole::Callout, c.label, Align::Center);
+    }
+    f.focus_ring(id, r, radius);
+    let action = if id == SCOPE { "Switch search scope" } else { label };
+    f.hit(id, r, Role::Button, &format!("{action} ({key})"), true, None);
+}
+
+fn initial(app: &App) -> char {
+    app.name.chars().find(|ch| ch.is_alphanumeric()).unwrap_or('?').to_ascii_uppercase()
+}
+
 fn kind(app: &App) -> &'static str {
     if app.id.starts_with("settings:") {
         "Settings"
@@ -1009,11 +1124,18 @@ impl Panel for Launcher {
         kit.frame(|f, area| {
             let c = f.theme.color;
             let pad = f.theme.metrics.pad;
-            let row_design = f.theme.metrics.row_single;
+            let row_design = f.theme.metrics.row_single.max(MIN_ROW);
             // The field: a well with the search glyph, placeholder, RichEdit text, and clear ×.
-            let (well, field) = field_rects(f.s, pad);
-            let radius = f.control_radius(well.height());
-            f.fill(well, radius, c.well);
+            let (well, mut field) = field_rects(f.s, pad);
+            let input = if self.clipboard_open {
+                field.right = well.right - f.px(36.0);
+                well
+            } else {
+                let (scope, input) = well.take_right(f.px(126.0), f.px(4.0));
+                shortcut(f, SCOPE, scope, self.scope.label(), "Ctrl Tab", self.scope != Scope::All);
+                input
+            };
+            f.separator(area.left, area.right, well.bottom + f.px(4.0));
             let glyph = Rect {
                 left: well.left + f.px(12.0),
                 right: well.left + f.px(12.0) + f.px(18.0),
@@ -1027,15 +1149,21 @@ impl Panel for Launcher {
                     Icon::Search
                 },
                 16.0,
-                c.secondary,
+                c.accent,
             );
             if self.query.is_empty() {
                 let placeholder = if self.clipboard_open {
                     "Filter clipboard history…"
                 } else {
-                    "Search apps, files, settings, or calculate…"
+                    match self.scope {
+                        Scope::All if self.files => "Search apps, files, settings, or calculate…",
+                        Scope::All => "Search apps, settings, or calculate…",
+                        Scope::Apps => "Search applications…",
+                        Scope::Settings => "Search Windows settings…",
+                        Scope::Files => "Search files and folders…",
+                    }
                 };
-                let style = f.font(TextRole::Body);
+                let style = glaze_ui::TextStyle::new(&f.theme.font.family, Self::field_text(f.s));
                 let (_, h) = f.text.measure("Ag", &style);
                 let y = well.top + (well.height() - h) / 2.0;
                 f.label_styled(
@@ -1043,13 +1171,13 @@ impl Panel for Launcher {
                     y,
                     placeholder,
                     &style,
-                    c.tertiary,
+                    c.secondary,
                     field.width(),
                 );
             } else {
                 let clear = Rect {
-                    left: well.right - f.px(32.0),
-                    right: well.right - f.px(4.0),
+                    left: input.right - f.px(32.0),
+                    right: input.right - f.px(4.0),
                     ..well
                 };
                 header_button(f, CLEAR_QUERY, clear, Icon::Close, 24.0, "Clear search", false, true);
@@ -1162,15 +1290,7 @@ impl Panel for Launcher {
                 }
             } else if self.grid() {
                 f.section_header(column.next(f.px(24.0)), "Pinned", None);
-                if shown.is_empty() {
-                    let h = f.empty(
-                        column.rest(),
-                        Some(Icon::Pin),
-                        "Pin apps from All apps",
-                        None,
-                    );
-                    column.next(h);
-                } else {
+                {
                     let first = self.top / 6 * 6;
                     let count = shown.len().saturating_sub(first).min(12);
                     let (cell_h, gap) = (f.px(80.0), f.px(4.0));
@@ -1185,12 +1305,15 @@ impl Panel for Launcher {
                         self.cell(f, n, app, r);
                     }
                 }
-                if !self.recommended.is_empty() {
+                if !self.recommended.is_empty()
+                    && column.rest().height() >= foot + f.px(row_design + 40.0 + 2.0 * CARD_INSET)
+                {
                     column.space(f.px(4.0));
                     f.section_header(column.next(f.px(24.0)), "Recommended", None);
-                    let items: Vec<_> = self.recommended.iter().take(3).collect();
                     let row_h = f.px(row_design);
                     let inset = f.px(CARD_INSET);
+                    let available = (column.rest().height() - foot - 2.0 * inset) / row_h;
+                    let items = &self.recommended[..self.recommended.len().min(available as usize)];
                     let card = column.next(items.len() as f32 * row_h + 2.0 * inset);
                     f.fill(card, f.px(f.theme.radius.card), c.card);
                     let inner = card.inflate(-inset);
@@ -1200,9 +1323,13 @@ impl Panel for Launcher {
                         if i > 0 {
                             row_separator(f, inner, rect.top);
                         }
-                        let lead = self
-                            .icon(&app.id)
-                            .map_or(Lead::Icon(Icon::File), Lead::Image);
+                        let lead = self.icon(&app.id).map_or_else(|| {
+                            if app.id.starts_with("file:") {
+                                Lead::Icon(Icon::File)
+                            } else {
+                                Lead::Monogram(initial(app))
+                            }
+                        }, Lead::Image);
                         let r = ListRow {
                             id: RECOMMENDED + i as HitId,
                             lead,
@@ -1259,7 +1386,7 @@ impl Panel for Launcher {
                                 let title = if self.query.trim().is_empty() {
                                     match category {
                                         "Apps" if self.all_apps => "All apps",
-                                        "Apps" if recent => "Recent & apps",
+                                        "Apps" if recent && self.scope == Scope::All => "Suggestions",
                                         "Files" => "Recent files",
                                         other => other,
                                     }
@@ -1284,7 +1411,7 @@ impl Panel for Launcher {
                                 ),
                                 _ => self
                                     .icon(&app.id)
-                                    .map_or(Lead::Icon(Icon::Apps), Lead::Image),
+                                    .map_or_else(|| Lead::Monogram(initial(app)), Lead::Image),
                             };
                             let is_selected = i + answer_offset == self.chosen;
                             let accessory = if is_selected && !app.id.starts_with("settings:") {
@@ -1295,6 +1422,8 @@ impl Panel for Launcher {
                                 )
                             } else if let Some((size, _)) = self.file_details.get(&app.id) {
                                 Accessory::Text(size)
+                            } else if self.pinned_apps.iter().any(|p| p.path.eq_ignore_ascii_case(&app.path)) {
+                                Accessory::Text("Pinned")
                             } else {
                                 Accessory::None
                             };
@@ -1314,52 +1443,47 @@ impl Panel for Launcher {
                 }
             }
 
-            // Footer: user identity or keyboard hint on the left, actions on the right.
             let line = column.next(f.px(9.0));
             f.separator(line.left, line.right, line.top + f.px(4.0));
             let bar = column.next(f.px(f.theme.metrics.control));
-            let mut rest = bar;
-            for (id, icon, name, active) in [
-                (POWER, Icon::Power, "Power", false),
-                (SETTINGS, Icon::Settings, "Settings", false),
-                (CLIPBOARD, Icon::Clipboard, "Clipboard history", self.clipboard_open),
-            ] {
-                let (button, left) = rest.take_right(bar.height(), f.px(4.0));
-                header_button(f, id, button, icon, f.theme.metrics.control, name, active, true);
-                rest = left;
-            }
             let (label, icon) = match (self.all_apps, self.compact) {
                 (false, _) => ("All apps", Icon::Apps),
                 (true, true) => ("Recent", Icon::Clock),
-                (true, false) => ("Pinned", Icon::Pin),
+                (true, false) if !self.pinned_apps.is_empty() => ("Pinned", Icon::Pin),
+                (true, false) => ("Recent", Icon::Clock),
             };
             let (w, _) = f.button_size(label, true);
-            let (button, left_side) = rest.take_right(w, f.px(8.0));
-            f.button(ALL, button, label, Some(icon), ButtonKind::Gray, true);
+            let (button, mut rest) = bar.take_left(w, f.px(6.0));
+            f.button(ALL, button, label, Some(icon), ButtonKind::Plain, true);
+            for (id, icon, name, active) in [
+                (CLIPBOARD, Icon::Clipboard, "Clipboard history", self.clipboard_open),
+                (SETTINGS, Icon::Settings, "Settings", false),
+                (POWER, Icon::Power, "Power", false),
+            ] {
+                let (button, next) = rest.take_left(bar.height(), f.px(4.0));
+                header_button(f, id, button, icon, f.theme.metrics.control, name, active, true);
+                rest = next;
+            }
             if let Some(notice) = &self.copied_notice {
-                f.text_in(left_side, notice, TextRole::Footnote, c.accent, Align::Start);
-            } else if self.grid() && !self.user.is_empty() {
-                let (badge, name) = left_side.take_left(bar.height(), f.px(8.0));
-                f.fill(badge, badge.height() / 2.0, c.fill);
-                f.icon(badge, Icon::User, 15.0, c.secondary);
-                f.text_in(name, &self.user, TextRole::Callout, c.secondary, Align::Start);
+                f.text_in(rest, notice, TextRole::Footnote, c.accent, Align::End);
             } else {
-                let hint = if self.clipboard_open {
-                    "↑↓ Choose · Enter Copy · Esc Back"
+                let current = self.selected_index().and_then(|i| shown.get(i));
+                if current.is_some_and(|app| !app.id.starts_with("settings:")) {
+                    let (actions, left) = rest.take_right(f.px(124.0), f.px(8.0));
+                    shortcut(f, ACTIONS, actions, "Actions", "Ctrl K", false);
+                    rest = left;
+                }
+                let primary = if self.clipboard_open {
+                    (!self.filtered_clips().is_empty()).then_some("Copy")
                 } else if self.answer.is_some() && self.chosen == 0 {
-                    "Enter Copy answer · Esc Clear"
-                } else if self.selected_index().and_then(|i| shown.get(i))
-                    .is_some_and(|app| !app.id.starts_with("settings:"))
-                {
-                    "↑↓ Choose · Enter Open · Ctrl+Enter Actions"
-                } else if shown.is_empty() && !self.query.is_empty() {
-                    "Esc Clear search"
-                } else if shown.is_empty() {
-                    "Type to search"
+                    Some("Copy answer")
                 } else {
-                    "↑↓ Choose · Enter Open"
+                    current.map(|_| "Open")
                 };
-                f.text_in(left_side, hint, TextRole::Footnote, c.tertiary, Align::Start);
+                if let Some(label) = primary {
+                    let (button, _) = rest.take_right(f.px(if label == "Copy answer" { 152.0 } else { 104.0 }), 0.0);
+                    shortcut(f, PRIMARY, button, label, "Enter", true);
+                }
             }
             column.rect.top + column.used()
         });
@@ -1389,7 +1513,14 @@ impl Panel for Launcher {
                     Effect::None
                 }
             }
+            PRIMARY => self.submit(cx),
+            ACTIONS => self.action_target().map_or(Effect::None, |id| self.context(id, cx)),
+            SCOPE if !self.clipboard_open => {
+                self.scope = self.scope.next(self.files);
+                self.update_search(cx)
+            }
             ALL => {
+                self.scope = Scope::All;
                 self.all_apps = !self.all_apps;
                 self.clipboard_open = false;
                 self.activate(CLEAR_QUERY, cx)
@@ -1514,6 +1645,7 @@ impl Panel for Launcher {
             log::warn!("launcher pins: {e:#}");
         }
         self.resolve_pins();
+        self.update_recommended();
         self.refresh_pins(cx);
         self.restore_selection(selected, cx.scale);
         self.load_icons(cx);
@@ -1546,6 +1678,9 @@ impl Panel for Launcher {
                     Some(self.activate(CLEAR_QUERY, cx))
                 } else if self.clipboard_open {
                     Some(self.activate(BACK_CLIPBOARD, cx))
+                } else if self.scope != Scope::All {
+                    self.scope = Scope::All;
+                    Some(self.update_search(cx))
                 } else if self.all_apps {
                     Some(self.activate(ALL, cx))
                 } else {
@@ -1564,7 +1699,8 @@ impl Panel for Launcher {
 
     fn reply(&mut self, reply: &Reply, cx: &mut Cx) -> bool {
         if let Reply::IndexedFiles { query, hits } = reply {
-            if query != &self.query || self.clipboard_open || !self.files {
+            if query != &self.query || self.clipboard_open || !self.files
+                || !matches!(self.scope, Scope::All | Scope::Files) {
                 return false;
             }
             let previous = self.selected_id();
@@ -1619,15 +1755,8 @@ impl Panel for Launcher {
                     packaged: false,
                 })
                 .collect();
-            self.recommended = self
-                .history
-                .recent
-                .iter()
-                .filter_map(|r| self.apps.iter().find(|a| a.id == r.id).cloned())
-                .take(2)
-                .collect();
-            self.recommended.extend(files.clone());
             self.recent_files = files.clone();
+            self.update_recommended();
             self.extras.retain(|a| !a.id.starts_with("file:"));
             self.extras.extend(files);
             self.extra_order.take();
@@ -1656,6 +1785,7 @@ impl Panel for Launcher {
         self.app_order.take();
         crate::integrations::launcher_entries(&mut self.apps);
         self.resolve_pins();
+        self.update_recommended();
         self.restore_selection(previous, cx.scale);
         self.load_icons(cx);
         true
@@ -1679,7 +1809,6 @@ impl Panel for Launcher {
                 }
             }
         }
-        self.user = index::user_name();
         self.refresh_pins(cx);
         if self.files {
             cx.lanes
@@ -1982,6 +2111,24 @@ mod search_tests {
         assert_eq!(next_choice(4, 6, 8, true), 7);
         assert_eq!(next_choice(7, 6, 8, true), 1);
         assert_eq!(next_choice(1, 6, 4, true), 1);
+    }
+
+    #[test]
+    fn scopes_preserve_queries_and_file_ranking_and_respect_disabled_files() {
+        let mut launcher = Launcher::with_query(vec![app("Maps")], "ma");
+        launcher.extras = vec![App { id: "settings:maps".into(), ..app("Maps") }];
+        launcher.indexed_files = Some(vec![App { id: "file:notes".into(), ..app("Notes") }]);
+        launcher.scope = Scope::Apps;
+        assert_eq!(launcher.shown()[0].id, "Maps");
+        launcher.scope = launcher.scope.next(launcher.files);
+        assert!(launcher.scope == Scope::Settings);
+        assert_eq!(launcher.shown()[0].id, "settings:maps");
+        assert_eq!(launcher.action_target(), None);
+        launcher.scope = Scope::Files;
+        assert!(launcher.shown().is_empty());
+        launcher.files = true;
+        assert_eq!(launcher.shown()[0].id, "file:notes");
+        assert_eq!(launcher.query, "ma");
     }
 
     #[test]

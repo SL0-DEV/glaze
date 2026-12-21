@@ -96,8 +96,8 @@ stillkit-glass = { path = "$crates/stillkit-glass" }
     $env:APPDATA = Join-Path $profile 'Roaming'
     $env:LOCALAPPDATA = Join-Path $profile 'Local'
     New-Item -ItemType Directory -Path $env:APPDATA, $env:LOCALAPPDATA -Force | Out-Null
+    # Both shipped control tools, including the compatibility verdict tests, are workspace binaries.
     Invoke-Gate 'Glaze workspace tests' $repo 'build' cargo @('--config', $patchFile, 'test', '--workspace', '--no-fail-fast')
-    Invoke-Gate 'Compatibility verdicts' $repo 'build' cargo @('--config', $patchFile, 'test', '-p', 'glaze-core', '--example', 'compatibility')
     # These component crates have native unit tests. hello and weather/component are WASM-only
     # and have no tests; the build above validates them on their actual target.
     foreach ($plugin in @('discord', 'obs', 'grok', 'docker', 'tailscale', 't3')) {

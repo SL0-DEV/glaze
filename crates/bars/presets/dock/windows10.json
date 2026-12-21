@@ -4,38 +4,84 @@
   "padding": 8,
   "margin": 0,
   "spacing": 0,
-  "button": 48,
+  "button": 46,
   "magnify": false,
   "indicator": "bar",
   "counter": false,
   "align": "start",
-  "left": ["start", "search"],
-  "right": ["tray", "network", "volume", "battery", "language", "clock", "notifications"],
-  "extras": ["desktop"],
-  "preview": { "delay": 400 },
+  "left": [
+    "start",
+    "search"
+  ],
+  "right": [
+    "tray",
+    "network",
+    "volume",
+    "battery",
+    "language",
+    "clock",
+    "notifications"
+  ],
+  "extras": [
+    "desktop"
+  ],
+  "preview": {
+    "delay": 400
+  },
   "look": {
     "scheme": "dark",
     "family": "fluent",
     "glyphs": "fluent",
-    "font": { "family": "\"Segoe UI\", sans-serif", "size": 12, "weight": 400 },
-    "background": { "type": "wallpaper", "brightness": 0.8 },
+    "font": {
+      "family": "\"Segoe UI\", sans-serif",
+      "size": 12,
+      "weight": 400
+    },
+    "background": {
+      "type": "wallpaper",
+      "brightness": 0.8
+    },
     "tint": 0.86,
     "saturation": 1.1,
     "noise": 0,
     "radius": 0,
-    "border": { "rest": { "width": 0 } },
+    "border": {
+      "rest": {
+        "width": 0
+      }
+    },
     "items": {
       "radius": 0,
-      "rest": { "color": "text" },
-      "hover": { "background": "var(--fill-2)" },
-      "active": { "background": "var(--fill-3)" }
+      "rest": {
+        "color": "text"
+      },
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.95
+      }
     },
-    "indicator": { "running": "system-accent-light-2", "active": "system-accent-light-2", "attention": "#ffb900" }
+    "indicator": {
+      "running": "system-accent-light-2",
+      "active": "system-accent-light-2",
+      "attention": "#ffb900"
+    },
+    "glass": {
+      "style": "frosted",
+      "highlight": 0
+    }
   },
   "animation": {
     "duration": 150,
     "curve": "ease-out",
-    "bar": { "style": "slide" },
-    "open": { "style": "slide", "duration": 200 }
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "slide",
+      "duration": 200
+    }
   }
 }

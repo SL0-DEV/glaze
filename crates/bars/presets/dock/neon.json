@@ -9,7 +9,7 @@
       "type": "wallpaper",
       "brightness": 0.5
     },
-    "tint": 0.55,
+    "tint": 0.68,
     "saturation": 1.7,
     "noise": 0.06,
     "radius": 16,
@@ -19,63 +19,51 @@
         "color": {
           "angle": 115,
           "stops": [
-            "#ff2bd6",
-            "#7b5cff",
-            "#00e5ff"
+            "#ff76deed",
+            "#9076f7ed",
+            "#40dbffed"
           ]
         }
       },
       "hover": {
-        "width": 1.5
-      }
-    },
-    "glow": {
-      "rest": {
-        "color": "#a04cff",
-        "size": 10,
-        "opacity": 0.38
-      },
-      "hover": {
-        "size": 14,
-        "opacity": 0.6
+        "width": 1
       }
     },
     "items": {
       "radius": 9,
       "hover": {
-        "background": "#ffffff10",
-        "color": "#ffffff",
-        "glow": {
-          "color": "#ff2bd6",
-          "size": 14,
-          "opacity": 0.55
-        }
+        "background": "#a684ff38"
       },
       "active": {
-        "background": {
-          "angle": 90,
-          "stops": [
-            "#ff2bd640",
-            "#00e5ff40"
-          ]
-        },
-        "color": "#ffffff"
+        "background": "#7c70ff54",
+        "border": {
+          "width": 1,
+          "color": "#71caffac"
+        }
       }
     },
     "indicator": {
       "running": "#00e5ff",
       "active": "#ff2bd6",
       "attention": "#ffe14d"
+    },
+    "glass": {
+      "style": "frosted",
+      "highlight": 0.23,
+      "blur": 0.26
     }
   },
   "animation": {
-    "duration": 220,
-    "curve": "overshoot",
+    "duration": 175,
+    "curve": "snappy",
     "bar": {
       "style": "scale"
     },
     "open": {
       "style": "pop"
     }
-  }
+  },
+  "size": 44,
+  "padding": 7,
+  "spacing": 8
 }

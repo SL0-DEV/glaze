@@ -1,0 +1,23 @@
+{
+  "style": "floating",
+  "size": 42,
+  "margin": 9,
+  "padding": 8,
+  "spacing": 9,
+  "indicator": "dot",
+  "islands": true,
+  "counter": false,
+  "magnify": false,
+  "extras": ["desktop","trash"],
+  "look": {
+    "scheme": "dark",
+    "family": "material",
+    "glyphs": "symbols",
+    "background": {"type":"solid","color":"#282438f5"},
+    "radius": 22,
+    "border": {"rest":{"width":1,"color":"#f5bde655"}},
+    "items": {"radius":14,"hover":{"background":"#f5bde624"},"active":{"background":"#f5bde63b","scale":0.94}},
+    "indicator": {"active":"#f5bde6","running":"#f5bde6aa","attention":"#ffd577"}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

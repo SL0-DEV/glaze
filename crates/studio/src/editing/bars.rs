@@ -9,55 +9,41 @@ use crate::actions::{Action, Bar, Page, Pins, Slot};
 use crate::app::{App, Overlay};
 use crate::docs::{DocId, Op};
 
-/// Presets shown as tiles (Neon glass loads as Floating: its decoration is gone).
-pub(crate) const PRESETS: [(&str, &str); 9] = [
-    ("monochrome", "Monochrome"),
-    ("macos", "macOS"),
-    ("windows11", "Windows 11"),
-    ("windows10", "Windows 10"),
-    ("chromeos", "ChromeOS"),
-    ("islands", "Islands"),
-    ("floating", "Floating"),
-    ("pill", "Floating pill"),
-    ("edge", "Full-width edge"),
-];
-
-pub const TOP_DESIGNS: [(&str, &str); 8] = [
-    ("monochrome", "Monochrome"),
-    ("macos", "macOS"),
-    ("fluent", "Fluent"),
-    ("capsule", "Capsule"),
-    ("minimal", "Minimal"),
-    ("islands", "Islands"),
-    ("floating", "Floating"),
-    ("neon", "Neon"),
-];
-
-pub const DOCK_DESIGNS: [(&str, &str); 11] = [
-    ("monochrome", "Monochrome"),
-    ("macos", "macOS"),
-    ("windows11", "Windows 11"),
-    ("windows10", "Windows 10"),
-    ("chromeos", "ChromeOS"),
-    ("fluent", "Fluent"),
-    ("islands", "Islands"),
-    ("floating", "Floating"),
-    ("neon", "Neon"),
-    ("minimal", "Minimal"),
-    ("edge", "Full-width edge"),
-];
+pub(crate) const PRESETS: &[(&str, &str)] = glaze_bars::presets::Preset::CHOICES;
+pub const TOP_DESIGNS: &[(&str, &str)] = glaze_bars::presets::TopDesign::CHOICES;
+pub const DOCK_DESIGNS: &[(&str, &str)] = glaze_bars::presets::DockDesign::CHOICES;
 
 fn config(app: &App) -> Option<BarsConfig> {
     BarsConfig::parse(&serde_json::to_string(&app.docs.doc(DocId::Bars).raw).ok()?).ok()
+}
+
+/// Layout fields saved by older Studio versions otherwise turn a newly
+/// chosen taskbar into a floating dock (and the reverse). On one display we
+/// need a specific value to override a shared field, globally we can unset it.
+pub(crate) fn layout_ops(bar: &str, scope: &str, base: Option<&BarsConfig>) -> Vec<Op> {
+    let fields: &[&str] = if bar == "top" {
+        &["layout"]
+    } else {
+        &["style", "islands", "titles", "indicator"]
+    };
+    let resolved = base.filter(|_| !scope.is_empty()).map(|config| json!(config));
+    fields.iter().map(|field| Op {
+        doc: DocId::Bars,
+        path: format!("{scope}/{bar}/{field}"),
+        value: resolved.as_ref().map(|v| v[bar][*field].clone()),
+    }).collect()
 }
 
 /// A pair owns both designs and their visibility. Drop the old top bar's
 /// transparency flag in the same undo step. Keep colors, corners and modules.
 pub(crate) fn preset_ops(app: &App, id: &str) -> Vec<Op> {
     let mut ops = vec![Op { doc: DocId::Bars, path: "/preset".into(), value: Some(json!(id)) }];
+    // Explicit pairs include the dock. An untouched installation still defaults to dock off.
     for bar in ["top", "dock"] {
+        ops.extend(layout_ops(bar, "", None));
         for field in ["design", "enabled"] {
-            ops.push(Op { doc: DocId::Bars, path: format!("/{bar}/{field}"), value: None });
+            let value = (bar == "dock" && field == "enabled").then_some(json!(true));
+            ops.push(Op { doc: DocId::Bars, path: format!("/{bar}/{field}"), value });
         }
     }
     let path = "/top/look/transparent";

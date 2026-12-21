@@ -69,9 +69,10 @@ when covered. See [docs/glass.md](docs/glass.md#glass-over-web-and-app-wallpaper
 
 ### Top bar and dock
 
-A native top bar and dock replace the taskbar (keep it, auto-hide it, or hide it; it's always
-restored). Presets include macOS, Windows 11, Windows 10, ChromeOS, islands, floating, pill, edge
-and neon glass. The dock groups windows by app, magnifies, and shows live window previews. A real
+Choose from 18 bar and dock presets, or mix 16 top bars with 19 dock designs. The eight new
+pairs range from Paper's cream background and serif clock to Terminal's compact, labeled
+taskbar. You can keep the Windows taskbar, auto-hide it, or let Glaze replace it.
+The dock groups windows by app, magnifies, and shows live window previews. A real
 tray host shows your tray icons without injection. Bar modules include T3 Code, OBS, Docker and
 Tailscale. See [docs/bars.md](docs/bars.md).
 
@@ -99,8 +100,9 @@ known hangs and crashes keep this experimental. Presets, undo and current limits
 - **Control Center:** Wi-Fi, Bluetooth, do not disturb, night light, power mode, display and
   sound.
 - **Notifications:** grouped per app, with the month below.
-- **Launcher:** press Win and type to search apps, files and settings; pinned and recent apps,
-  clipboard.
+- **Launcher** opens with Win when Glaze replaces Start. Use Ctrl+Tab to cycle search scopes
+  and Ctrl+K for result actions. The launcher also supports calculations, conversions and
+  clipboard history.
 - **Desktop menu:** the full right-click menu, with each item's real icon.
 
 Flyouts also cover Wi-Fi, a per-app volume mixer, the keyboard layout, power and the tray. Our
@@ -257,12 +259,12 @@ Glaze alerts you when a new release is available and waits for you to choose **D
 You can also use **Check for updates** in the tray menu. See the
 [installation guide](docs/release.md) for signing, the ZIP option and removal.
 
-## Local development after 0.2.0
+## Agent controls and compatibility
 
-The [agent CLI](docs/agent-control.md) previews settings and widget layout changes, checks
-for concurrent edits, and provides undo. The [compatibility runner](docs/compatibility.md)
-checks how Glaze responds to fullscreen windows and ordinary apps. Both are available from
-source in this development version.
+The installer includes [glaze-ctl](docs/agent-control.md). Preview a change to settings or
+widgets, apply it against the version you inspected, and undo it later. Setup also includes
+[glaze-compat](docs/compatibility.md) for testing fullscreen transitions
+and observing ordinary apps. Real games and anti-cheat environments still need verification.
 
 ## Build from source
 

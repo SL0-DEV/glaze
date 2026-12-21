@@ -28,7 +28,14 @@
       "highlight": 0.2
     },
     "items": {
-      "radius": 8
+      "radius": 9,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.96
+      }
     },
     "indicator": {
       "running": "var(--t2)",
@@ -48,5 +55,5 @@
   "islands": true,
   "size": 44,
   "padding": 6,
-  "spacing": 6
+  "spacing": 8
 }

@@ -8,6 +8,8 @@ Back to the [project README](../README.md).
 |---|---|
 | [ui.md](ui.md) | The UI kit (`crates/ui`) and `glaze-shell`: surfaces, display lists, text, icons, input, accessibility, measurements |
 | [glass.md](glass.md) | Liquid Glass: materials, live glass over web/app wallpapers, GPU cost and the GPU default |
+| [agent-control.md](agent-control.md) | Local CLI for inspecting, previewing, applying and undoing settings changes |
+| [compatibility.md](compatibility.md) | Fullscreen fixture and read-only desktop observations |
 | [bars.md](bars.md) | The top bar, dock and taskbar: presets, styles, modules, tray host, flyouts, and their live measurements |
 | [widgets.md](widgets.md) | Native desktop widgets: windows and glass, edit mode, sizes, scheduling, storage, Studio settings |
 | [integrations.md](integrations.md) | Integration providers (T3 Code, Discord, Docker, OBS, Tailscale, Grok Bot, calendars, notifications) and `integrations.json` |

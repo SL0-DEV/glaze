@@ -514,8 +514,8 @@ fn choice_documents(app: &App, action: &Action) -> Option<Vec<wire::PreviewDocum
         Action::Set(edit, value) if edit.doc == DocId::Studio && edit.path.as_ref() == "/panel/bar-preset" => {
             crate::panel::editors::display_preset_ops(app, value)?
         }
-        Action::Set(edit, value) if edit.doc == DocId::Bars && edit.path.ends_with("/top/design") => {
-            crate::panel::editors::top_design_ops(app, &edit.path, value)?
+        Action::Set(edit, value) if edit.doc == DocId::Bars && (edit.path.ends_with("/top/design") || edit.path.ends_with("/dock/design")) => {
+            crate::panel::editors::bar_design_ops(app, &edit.path, value)?
         }
         Action::Set(edit, value) if matches!(edit.doc, DocId::Bars | DocId::Widgets | DocId::Config) => {
             let candidate = wire::PreviewOp { path: edit.path.to_string(), value: value.clone() };

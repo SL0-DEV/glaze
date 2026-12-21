@@ -3,12 +3,34 @@
   "size": 40,
   "padding": 4,
   "margin": 8,
-  "spacing": 10,
+  "spacing": 12,
   "indicator": "dot",
   "counter": false,
   "look": {
     "family": "mono",
-    "background": { "type": "none" }
+    "background": {
+      "type": "none"
+    },
+    "items": {
+      "radius": 12,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.94
+      }
+    }
   },
-  "animation": { "duration": 200, "curve": "smooth", "bar": { "style": "fade" }, "open": { "style": "pop", "duration": 150 } }
+  "animation": {
+    "duration": 200,
+    "curve": "smooth",
+    "bar": {
+      "style": "fade"
+    },
+    "open": {
+      "style": "pop",
+      "duration": 150
+    }
+  }
 }

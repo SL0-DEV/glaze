@@ -4,187 +4,95 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// A starting point for both bars: which design each starts from, which bars are on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Preset {
-    /// Black glass over the live wallpaper, white type, a floating dock: the default.
-    #[default]
-    Monochrome,
-    /// The macOS menu bar and a magnifying dock.
-    Macos,
-    /// One Windows 11 taskbar (no top bar). With `taskbar.mode: hide` it replaces the native one.
-    Windows11,
-    /// The Windows 10 taskbar (no top bar).
-    Windows10,
-    /// The ChromeOS shelf (no top bar).
-    Chromeos,
-    /// A transparent rail with one pill per module group, and a floating dock.
-    Islands,
-    /// Dark glass, neon gradient edges and glow.
-    NeonGlass,
-    /// A detached, rounded top bar and dock.
-    Floating,
-    /// A floating capsule hugging its modules up top, a floating pill of a dock.
-    Pill,
-    /// Full-width bars flush with both edges: a strip up top, a taskbar below.
-    Edge,
-}
-
-impl Preset {
-    pub const ALL: [Preset; 10] = [
-        Preset::Monochrome,
-        Preset::Macos,
-        Preset::Windows11,
-        Preset::Windows10,
-        Preset::Chromeos,
-        Preset::Islands,
-        Preset::NeonGlass,
-        Preset::Floating,
-        Preset::Pill,
-        Preset::Edge,
-    ];
-
-    fn source(self) -> &'static str {
-        match self {
-            Preset::Monochrome => include_str!("../presets/monochrome.json"),
-            Preset::Macos => include_str!("../presets/macos.json"),
-            Preset::Windows11 => include_str!("../presets/windows11.json"),
-            Preset::Windows10 => include_str!("../presets/windows10.json"),
-            Preset::Chromeos => include_str!("../presets/chromeos.json"),
-            Preset::Islands => include_str!("../presets/islands.json"),
-            Preset::NeonGlass => include_str!("../presets/neon-glass.json"),
-            Preset::Floating => include_str!("../presets/floating.json"),
-            Preset::Pill => include_str!("../presets/pill.json"),
-            Preset::Edge => include_str!("../presets/edge.json"),
+/// One catalog drives deserialization, embedded assets, Studio labels and agent schemas.
+macro_rules! catalog {
+    ($name:ident, $dir:literal, $( $variant:ident => ($id:literal, $label:literal) ),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {
+            $(#[serde(rename = $id)] $variant,)+
         }
-    }
 
-    /// The preset's partial config. The files are checked by the tests, so this can't fail at
-    /// run time.
-    pub fn bundle(self) -> Value {
-        parse_bundle(self.source(), &self)
-    }
-}
-
-/// A top bar's design (`top.design`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TopDesign {
-    /// A black wallpaper-glass strip with white type.
-    #[default]
-    Monochrome,
-    /// The macOS menu bar: translucent, the app's name in bold, status icons and the clock right.
-    Macos,
-    /// A Windows 11 bar: Mica-like, Segoe Fluent Icons, Fluent hover and press states.
-    Fluent,
-    /// A floating capsule hugging its modules, iPadOS and visionOS style.
-    Capsule,
-    /// No surface: the clock in the middle, a few status icons.
-    Minimal,
-    /// A transparent rail with one pill per group of modules.
-    Islands,
-    /// Dark glass with a neon gradient edge and glow.
-    Neon,
-    /// A detached, rounded bar across the top.
-    Floating,
-}
-
-impl TopDesign {
-    pub const ALL: [TopDesign; 8] = [
-        TopDesign::Monochrome,
-        TopDesign::Macos,
-        TopDesign::Fluent,
-        TopDesign::Capsule,
-        TopDesign::Minimal,
-        TopDesign::Islands,
-        TopDesign::Neon,
-        TopDesign::Floating,
-    ];
-
-    fn source(self) -> &'static str {
-        match self {
-            TopDesign::Monochrome => include_str!("../presets/top/monochrome.json"),
-            TopDesign::Macos => include_str!("../presets/top/macos.json"),
-            TopDesign::Fluent => include_str!("../presets/top/fluent.json"),
-            TopDesign::Capsule => include_str!("../presets/top/capsule.json"),
-            TopDesign::Minimal => include_str!("../presets/top/minimal.json"),
-            TopDesign::Islands => include_str!("../presets/top/islands.json"),
-            TopDesign::Neon => include_str!("../presets/top/neon.json"),
-            TopDesign::Floating => include_str!("../presets/top/floating.json"),
+        impl Default for $name {
+            fn default() -> Self { Self::Monochrome }
         }
-    }
 
-    /// The design's partial `top` (with its `look` and `animation`).
-    pub fn bundle(self) -> Value {
-        parse_bundle(self.source(), &self)
-    }
-}
+        impl $name {
+            pub const CHOICES: &'static [(&'static str, &'static str)] = &[$(($id, $label),)+];
+            pub const ALL: [Self; Self::CHOICES.len()] = [$(Self::$variant,)+];
 
-/// A dock's design (`dock.design`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DockDesign {
-    /// A black glass pill with dots.
-    #[default]
-    Monochrome,
-    /// The macOS dock: a frosted plate, magnify, running dots, the trash past a divider.
-    Macos,
-    /// The Windows 11 taskbar: centered, Fluent icons, pill indicators, two-line clock.
-    Windows11,
-    /// The Windows 10 taskbar: left-aligned, square buttons, underline indicators.
-    Windows10,
-    /// The ChromeOS shelf: a launcher circle, centered apps, a status pill.
-    Chromeos,
-    /// A floating Windows 11 dock: rounded acrylic, pill indicators.
-    Fluent,
-    /// One plate per group (pinned, running, extras), bar indicators.
-    Islands,
-    /// Dark glass, glow indicators.
-    Neon,
-    /// A detached, rounded pill.
-    Floating,
-    /// No plate: the icons on the wallpaper, dots under the running ones.
-    Minimal,
-    /// A full-width bar flush with the edge: Start, tasks, status and the clock.
-    Edge,
-}
-
-impl DockDesign {
-    pub const ALL: [DockDesign; 11] = [
-        DockDesign::Monochrome,
-        DockDesign::Macos,
-        DockDesign::Windows11,
-        DockDesign::Windows10,
-        DockDesign::Chromeos,
-        DockDesign::Fluent,
-        DockDesign::Islands,
-        DockDesign::Neon,
-        DockDesign::Floating,
-        DockDesign::Minimal,
-        DockDesign::Edge,
-    ];
-
-    fn source(self) -> &'static str {
-        match self {
-            DockDesign::Monochrome => include_str!("../presets/dock/monochrome.json"),
-            DockDesign::Macos => include_str!("../presets/dock/macos.json"),
-            DockDesign::Windows11 => include_str!("../presets/dock/windows11.json"),
-            DockDesign::Windows10 => include_str!("../presets/dock/windows10.json"),
-            DockDesign::Chromeos => include_str!("../presets/dock/chromeos.json"),
-            DockDesign::Fluent => include_str!("../presets/dock/fluent.json"),
-            DockDesign::Islands => include_str!("../presets/dock/islands.json"),
-            DockDesign::Neon => include_str!("../presets/dock/neon.json"),
-            DockDesign::Floating => include_str!("../presets/dock/floating.json"),
-            DockDesign::Minimal => include_str!("../presets/dock/minimal.json"),
-            DockDesign::Edge => include_str!("../presets/dock/edge.json"),
+            pub fn bundle(self) -> Value {
+                let source = match self {
+                    $(Self::$variant => include_str!(concat!("../presets/", $dir, $id, ".json")),)+
+                };
+                parse_bundle(source, &self)
+            }
         }
-    }
+    };
+}
 
-    /// The design's partial `dock` (with its `look` and `animation`).
-    pub fn bundle(self) -> Value {
-        parse_bundle(self.source(), &self)
-    }
+catalog! {
+    Preset, "",
+    Monochrome => ("monochrome", "Monochrome"),
+    Macos => ("macos", "macOS"),
+    Windows11 => ("windows11", "Windows 11"),
+    Windows10 => ("windows10", "Windows 10"),
+    Chromeos => ("chromeos", "ChromeOS"),
+    Islands => ("islands", "Islands"),
+    NeonGlass => ("neon-glass", "Neon glass"),
+    Floating => ("floating", "Floating"),
+    Pill => ("pill", "Floating pill"),
+    Edge => ("edge", "Full-width edge"),
+    Graphite => ("graphite", "Graphite"),
+    Paper => ("paper", "Paper"),
+    Midnight => ("midnight", "Midnight"),
+    Nord => ("nord", "Nord"),
+    Mocha => ("mocha", "Mocha"),
+    Terminal => ("terminal", "Terminal"),
+    Ember => ("ember", "Ember"),
+    Porcelain => ("porcelain", "Porcelain"),
+}
+
+catalog! {
+    TopDesign, "top/",
+    Monochrome => ("monochrome", "Monochrome"),
+    Macos => ("macos", "macOS"),
+    Fluent => ("fluent", "Fluent"),
+    Capsule => ("capsule", "Capsule"),
+    Minimal => ("minimal", "Minimal"),
+    Islands => ("islands", "Islands"),
+    Neon => ("neon", "Neon"),
+    Floating => ("floating", "Floating"),
+    Graphite => ("graphite", "Graphite"),
+    Paper => ("paper", "Paper"),
+    Midnight => ("midnight", "Midnight"),
+    Nord => ("nord", "Nord"),
+    Mocha => ("mocha", "Mocha"),
+    Terminal => ("terminal", "Terminal"),
+    Ember => ("ember", "Ember"),
+    Porcelain => ("porcelain", "Porcelain"),
+}
+
+catalog! {
+    DockDesign, "dock/",
+    Monochrome => ("monochrome", "Monochrome"),
+    Macos => ("macos", "macOS"),
+    Windows11 => ("windows11", "Windows 11"),
+    Windows10 => ("windows10", "Windows 10"),
+    Chromeos => ("chromeos", "ChromeOS"),
+    Fluent => ("fluent", "Fluent"),
+    Islands => ("islands", "Islands"),
+    Neon => ("neon", "Neon"),
+    Floating => ("floating", "Floating"),
+    Minimal => ("minimal", "Minimal"),
+    Edge => ("edge", "Full-width edge"),
+    Graphite => ("graphite", "Graphite"),
+    Paper => ("paper", "Paper"),
+    Midnight => ("midnight", "Midnight"),
+    Nord => ("nord", "Nord"),
+    Mocha => ("mocha", "Mocha"),
+    Terminal => ("terminal", "Terminal"),
+    Ember => ("ember", "Ember"),
+    Porcelain => ("porcelain", "Porcelain"),
 }
 
 fn parse_bundle(source: &str, name: &dyn std::fmt::Debug) -> Value {

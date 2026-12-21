@@ -1246,25 +1246,25 @@ pub(crate) fn live_bars(
         let mut append = |mut frame: shell::Frame, x: f32, y: f32, tokens: &shell::Tokens, bar: crate::actions::Bar| {
             real_pinned_icons(app, &mut frame);
             collect_modules(&frame, x, y, bar);
-            for (shape, radius) in &frame.shapes {
-                let color = tokens.material.map_or(tokens.theme.color.surface, |m| {
-                    m.tint.with_alpha((1.0 - m.clarity).max(0.42))
-                });
-                list.ops.push(Op::Fill {
-                    rect: shape.offset(x, y),
-                    radius: *radius,
-                    color,
-                });
-                list.ops.push(Op::Stroke {
-                    rect: shape.offset(x, y),
-                    radius: *radius,
-                    width: 1.0,
-                    color: if desktop_dark(app) {
-                        Rgba::new(1.0, 1.0, 1.0, 0.14)
-                    } else {
-                        Rgba::new(0.0, 0.0, 0.0, 0.10)
-                    },
-                });
+            if let Some(m) = tokens.material {
+                for (shape, radius) in &frame.shapes {
+                    let color = m.tint.with_alpha((1.0 - m.clarity).max(m.tint.a).max(0.42));
+                    list.ops.push(Op::Fill {
+                        rect: shape.offset(x, y),
+                        radius: *radius,
+                        color,
+                    });
+                    list.ops.push(Op::Stroke {
+                        rect: shape.offset(x, y),
+                        radius: *radius,
+                        width: 1.0,
+                        color: if desktop_dark(app) {
+                            Rgba::new(1.0, 1.0, 1.0, 0.14)
+                        } else {
+                            Rgba::new(0.0, 0.0, 0.0, 0.10)
+                        },
+                    });
+                }
             }
             list.ops.extend(crate::stage::offset(&frame.list.ops, x, y));
         };
@@ -1393,7 +1393,7 @@ pub fn bars(
     only: Option<crate::actions::Bar>,
 ) {
     backdrop(app, b, rect);
-    let width = if only.is_some() { 330 } else { 380 };
+    let width = if only.is_some() { 320 } else { 350 };
     bars_at(app, b, rect, raw, only, (width, 140), true);
 }
 
@@ -1542,9 +1542,16 @@ fn bars_at(
             });
             config.dock.clock.format = Some("HH:mm".into());
             config.dock.titles = false;
+            if strip {
+                // Render the resting row, without the offscreen room reserved for a zoom.
+                config.dock.magnify.enabled = false;
+                config.dock.position = glaze_bars::config::DockPosition::Bottom;
+                config.dock.extras.truncate(1);
+            }
             if config.dock.style == glaze_bars::config::DockStyle::Taskbar && strip {
                 // Leave the status area its own space even on centered taskbars.
                 config.dock.pinned.as_mut()?.truncate(3);
+                config.dock.button = Some(config.dock.size() + 12.0);
                 config.dock.right.retain(|module| matches!(module, ModuleRef::Builtin(Module::Clock)));
             }
         }
@@ -1570,7 +1577,13 @@ fn bars_at(
         );
         // Keep desktop proportions without allocating a monitor-sized software bitmap.
         let raster_width = rect.width().round().max(1.0) as u32;
-        let scale = raster_width as f32 / size.0.max(1) as f32;
+        let mut scale = raster_width as f32 / size.0.max(1) as f32;
+        if strip && only.is_none() && config.top.enabled && config.dock.enabled {
+            // Wide cards have a capped height. Fit both bands and a visible
+            // gap even for the largest icon size or a floating top bar.
+            let bands = (config.top.band() + config.dock.band()) as f32;
+            scale = scale.min(rect.height() * 0.88 / (bands + 18.0));
+        }
         let raster = (
             raster_width,
             if strip {
@@ -1585,15 +1598,17 @@ fn bars_at(
             let (top, bottom) = (y - 8.0 * scale, y + frame.size.1 as f32 + 8.0 * scale);
             vertical = Some(vertical.map_or((top, bottom), |(a, b)| (a.min(top), b.max(bottom))));
             real_pinned_icons(app, &mut frame);
-            for (shape, radius) in &frame.shapes {
-                let color = tokens.material.map_or(tokens.theme.color.surface, |m| {
-                    m.tint.with_alpha((1.0 - m.clarity).max(0.35))
-                });
-                list.ops.push(Op::Fill {
-                    rect: shape.offset(x, y),
-                    radius: *radius,
-                    color,
-                });
+            // The native list already paints solid and gradient backgrounds. Only
+            // glass needs a stand-in for the compositor in a Studio specimen.
+            if let Some(m) = tokens.material {
+                let color = m.tint.with_alpha((1.0 - m.clarity).max(m.tint.a).max(0.45));
+                for (shape, radius) in &frame.shapes {
+                    list.ops.push(Op::Fill {
+                        rect: shape.offset(x, y),
+                        radius: *radius,
+                        color,
+                    });
+                }
             }
             list.ops.extend(crate::stage::offset(&frame.list.ops, x, y));
         };

@@ -2,7 +2,7 @@
   "layout": "floating",
   "height": 34,
   "margin": 8,
-  "padding": 6,
+  "padding": 9,
   "look": {
     "family": "mono",
     "background": {
@@ -24,12 +24,13 @@
       "highlight": 0.3
     },
     "items": {
-      "radius": 8,
+      "radius": 11,
       "hover": {
-        "background": "var(--fill-2)"
+        "background": "var(--fill-1)"
       },
       "active": {
-        "background": "var(--fill-3)"
+        "background": "var(--fill-2)",
+        "scale": 0.95
       }
     }
   },
@@ -42,5 +43,6 @@
     "open": {
       "style": "pop"
     }
-  }
+  },
+  "spacing": 3
 }

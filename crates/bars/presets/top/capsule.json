@@ -2,8 +2,8 @@
   "layout": "floating",
   "height": 36,
   "margin": 8,
-  "padding": 6,
-  "spacing": 2,
+  "padding": 9,
+  "spacing": 3,
   "width": "auto",
   "left": [
     "start",
@@ -49,13 +49,13 @@
     "glass": {
       "style": "liquid",
       "intensity": 1,
-      "refraction": 0.6,
+      "refraction": 0.36,
       "highlight": 0.5,
       "tint": 0.08,
       "blur": 0.5
     },
     "items": {
-      "radius": 13,
+      "radius": 16,
       "rest": {
         "color": "text"
       },

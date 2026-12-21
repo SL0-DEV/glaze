@@ -127,9 +127,9 @@ fn print_usage() {
         "Glaze Phase 3 compatibility harness\n\
          \n\
          Usage:\n\
-           compatibility synthetic [--monitor <index>] [--hold-secs <0..=12>] [--lock-held]\n\
+           glaze-compat synthetic [--monitor <index>] [--hold-secs <0..=12>] [--lock-held]\n\
                                    [--lock-timeout-secs <secs>] [--label <tag>] [--output <path>]\n\
-           compatibility observe   [--scenario game-fullscreen|ordinary-app|snapshot]\n\
+           glaze-compat observe   [--scenario game-fullscreen|ordinary-app|snapshot]\n\
                                    [--duration-secs <secs>] [--interval-ms <ms>]\n\
                                    [--label <tag>] [--output <path>]\n\
          \n\

@@ -18,10 +18,17 @@
       }
     },
     "glass": {
-      "highlight": 0.35
+      "highlight": 0.16
     },
     "items": {
-      "radius": 10
+      "radius": 10,
+      "hover": {
+        "background": "var(--fill-1)"
+      },
+      "active": {
+        "background": "var(--fill-2)",
+        "scale": 0.95
+      }
     }
   },
   "animation": {

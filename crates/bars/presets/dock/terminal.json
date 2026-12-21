@@ -1,0 +1,28 @@
+{
+  "style": "taskbar",
+  "size": 20,
+  "margin": 0,
+  "padding": 6,
+  "spacing": 2,
+  "indicator": "bar",
+  "islands": false,
+  "counter": false,
+  "align": "start",
+  "left": ["start","search"],
+  "right": ["notifications","language","power"],
+  "button": 146,
+  "titles": true,
+  "magnify": false,
+  "look": {
+    "scheme": "dark",
+    "family": "mono",
+    "glyphs": "default",
+    "font": {"family":"Consolas","size":13,"weight":600},
+    "background": {"type":"solid","color":"#0c1916fc"},
+    "radius": 0,
+    "border": {"rest":{"width":1,"color":"#60f4ac32"}},
+    "items": {"radius":2,"hover":{"background":"#60f4ac24"},"active":{"background":"#60f4ac3b"}},
+    "indicator": {"active":"#60f4ac","running":"#60f4acaa","attention":"#ffd577"}
+  },
+  "animation": {"duration":110,"curve":"snappy","bar":{"style":"slide"},"open":{"style":"fade","duration":110}}
+}

@@ -15,6 +15,18 @@ Observation leaves focus alone. The synthetic test requests focus for its own wi
 and returns focus on exit if the previous window is still available. Neither mode
 simulates input, changes system settings or attaches to other applications.
 
+## Installed tool
+
+Setup includes `glaze-compat.exe`. From PowerShell, record a read-only snapshot with
+
+```powershell
+$compat = Join-Path $env:LOCALAPPDATA 'Programs\Glaze\glaze-compat.exe'
+& $compat observe --scenario snapshot
+```
+
+A snapshot returns exit code 2 because it cannot establish a transition. Run
+`& $compat synthetic` when ready for a brief fullscreen window.
+
 ## Build and unit tests
 
 All Rust commands use `scripts/cargo1.ps1` (machine-wide build mutex).
@@ -23,13 +35,13 @@ Run the deterministic unit tests for evaluation logic, policy handling, CLI vali
 privacy sanitization without touching the live desktop:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo1.ps1 test -p glaze-core --example compatibility
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo1.ps1 test -p glaze-core --bin glaze-compat
 ```
 
 Build the compatibility binary:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo1.ps1 build -p glaze-core --example compatibility
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo1.ps1 build -p glaze-core --bin glaze-compat
 ```
 
 ## Automated synthetic test (opt-in)

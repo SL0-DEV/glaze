@@ -1,0 +1,23 @@
+{
+  "style": "floating",
+  "size": 46,
+  "margin": 8,
+  "padding": 7,
+  "spacing": 6,
+  "indicator": "pill",
+  "islands": false,
+  "counter": false,
+  "magnify": {"enabled":true,"scale":1.38,"range":2.5},
+  "extras": ["desktop","trash"],
+  "look": {
+    "scheme": "dark",
+    "family": "fluent",
+    "glyphs": "fluent",
+    "background": {"type":"gradient","angle":110,"stops":["#0c132afc","#192952fc","#0e1833fc"]},
+    "radius": 18,
+    "border": {"rest":{"width":1,"color":"#73adff55"}},
+    "items": {"radius":14,"hover":{"background":"#73adff24"},"active":{"background":"#73adff3b","scale":0.94}},
+    "indicator": {"active":"#73adff","running":"#73adffaa","attention":"#ffd577"}
+  },
+  "animation": {"duration":185,"curve":"snappy","bar":{"style":"fade"},"open":{"style":"pop","duration":160}}
+}

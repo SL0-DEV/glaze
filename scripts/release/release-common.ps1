@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
-$GlazeVersion = '0.2.0'
+$GlazeVersion = '0.3.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 
 function Get-FullPath([string]$Path) {

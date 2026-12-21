@@ -161,12 +161,26 @@ impl Tokens {
     pub fn resolve(look: &Look, appearance: &Appearance, system: &accent::System) -> Self {
         let native = look.native_style();
         let family = look.family.unwrap_or_default();
-        let dark = match look.scheme {
+        // Choose the whole foreground palette from an opaque painted plate. This
+        // keeps icons and secondary labels readable even in a contrary OS scheme.
+        let painted = match &look.background {
+            Some(Fill::Solid { color }) => Some(color),
+            Some(Fill::Gradient(g)) if g.kind != glaze_bars::style::GradientKind::Conic => {
+                use glaze_bars::style::Stop;
+                g.stops.get(g.stops.len() / 2).map(|stop| match stop {
+                    Stop::Color(c) | Stop::At { color: c, .. } => c,
+                })
+            }
+            _ => None,
+        };
+        let plate = painted.and_then(|c| hex(c.as_str()))
+            .filter(|c| c.a >= 0.9 && look.transparent != Some(true));
+        let dark = plate.map_or_else(|| match look.scheme {
             Some(Scheme::Dark) => true,
             Some(Scheme::Light) => false,
             Some(Scheme::Auto) => system.scheme == accent::Scheme::Dark,
             None => appearance.text.is_none_or(|t| t == TextTone::Light),
-        };
+        }, |c| glaze_ui::theme::luminance(c) < 0.18);
         let accent = match appearance.accent {
             Some(glaze_theme::Paint::Color(c)) => Rgba::rgb8(c.0, 1.0),
             _ => hex(&system.accent[0]).unwrap_or(glaze_ui::theme::SYSTEM_BLUE),
@@ -192,8 +206,8 @@ impl Tokens {
         let material = material(&glass_look, kit, tint, strength);
         let system_colors =
             std::array::from_fn(|i| hex(&system.accent[i]).unwrap_or(theme.color.accent));
-        let fill = match &look.background {
-            Some(Fill::Solid { color }) => Some(color_with_system(color, &theme, &system_colors)),
+        let fill = match painted {
+            Some(color) => Some(color_with_system(color, &theme, &system_colors)),
             _ if appearance.surface == Some(glaze_theme::Surface::Solid)
                 || (material.is_none()
                     && (appearance.tint.is_some()
@@ -666,13 +680,14 @@ pub fn warn_dropped(value: &serde_json::Value) {
                     && !v.is_null()
                     && !v.as_object().is_some_and(|m| m.is_empty())
                     && v.as_f64() != Some(0.0))
-                    || (k == "type" && matches!(v.as_str(), Some("gradient" | "image")))
+                    || (k == "type" && v.as_str() == Some("image"))
+                    || (k == "kind" && v.as_str() == Some("conic"))
                     || dropped(v)
             }),
             serde_json::Value::Array(a) => a.iter().any(dropped),
             serde_json::Value::String(s) => matches!(
                 s.as_str(),
-                "neon" | "neon-glass" | "bevel" | "scoop" | "notch"
+                "bevel" | "scoop" | "notch"
             ),
             _ => false,
         }
@@ -681,7 +696,7 @@ pub fn warn_dropped(value: &serde_json::Value) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             log::warn!(
-                "native bars ignore CSS, gradient/image fills, noise, glow, neon and bevel/scoop/notch corners"
+                "native bars ignore CSS, conic gradients, image fills, noise, glow and bevel/scoop/notch corners"
             )
         });
     }
@@ -825,6 +840,23 @@ mod tests {
     /// The style alone decides the material: only Liquid bends and lights its rim; One UI and
     /// Fluent are flat frosted glass even when a design asks for refraction; Solid and Mono have
     /// none, and Mono keeps the kit's deliberately translucent flat tint.
+    #[test]
+    fn painted_designs_keep_contrast_in_both_desktop_schemes() {
+        let system = crate::flyouts::look::fixed_system();
+        for name in ["paper", "porcelain", "midnight", "graphite", "terminal", "ember", "nord", "mocha"] {
+            let bars = glaze_bars::BarsConfig::parse(&serde_json::json!({"preset":name}).to_string()).unwrap();
+            for mut look in [bars.top.look, bars.dock.look] {
+                for scheme in [Scheme::Light, Scheme::Dark] {
+                    look.scheme = Some(scheme);
+                    let tokens = Tokens::resolve(&look, &Appearance::default(), &system);
+                    let face = tokens.fill.unwrap();
+                    let label = glaze_ui::theme::over(tokens.theme.color.label, face);
+                    assert!(glaze_ui::theme::contrast(label, face) >= 4.5, "{name} {scheme:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn styles_pick_distinct_materials() {
         let system = crate::flyouts::look::fixed_system();
