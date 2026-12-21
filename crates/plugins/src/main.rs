@@ -35,6 +35,9 @@ mod grok_runtime_tests;
 #[path = "../../../plugins/discord/src/runtime_tests.rs"]
 mod discord_runtime_tests;
 #[cfg(test)]
+#[path = "../../../plugins/t3/src/runtime_tests.rs"]
+mod t3_component_tests;
+#[cfg(test)]
 mod tests;
 
 use std::io::{BufWriter, Read};

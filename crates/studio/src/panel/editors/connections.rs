@@ -210,6 +210,33 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     );
 }
 
+fn machines(app: &App, b: &mut B, c: &mut Col) {
+    use crate::editing::plugins::{action, paired};
+    let saved = paired(&app.plugins.preferences);
+    group(b, c, "Machines", |b, c| {
+        notice(b, c, "This PC is included. Pair other machines to combine usage, limits and thread activity. Remote threads open in T3 Code.");
+        if let Some(message) = &app.plugins.pairing {
+            notice(b, c, message);
+            return;
+        }
+        for peer in &saved {
+            notice(b, c, &format!("{} · Read only", peer.label));
+            action_button(b, c, "Disconnect from Glaze", action("/plugins/forget", json!(peer.id)));
+        }
+        action_button(b, c, "Find linked machines", action("/plugins/discover", Value::Null));
+        if let Some(links) = &app.plugins.linked {
+            if links.is_empty() {
+                notice(b, c, "Link a machine with an HTTPS address in T3 Code → Settings → Environments first.");
+            }
+            for (i, peer) in links.iter().enumerate() {
+                let verb = if saved.iter().any(|p| p.id == peer.id) { "Reconnect" } else { "Pair" };
+                notice(b, c, &peer.url);
+                action_button(b, c, &format!("{verb} {}", peer.label), action("/plugins/pair", json!(i)));
+            }
+        }
+    });
+}
+
 pub fn details(app: &App, b: &mut B, c: &mut Col) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let Some(index) = resolved_index(app) else {
@@ -244,6 +271,10 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
                     Action::Panel(Command::Connect(plugin.id.clone())),
                 );
             });
+        }
+        let has_machines = plugin.id == "t3" && plugin.settings.iter().any(|s| s["key"] == "machines");
+        if has_machines {
+            machines(app, b, c);
         }
         if !plugin.faces.is_empty() || !plugin.bars.is_empty() || !plugin.panels.is_empty() {
             group(b, c, "Shows in", |b, c| {
@@ -291,9 +322,10 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
                 }
             });
         }
-        if !plugin.settings.is_empty() {
+        if plugin.settings.iter().any(|s| !has_machines || s["key"] != "machines") {
             group(b, c, "Options", |b, c| {
                 for schema in &plugin.settings {
+                    if has_machines && schema["key"] == "machines" { continue; }
                     let Some(name) = schema["key"].as_str() else {
                         continue;
                     };

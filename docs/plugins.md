@@ -391,11 +391,42 @@ The T3 plugin's Running now has Show subagents, Show finished until read and Max
 you has Show subagents and Max items. `plugins/hello`'s demo face has a text `greeting` shown
 in its footer, which the helper tests use to check live delivery.
 
+## T3 Code across machines
+
+Glaze includes this PC automatically. To include another T3 environment, open **Studio →
+Connections → T3 → Find linked machines**. Discovery uses `t3 environment list --json`.
+If the machine is missing, [link it in T3 Code](https://t3.codes/docs/remote-access)
+first. It needs a reachable HTTPS address, such as T3 Connect or Tailscale Serve.
+
+1. In T3 Code, open **Settings → Sharing & access**, choose the remote environment and create
+   a fresh pairing code. On a headless host, use
+   `t3 pair --scope orchestration:read --scope diagnostics:read`.
+2. In Studio choose **Pair**, check the machine and address, then paste the one-time
+   code or complete pairing link and choose **Connect**. Glaze accepts both web links
+   and `t3code://pair` links. If a link uses another route to the same machine, verify
+   the destination and use **Copy code only** in T3 Code.
+3. Repeat for other machines. Existing widgets and the T3 status module update together.
+   No Glaze install is needed on the other machines.
+
+The local T3 server handles new threads and approvals. Remote rows open the corresponding
+thread in T3 Code. Usage covers the last 30 UTC days and counts a repeated history source
+once. Limits match accounts by provider, email and window where that identity is available.
+Offline machines drop out of live totals. A partial count such as **2/3 machines** means a
+report is missing. Use **Find linked machines → Reconnect** after a grant expires or the
+address changes. Glaze supports up to seven remote machines alongside this PC.
+
+Glaze checks the server identity before the exchange, requests only the two read scopes
+above and stores each grant in Windows Credential Manager, bound to the paired address.
+The pairing code is never saved. **Disconnect from Glaze** removes the local grant.
+To revoke the session on the remote host, remove **Glaze (read only)** under
+**Sharing & access**. A T3 agent's MCP authorization cannot supply usage history.
+
 ## Permissions
 
 | permission | grants |
 |---|---|
 | `network:<scheme>://<host>[:port]` | `http.fetch` and `websocket.connect` to that origin (exact scheme, host and port; `*.` allows subdomains) |
+| `network:wss://{settings.machines[].url}` | Secure WebSockets only to exact hosts and ports in the configured list of HTTPS origins. Changes reload the component and close previous connections. |
 | `pipe:<name>` | `pipes.open` of `\\.\pipe\<name>` |
 | `launch` | `launch.open` |
 | `notifications` | `notify.show` |

@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod launcher;
 pub mod media;
 pub mod notifications;
+pub mod t3_pairing;
 mod transport;
 
 use std::{

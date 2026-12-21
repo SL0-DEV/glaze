@@ -23,12 +23,14 @@ pub fn resolve(permission: &str, settings: &Map<String, Value>) -> Result<String
     Ok(format!("network:ws://127.0.0.1:{}", port.unwrap()))
 }
 
-/// Expand HTTPS hosts from a reviewed list setting (an array, or its JSON text form).
+/// Expand HTTPS origins from a reviewed list. WSS must be granted separately for the same list.
 /// All other declarations use the same resolver as fixed origins and loopback ports.
 pub fn resolve_all(permissions: &[String], settings: &Map<String, Value>) -> Result<Vec<String>> {
     let mut resolved = Vec::new();
     for permission in permissions {
-        let list = permission.strip_prefix("network:https://{settings.").and_then(|s| s.strip_suffix("[].url}"));
+        let socket = permission.starts_with("network:wss://");
+        let prefix = if socket { "network:wss://{settings." } else { "network:https://{settings." };
+        let list = permission.strip_prefix(prefix).and_then(|s| s.strip_suffix("[].url}"));
         let Some(key) = list else { resolved.push(resolve(permission, settings)?); continue; };
         ensure!(!key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)), "invalid network URL-list setting");
         let value = settings.get(key).ok_or_else(|| anyhow::anyhow!("missing URL-list setting {key:?}"))?;
@@ -38,7 +40,12 @@ pub fn resolve_all(permissions: &[String], settings: &Map<String, Value>) -> Res
         for item in list {
             let url = url::Url::parse(item["url"].as_str().ok_or_else(|| anyhow::anyhow!("network URL-list item needs a URL"))?)?;
             ensure!(url.scheme() == "https" && url.host_str().is_some_and(|h| !h.contains('*')) && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(), "network URLs must be HTTPS without credentials, query or fragment");
-            let origin = format!("network:{}", url.origin().ascii_serialization());
+            let mut origin = url.origin().ascii_serialization();
+            if socket {
+                ensure!(url.path() == "/" && !origin.contains('['), "expected a secure WebSocket host");
+                origin = origin.replacen("https://", "wss://", 1);
+            }
+            let origin = format!("network:{origin}");
             if !resolved.contains(&origin) { resolved.push(origin); }
         }
     }
@@ -49,6 +56,15 @@ pub fn resolve_all(permissions: &[String], settings: &Map<String, Value>) -> Res
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn socket_list_is_bound_to_the_reviewed_tls_host_and_port() {
+        let permissions = ["network:wss://{settings.machines[].url}".into()];
+        let resolve = |url: &str| resolve_all(&permissions, json!({"machines":[{"url":url}]}).as_object().unwrap());
+        assert_eq!(resolve("https://host.example:7443").unwrap(), ["network:wss://host.example:7443"]);
+        for url in ["https://*.example", "https://host.example/path", "http://host.example", "https://host.example#token", "https://name@host.example"] {
+            assert!(resolve(url).is_err());
+        }
+    }
     #[test]
     fn reviewed_webhook_urls_grant_only_their_exact_https_origins() {
         let permission = ["network:https://{settings.routines[].url}".into()];

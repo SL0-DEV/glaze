@@ -49,7 +49,7 @@ use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    TranslateMessage, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+    TranslateMessage, WM_CHAR, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 use windows::core::w;
 
@@ -528,6 +528,11 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
                         }
                         _ => {}
                     }
+                }
+                if msg.message == WM_CHAR && studio.borrow().app.overlay == Some(app::Overlay::T3Pair)
+                    && studio.borrow().app.window == Some(msg.hwnd) {
+                    editing::plugins::pairing::character(&mut studio.borrow_mut().app, msg.wParam.0);
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);

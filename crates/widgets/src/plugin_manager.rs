@@ -384,6 +384,10 @@ pub fn resolve_settings(manifest: &PluginManifest, saved: &Value) -> Result<Valu
     Ok(Value::Object(resolved))
 }
 pub fn permission_text(permission: &str) -> Result<String> {
+    if let Some(key) = permission.strip_prefix("network:wss://{settings.").and_then(|p| p.strip_suffix("[].url}")) {
+        ensure!(!key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)), "Invalid network URL-list setting");
+        return Ok(format!("Can open secure WebSockets to hosts configured in {key}"));
+    }
     if let Some(key) = permission.strip_prefix("network:https://{settings.").and_then(|p| p.strip_suffix("[].url}")) {
         ensure!(!key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)), "Invalid network URL-list setting");
         return Ok(format!("Can send HTTPS requests to hosts configured in {key}"));

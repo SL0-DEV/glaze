@@ -25,6 +25,7 @@ log.workspace = true
 notify.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+zeroize = "1"
 
 [dependencies.windows]
 workspace = true

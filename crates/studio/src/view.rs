@@ -78,6 +78,7 @@ pub fn toggle_sidebar(app: &mut App) {
 }
 
 pub fn animation_deadline(app: &App) -> Option<std::time::Instant> {
+    if let Some(at) = crate::editing::plugins::pairing::deadline(app) { return Some(at); }
     if let Some(at) = crate::panel::first_run::deadline(app) {
         return Some(at);
     }
@@ -89,6 +90,7 @@ pub fn animation_deadline(app: &App) -> Option<std::time::Instant> {
 }
 
 pub fn tick(app: &mut App) {
+    crate::editing::plugins::pairing::tick(app);
     if let Some(state) = app.panel.as_mut()
         && let Some(animation) = &state.window.sidebar
     {
@@ -395,6 +397,10 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         usize::MAX
     };
     match &app.overlay {
+        Some(Overlay::T3Pair) => {
+            chrome.clear();
+            crate::editing::plugins::pairing::draw(app, &mut b);
+        }
         Some(Overlay::PluginConsent) => crate::editing::plugins::consent(app, &mut b),
         Some(Overlay::PluginUninstall(id)) => {
             crate::editing::plugins::uninstall_sheet(app, &mut b, id)

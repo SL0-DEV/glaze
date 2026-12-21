@@ -74,6 +74,7 @@ fn finished(id: &str, title: &str, status: Status, mins_ago: i64, visited: Optio
 
 fn limit(driver: &str, provider: &str, account: &str, window: &str, used_permille: u32, resets_in_mins: Option<i64>) -> Limit {
     Limit {
+        email: None,
         driver: driver.into(),
         provider: provider.into(),
         instance: format!("{driver}-{account}"),

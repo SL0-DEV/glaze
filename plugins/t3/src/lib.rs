@@ -1,5 +1,5 @@
 //! T3 Code as a WebAssembly component (docs/plugins.md): running threads with their subagents,
-//! approvals, limits, 30-day usage and a new-thread composer, from the local T3 Code server.
+//! approvals, limits and 30-day usage across machines, plus a local new-thread composer.
 //! `t3.rs`/`t3_client.rs` are the model the built-in integration used (pure decoding);
 //! `component.rs` drives the socket, `auth.rs` T3's background key, and `faces.rs` draws.
 
@@ -7,6 +7,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 mod faces;
+mod machines;
 #[cfg(test)]
 mod golden;
 mod t3;

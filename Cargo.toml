@@ -6,7 +6,7 @@ members = ["crates/*", "plugins/*", "tools/*"]
 exclude = ["plugins/obs", "plugins/grok", "plugins/hello", "plugins/docker", "plugins/weather/component", "plugins/hello-ts", "plugins/discord", "plugins/tailscale", "plugins/t3"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 

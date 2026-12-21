@@ -255,6 +255,8 @@ fn handshake(request: &SocketRequest) -> Result<WsHandle, String> {
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let req = http(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         WinHttpSetTimeouts(req.0, 10_000, 10_000, 10_000, 15_000).map_err(|e| e.to_string())?;
+        // A redirect would leave the origin the user authorized for this socket.
+        WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes())).map_err(|e| e.to_string())?;
         WinHttpSetOption(Some(req.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None).map_err(|e| e.to_string())?;
         WinHttpSendRequest(req.0, (!headers.is_empty()).then_some(headers.as_slice()), None, 0, 0, 0).map_err(|e| e.to_string())?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|e| e.to_string())?;

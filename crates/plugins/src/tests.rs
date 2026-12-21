@@ -418,8 +418,19 @@ fn live_t3_event_costs() {
     let rt = Runtime::new(scratch.join("cache"), scratch.join("data")).unwrap();
     let (tx, rx) = mpsc::channel::<Input>();
     let mut host = Host::new(rt, Vec::new(), tx);
-    let open = HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: "t1".into(), face: "running".into(), size: SizeClass::Large, settings: "{}".into() };
+    // Opt in separately to read-only connections to the user's paired T3 machines.
+    let mut settings = serde_json::json!({});
+    let mut expected = 1;
+    if std::env::var_os("GLAZE_TEST_PAIRED_T3").is_some() {
+        let path = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("glaze/plugin-manager.json");
+        let prefs: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let machines = prefs["settings"]["t3"]["machines"].as_str().unwrap();
+        expected += serde_json::from_str::<Vec<serde_json::Value>>(machines).unwrap().len();
+        settings["machines"] = machines.into();
+    }
+    let open = HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: "t1".into(), face: "running".into(), size: SizeClass::Large, settings: settings.to_string() };
     host.on_host(open, Instant::now());
+    host.on_host(HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: "usage".into(), face: "usage".into(), size: SizeClass::Large, settings: settings.to_string() }, Instant::now());
     let mut slowest = Duration::ZERO;
     let until = Instant::now() + Duration::from_secs(20);
     while let Ok(input) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -440,6 +451,14 @@ fn live_t3_event_costs() {
     let click = started.elapsed();
     let out = frames(&mut host);
     let stopped = out.iter().any(|f| matches!(f, HelperMsg::Status { status: Status::Stopped(_) | Status::Restarting(_), .. }));
+    let reported = out.iter().any(|frame| matches!(frame, HelperMsg::View { instance, face, .. }
+        if instance == "usage" && face.contains(&b'$')));
+    assert!(reported, "the local T3 server did not return a usage summary");
+    if expected > 1 {
+        let coverage = footer(&out, "usage").unwrap_or_default();
+        println!("T3 usage coverage: {}", coverage.split_whitespace().next().unwrap_or("missing"));
+        assert!(coverage.starts_with(&format!("{expected} machines")), "missing paired usage reports");
+    }
     println!("slowest event {:.1} ms; click {:.2} ms; linear memory {:.2} MiB; stopped/restarting: {stopped}",
         slowest.as_secs_f64() * 1000.0, click.as_secs_f64() * 1000.0, host.memory("t3").unwrap_or(0) as f64 / 1048576.0);
     assert!(!stopped);

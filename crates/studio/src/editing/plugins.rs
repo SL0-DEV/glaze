@@ -1,4 +1,6 @@
 //! Plugin state and editing, including package consent and uninstall dialogs.
+pub mod pairing;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -12,6 +14,7 @@ use crate::actions::{Action, Edit};
 use crate::app::{App, Overlay};
 use crate::docs::DocId;
 use crate::ui::B;
+use glaze_integrations::t3_pairing::{self, Machine};
 
 #[derive(Default)]
 pub struct State {
@@ -23,6 +26,9 @@ pub struct State {
     pub busy: Option<String>,
     pub refreshed: Option<Instant>,
     pub channel_error: Option<String>,
+    pub linked: Option<Vec<Machine>>,
+    pub pairing: Option<String>,
+    pub dialog: Option<pairing::Dialog>,
 }
 impl State {
     pub fn refresh(&mut self) {
@@ -56,8 +62,89 @@ impl State {
     }
 }
 
-fn action(path: impl Into<String>, value: Value) -> Action {
+pub(crate) fn action(path: impl Into<String>, value: Value) -> Action {
     Action::Set(Edit::new(DocId::Studio, path.into(), "Plugins"), value)
+}
+
+pub fn paired(prefs: &Preferences) -> Vec<Machine> {
+    prefs.settings.get("t3").and_then(|v| v["machines"].as_str())
+        .and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
+}
+
+pub enum Machines {
+    Listed(Vec<Machine>),
+    Paired(Machine),
+    Removed(String),
+}
+
+fn machines(app: &mut App, operation: &str, value: Value) {
+    if app.plugins.pairing.is_some() { return; }
+    if operation == "pair" {
+        let Some(peer) = value.as_u64().and_then(|i| app.plugins.linked.as_ref()?.get(i as usize)).cloned() else { return };
+        let saved = paired(&app.plugins.preferences);
+        if saved.len() >= t3_pairing::MAX_PEERS && !saved.iter().any(|p| p.id == peer.id) {
+            app.alert("Disconnect a machine first. T3 can connect to seven remote machines.");
+            return;
+        }
+        pairing::open(app, peer);
+        return;
+    }
+    if app.fixture { return; }
+    let Some(inbox) = app.inbox.clone() else { return };
+    let thread = app.thread;
+    let job: Box<dyn FnOnce() -> anyhow::Result<Machines> + Send> = match operation {
+        "discover" => {
+            app.plugins.pairing = Some("Looking for linked machines…".into());
+            Box::new(|| t3_pairing::discover().map(Machines::Listed))
+        }
+        "connect" => {
+            let Some((peer, code)) = app.plugins.dialog.as_mut().and_then(pairing::Dialog::submit) else { return };
+            app.plugins.pairing = Some(format!("Connecting to {}…", peer.label));
+            Box::new(move || {
+                peer.pair(&code).map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(Machines::Paired(peer))
+            })
+        }
+        "forget" => {
+            let Some(peer) = paired(&app.plugins.preferences).into_iter().find(|p| value == p.id) else { return };
+            app.plugins.pairing = Some(format!("Disconnecting {}…", peer.label));
+            Box::new(move || { peer.forget()?; Ok(Machines::Removed(peer.id)) })
+        }
+        _ => return,
+    };
+    std::thread::spawn(move || {
+        let _ = inbox.send(crate::app::Msg::T3Machines(job().map_err(|e| format!("{e:#}"))));
+        crate::wake(thread);
+    });
+}
+
+pub fn machines_done(app: &mut App, result: Result<Machines, String>) {
+    app.plugins.pairing = None;
+    app.dirty = true;
+    let mut saved = paired(&app.plugins.preferences);
+    let message = match result {
+        Err(error) => { pairing::failed(app, error); return; }
+        Ok(Machines::Listed(items)) => { app.plugins.linked = Some(items); return; }
+        Ok(Machines::Paired(machine)) => {
+            saved.retain(|p| p.id != machine.id);
+            saved.push(machine);
+            "Read-only connection saved"
+        }
+        Ok(Machines::Removed(id)) => {
+            saved.retain(|p| p.id != id);
+            "Disconnected from Glaze"
+        }
+    };
+    let mut settings = app.plugins.preferences.settings.get("t3").cloned().unwrap_or_else(|| json!({}));
+    settings["machines"] = Value::String(serde_json::to_string(&saved).expect("machine fields are strings"));
+    if let Err(e) = manager::send(&Request::Settings("t3".into(), settings.clone())) {
+        pairing::failed(app, "Could not update the T3 plugin. Check that Glaze is running and try again.".into());
+        log::warn!("Updating T3 settings: {e}");
+        return;
+    }
+    app.plugins.preferences.settings.insert("t3".into(), settings);
+    if app.overlay == Some(Overlay::T3Pair) { app.run(Action::Dismiss); }
+    app.toast(message, None);
 }
 
 pub fn permissions(m: &PluginManifest) -> Vec<String> {
@@ -207,6 +294,9 @@ pub fn intercept(app: &mut App, path: &str, value: Option<Value>) -> bool {
     };
     let value = value.unwrap_or(Value::Null);
     match rest {
+        "discover" | "pair" | "forget" | "connect" => machines(app, rest, value),
+        "paste-code" => pairing::paste(app),
+        "cancel-pair" => app.run(Action::Dismiss),
         "tab" => {
             app.nav.plugins = value.as_bool().unwrap_or(false);
             if app.nav.plugins && !app.fixture {

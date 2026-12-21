@@ -259,7 +259,7 @@ fn paste_secret(app: &mut App, credential: &str, name: &str) {
     }
 }
 
-fn clipboard_text() -> Option<String> {
+pub(super) fn clipboard_text() -> Option<String> {
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     // SAFETY: the clipboard's own memory, read while it's open and locked.
@@ -267,14 +267,15 @@ fn clipboard_text() -> Option<String> {
         OpenClipboard(None).ok()?;
         let text = GetClipboardData(13).ok().and_then(|h| {
             let mem = windows::Win32::Foundation::HGLOBAL(h.0);
+            let capacity = windows::Win32::System::Memory::GlobalSize(mem) / 2;
             let ptr = GlobalLock(mem) as *const u16;
             if ptr.is_null() {
                 return None;
             }
-            let len = (0..).take_while(|&i| *ptr.add(i) != 0).count();
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let units = std::slice::from_raw_parts(ptr, capacity.min(8193));
+            let text = units.iter().position(|&c| c == 0).map(|len| String::from_utf16_lossy(&units[..len]));
             let _ = GlobalUnlock(mem);
-            Some(text)
+            text
         });
         let _ = CloseClipboard();
         text

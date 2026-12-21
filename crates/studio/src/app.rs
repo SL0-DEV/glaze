@@ -84,6 +84,7 @@ pub enum Drag {
 /// The overlay over the page (one at a time).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
+    T3Pair,
     PluginConsent,
     PluginUninstall(String),
     Palette { selected: usize },
@@ -113,6 +114,7 @@ pub enum Msg {
     DesktopRestored(Result<crate::system::RestoreResult, String>),
     PluginPrepared(Result<glaze_widgets::plugin_manager::Package, String>),
     PluginInstalled(Result<String, String>),
+    T3Machines(Result<crate::editing::plugins::Machines, String>),
     Files(Vec<crate::watch::Change>),
     Image(crate::images::Loaded),
     Places(u64, Result<Vec<serde_json::Value>, String>),
@@ -372,7 +374,9 @@ impl App {
 
     /// Handles one window event. Sets `dirty` when the next frame differs.
     pub fn event(&mut self, event: Event) {
-        if crate::panel::event(self, &event) { return; }
+        if self.overlay == Some(Overlay::T3Pair) {
+            if matches!(event, Event::Wheel(..) | Event::Press(_, Button::Right)) { return; }
+        } else if crate::panel::event(self, &event) { return; }
         match event {
             Event::Move(p) => self.pointer_move(p.at),
             Event::Leave => {
@@ -662,6 +666,16 @@ impl App {
     /// One key press with its modifiers (Ctrl, Shift, Alt).
     pub fn key_with(&mut self, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) {
         self.dirty = true;
+        if self.overlay == Some(Overlay::T3Pair) {
+            match vk {
+                0x1B => self.run(Action::Dismiss),
+                0x09 => self.tab(if shift { -1 } else { 1 }),
+                0x0D => self.activate(false),
+                0x20 if self.input.focus != Some(glaze_ui::controls::key("pair-code")) => self.activate(true),
+                _ => crate::editing::plugins::pairing::key_down(self, vk, ctrl, shift),
+            }
+            return;
+        }
         if self.field.is_none() && (vk == 0x5D || (shift && vk == 0x79)) {
             if self.wallpaper_menu(self.input.focus.and_then(|k| self.target(k)).cloned(), None) {
                 return;
@@ -1429,6 +1443,7 @@ impl App {
                 }
                 self.dirty = true;
             }
+            Msg::T3Machines(result) => crate::editing::plugins::machines_done(self, result),
             Msg::PluginInstalled(result) => {
                 self.plugins.busy = None;
                 match result {
@@ -1576,6 +1591,7 @@ impl App {
             }
             Action::Field(id) => self.focus_field(id),
             Action::Dismiss => {
+                self.plugins.dialog = None;
                 if matches!(self.overlay, Some(Overlay::PluginConsent)) { self.plugins.pending = None; }
                 if matches!(self.overlay, Some(Overlay::FirstRun { .. })) {
                     self.run(Action::FirstRunSkip);

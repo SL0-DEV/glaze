@@ -373,6 +373,9 @@ impl Plugins {
                     anyhow::ensure!(!self.uninstalling.contains(&id), "Wait for this plugin to finish uninstalling");
                     let (manifest, _) = self.find(&id).ok_or_else(|| anyhow::anyhow!("Plugin {id} is not installed"))?;
                     let settings = crate::plugin_manager::resolve_settings(&manifest, &settings)?;
+                    // Network permissions are resolved when the component is instantiated.
+                    // Drop its old connections before reopening with a different allowlist.
+                    let reauthorize = manifest.permissions.iter().any(|p| p.contains("{settings."));
                     let mut prefs = self.preferences.clone(); prefs.settings.insert(id.clone(), settings.clone()); prefs.save()?; self.preferences = prefs;
                     let mut opens = Vec::new();
                     for (instance, slot) in self.faces.iter_mut().filter(|(_, s)| s.plugin == id) {
@@ -380,6 +383,9 @@ impl Plugins {
                         if slot.component.is_some() { opens.push(component_open(instance, slot)); }
                     }
                     if !self.preferences.disabled.contains(&id) {
+                        if reauthorize && let Some(helper) = &self.helper {
+                            helper.frames.send(wire::HostMsg::Remove { plugin: id.clone(), acknowledge: false })?;
+                        }
                         for message in opens { self.send_to_helper(message, now).map_err(|e| anyhow::anyhow!(e.message))?; }
                     }
                 }

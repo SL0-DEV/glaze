@@ -1,7 +1,6 @@
-//! The plugin loop: finds the local T3 Code (`server-runtime.json`), gets the background key
-//! (`auth.rs`), then keeps one websocket with the shell stream (`orchestration.subscribeShell`),
-//! the config stream (`subscribeServerConfig`: limits, models) and one-shot requests (usage,
-//! approvals, new threads) multiplexed on it by request id.
+//! One independent T3 connection per authorized machine. Only the local connection can
+//! issue commands. Machine changes reload the plugin with the new exact-origin permissions.
+use crate::machines::{self, Machine, Report};
 use std::collections::BTreeMap;
 
 use glaze_plugin_sdk::SizeClass;
@@ -25,13 +24,23 @@ struct T3 {
     options: BTreeMap<String, faces::Options>,
     /// The instance settings' `threadLinks` (thread id → link), merged across faces.
     links: BTreeMap<String, String>,
+    local: Server,
+    peers: Vec<Server>,
+}
+
+#[derive(Default)]
+struct Server {
+    peer: Option<Machine>,
+    report: Option<Report>,
+    shell_started: bool,
+    usage_dirty: bool,
+    needs_pairing: bool,
     availability: Option<Availability>,
     state: t3::Snapshot,
     metadata: Metadata,
     baseline: bool,
     auth: Auth,
     port: u16,
-    token: Option<String>,
     socket: Option<u64>,
     session_check: Option<u64>,
     /// Refused once already: the next refusal is final until a retry.
@@ -47,27 +56,18 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-impl T3 {
-    fn snapshot(&self) -> Snapshot {
-        Snapshot { availability: self.availability.clone().unwrap_or(Availability::Connecting), data: self.baseline.then(|| Data::T3(self.state.clone())) }
+fn window() -> Vec<String> {
+    let today = chrono::Utc::now().date_naive();
+    (0..30).rev().map(|back| (today - chrono::Days::new(back)).format("%Y-%m-%d").to_string()).collect()
+}
+
+impl Server {
+    fn live(&self) -> bool {
+        self.baseline && self.socket.is_some() && self.availability == Some(Availability::Live)
     }
 
-    fn draw(&self, instance: &str, snapshot: &Snapshot) {
-        let Some((face, size)) = self.faces.get(instance) else { return };
-        let pick = self.picks.get(instance).cloned().unwrap_or_default();
-        let options = self.options.get(instance).cloned().unwrap_or_default();
-        let mut view = faces::face_with(face, *size, snapshot, &pick, &options, now_ms());
-        if let Some(notice) = &self.notice {
-            view.footer = Some(notice.clone());
-        }
-        ui::set_view(instance, view);
-    }
-
-    fn draw_all(&self) {
-        let snapshot = self.snapshot();
-        for instance in self.faces.keys() {
-            self.draw(instance, &snapshot);
-        }
+    fn retry_timer(&self) -> String {
+        self.peer.as_ref().map_or_else(|| "retry".into(), |m| format!("retry:{}", m.id))
     }
 
     fn fail(&mut self, why: String) {
@@ -76,8 +76,33 @@ impl T3 {
         if let Some(socket) = self.socket.take() {
             websocket::close(socket);
         }
-        timers::after("retry", RETRY_MS);
-        self.draw_all();
+        self.requests.clear();
+        self.session_check = None;
+        self.shell_started = false;
+        if !self.needs_pairing {
+            timers::after(&self.retry_timer(), RETRY_MS);
+        }
+    }
+
+    /// The remote grant is bound to the approved HTTPS origin. Never use the local
+    /// process, session issuance or a local fallback for a failed remote connection.
+    fn remote_start(&mut self) {
+        let Some(machine) = &self.peer else { return };
+        let grant = guest::secrets::get(&format!("peer/{}", machine.id)).ok().flatten();
+        let Some(token) = grant.and_then(|s| machine.token(&s)) else {
+            self.needs_pairing = true;
+            return self.fail("Reconnect this machine in Studio".into());
+        };
+        let request = websocket::ConnectRequest {
+            url: format!("wss://{}/ws?orchestrationProtocol=2", &machine.url["https://".len()..]),
+            headers: vec![http::Header { name: "Authorization".into(), value: format!("Bearer {token}") }],
+            protocols: Vec::new(),
+        };
+        self.state.permissions = vec!["orchestration:read".into(), "diagnostics:read".into()];
+        match websocket::connect_with(&request) {
+            Ok(id) => self.socket = Some(id),
+            Err(_) => self.fail("Check the paired T3 connection".into()),
+        }
     }
 
     /// Finds the server, then gets the key; `connect` follows once it's there.
@@ -85,6 +110,7 @@ impl T3 {
         if self.socket.is_some() || self.auth.busy() {
             return;
         }
+        if self.peer.is_some() { return self.remote_start(); }
         #[derive(serde::Deserialize)]
         struct Runtime {
             port: u16,
@@ -101,7 +127,6 @@ impl T3 {
 
     fn connect(&mut self, token: String) {
         let bearer = format!("Bearer {token}");
-        self.token = Some(token);
         let header = |value: &str| http::Header { name: "Authorization".into(), value: value.into() };
         // The client's own grant (its scopes); a 401 here means the key was revoked.
         let check = http::Request { method: http::Method::Get, url: format!("http://127.0.0.1:{}/api/auth/session", self.port), headers: vec![header(&bearer)], body: None, timeout_ms: Some(5000) };
@@ -122,14 +147,21 @@ impl T3 {
     }
 
     fn request(&mut self, tag: &str, payload: Value, days: Option<Vec<String>>) {
+        if self.socket.is_none() || (self.peer.is_some() && tag != "server.getUsageSummary") { return; }
         self.next += 1;
         let id = format!("r{}", self.next);
         self.send(json!({"_tag":"Request","id":id,"tag":tag,"payload":payload,"headers":[]}));
-        self.requests.insert(id, days);
+        if self.socket.is_some() { self.requests.insert(id, days); }
     }
 
     fn opened(&mut self) {
+        timers::cancel(&self.retry_timer());
         self.baseline = false;
+        self.last_transition = None;
+        self.shell_started = false;
+        self.report = None;
+        self.usage_dirty = false;
+        self.metadata = Metadata::default();
         self.state = t3::Snapshot { permissions: std::mem::take(&mut self.state.permissions), ..Default::default() };
         self.send(json!({"_tag":"Request","id":"metadata","tag":"server.getConfig","payload":{},"headers":[]}));
         self.send(json!({"_tag":"Request","id":"config","tag":"subscribeServerConfig","payload":{"usageLimitSources":true},"headers":[]}));
@@ -137,6 +169,7 @@ impl T3 {
 
     /// The shell stream, after the config told us which omissions the server supports.
     fn subscribe_shell(&mut self) {
+        self.shell_started = true;
         let mut payload = json!({"requestCompletionMarker":true});
         if self.state.omit_older_settled {
             payload["omitOlderSettled"] = json!(true);
@@ -149,17 +182,21 @@ impl T3 {
     }
 
     fn refresh_usage(&mut self) {
+        if !self.shell_started { return; }
+        if self.requests.values().any(Option::is_some) {
+            self.usage_dirty = true;
+            return;
+        }
         if !self.state.permissions.iter().any(|p| p == "diagnostics:read") {
             self.state.usage_notice = Some("Usage is unavailable. Refresh to reconnect.".into());
             return;
         }
-        let today = chrono::Utc::now().date_naive();
-        let days: Vec<String> = (0..30).rev().map(|back| (today - chrono::Days::new(back)).format("%Y-%m-%d").to_string()).collect();
-        let payload = json!({"sinceDay":days[0],"untilDay":days[29],"timeZone":"UTC","resolution":"day"});
+        let days = window();
+        let payload = json!({"sinceDay":days[0],"untilDay":days[29],"timeZone":"UTC","resolution":"day","awaitRefresh":true});
         self.request("server.getUsageSummary", payload, Some(days));
     }
 
-    fn message(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn message(&mut self, bytes: &[u8]) -> Result<bool, String> {
         let frames: Vec<ShellEnvelope> = if bytes.first() == Some(&b'[') { serde_json::from_slice(bytes) } else { serde_json::from_slice(bytes).map(|f| vec![f]) }.map_err(|e| format!("unreadable T3 frame: {e}"))?;
         let mut changed = false;
         for frame in frames {
@@ -169,7 +206,7 @@ impl T3 {
                     for item in frame.values {
                         changed |= self.metadata.apply(serde_json::from_str(item.get()).map_err(|e| e.to_string())?);
                     }
-                    self.state.configure(&self.metadata);
+                    self.configure()?;
                     self.send(json!({"_tag":"Ack","requestId":"config"}));
                 }
                 ("Chunk", "1") => {
@@ -200,110 +237,59 @@ impl T3 {
                     let exit = frame.exit.and_then(|e| serde_json::from_str::<Exit>(e.get()).ok());
                     if let Some(metadata) = exit.and_then(|e| e.value) {
                         self.metadata = Metadata { usage_limit_sources: std::mem::take(&mut self.metadata.usage_limit_sources), ..metadata };
-                        self.state.configure(&self.metadata);
+                        self.configure()?;
+                    }
+                    if self.peer.is_some() && self.state.environment_id.is_none() {
+                        return Err("Missing T3 machine identity".into());
                     }
                     self.subscribe_shell();
                 }
                 ("Exit", "1" | "config") => return Err("T3 subscription ended or was rejected".into()),
                 ("Exit", _) => {
-                    let exit: Value = frame.exit.and_then(|e| serde_json::from_str(e.get()).ok()).unwrap_or_default();
+                    let mut exit: Value = frame.exit.and_then(|e| serde_json::from_str(e.get()).ok()).unwrap_or_default();
                     let ok = exit["_tag"] == "Success";
                     match self.requests.remove(&id) {
                         Some(Some(days)) if ok => {
                             let today = days[29].clone();
-                            self.state.history(&exit["value"], days, &today);
-                            self.state.usage_day = Some(today);
+                            let env = self.state.environment_id.as_deref().unwrap_or("local");
+                            self.report = Report::read(exit["value"].take(), &days, env);
+                            self.state.usage_day = self.report.as_ref().map(|_| today);
+                            self.state.usage_notice = self.report.is_none().then(|| "Invalid usage summary".into());
                         }
-                        Some(Some(_)) => self.state.usage_notice = Some("Usage is unavailable. Refresh to try again.".into()),
+                        Some(Some(_)) => {
+                            self.report = None;
+                            self.state.usage_notice = Some("Usage is unavailable. Refresh to try again.".into());
+                        }
                         Some(None) if !ok => self.notice = Some("T3 couldn't complete that. Retry in T3 Code.".into()),
                         _ => {}
                     }
+                    if std::mem::take(&mut self.usage_dirty) { self.refresh_usage(); }
                     changed = true;
                 }
                 ("Defect", _) => return Err("T3 could not complete a request".into()),
                 _ => {}
             }
         }
-        if changed && self.baseline {
+        if changed && self.baseline && self.socket.is_some() {
             self.availability = Some(Availability::Live);
-            self.draw_all();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn configure(&mut self) -> Result<(), String> {
+        // Only the local composer needs the model catalogs.
+        if self.peer.is_some() {
+            for provider in &mut self.metadata.providers { provider.models = Vec::new(); }
+        }
+        self.state.configure(&self.metadata);
+        // Config chunks may arrive before getConfig, so tolerate an omitted id until the exit.
+        if let (Some(machine), Some(id)) = (&self.peer, &self.state.environment_id)
+            && &machine.id != id {
+            self.needs_pairing = true;
+            return Err("T3 machine identity changed".into());
         }
         Ok(())
-    }
-
-    fn open(&mut self, open: &FaceOpen) {
-        let settings = guest::settings(open);
-        self.options.insert(open.instance.clone(), faces::Options::from_settings(&settings));
-        if let Some(links) = settings["threadLinks"].as_object() {
-            self.links.extend(links.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))));
-        }
-        if self.faces.is_empty() {
-            // Countdowns in Limits move without server events: redraw each minute.
-            let _ = timers::every("minute", 60_000);
-        }
-        let size = match open.size {
-            guest::SizeClass::Small => SizeClass::Small,
-            guest::SizeClass::Medium => SizeClass::Medium,
-            guest::SizeClass::Large => SizeClass::Large,
-        };
-        self.faces.insert(open.instance.clone(), (open.face.clone(), size));
-        self.start(false);
-        self.draw(&open.instance, &self.snapshot());
-    }
-
-    fn action(&mut self, instance: &str, action: &str, value: Option<String>) {
-        match action.split_once(':') {
-            Some((verb @ ("approve" | "deny"), target)) => {
-                if let Some((thread, request)) = target.split_once(':') {
-                    let payload = json!({"type":"runtime-request.respond","commandId":self.command_id(),"threadId":thread,"requestId":request,
-                        "decision":if verb == "approve" {"accept"} else {"decline"}});
-                    self.request("orchestration.dispatchCommand", payload, None);
-                }
-            }
-            Some(("thread", thread)) => {
-                let link = self.links.get(thread).cloned().or_else(|| self.state.thread_link(thread));
-                let opened = link.ok_or_else(|| "Refresh to load the T3 thread link.".to_owned()).and_then(|link| launch::open(&link).map_err(|e| format!("{e:?}")));
-                if let Err(e) = &opened {
-                    guest::log(&format!("T3: couldn't open thread {thread}: {e}"));
-                }
-                self.notice = opened.err().map(|e| format!("Couldn't open the thread · {e}"));
-            }
-            None if action == "project" || action == "model" => {
-                let pick = self.picks.entry(instance.to_owned()).or_default();
-                if action == "project" {
-                    pick.project = value;
-                } else {
-                    pick.model = value;
-                }
-            }
-            None if action == "send" => {
-                let pick = self.picks.get(instance).cloned().unwrap_or_default();
-                let (project, model) = pick.resolve(&self.state);
-                let (project, model) = (project.cloned(), model.cloned());
-                match (value.filter(|p| !p.trim().is_empty() && p.len() <= 32 * 1024), project, model) {
-                    (Some(prompt), Some(project), Some(model)) => {
-                        let payload = json!({"commandId":self.command_id(),"projectId":project,"title":prompt.trim().chars().take(80).collect::<String>(),
-                            "generateTitle":true,"modelSelection":{"instanceId":model.provider,"model":model.model},
-                            "runtimeMode":"approval-required","interactionMode":"default","workspaceStrategy":{"type":"root"},
-                            "initialMessage":{"text":prompt,"attachments":[]}});
-                        self.request("orchestration.launchThread", payload, None);
-                    }
-                    _ => self.notice = Some("Write a prompt of up to 32 KiB, in a project.".into()),
-                }
-            }
-            None if action == "retry" || action == "refresh" => {
-                self.notice = None;
-                self.reissued = false;
-                if self.socket.is_some() {
-                    self.refresh_usage();
-                } else {
-                    timers::cancel("retry");
-                    self.start(false);
-                }
-            }
-            _ => {}
-        }
-        self.draw_all();
     }
 
     fn command_id(&mut self) -> String {
@@ -321,8 +307,9 @@ impl T3 {
                     let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
                     let scopes = body.get("permissions").unwrap_or(&body["scopes"]);
                     self.state.permissions = scopes.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                    if self.baseline {
-                        self.draw_all();
+                    // HTTP and WebSocket metadata race on first open.
+                    if self.shell_started && self.report.is_none() && !self.requests.values().any(Option::is_some) {
+                        self.refresh_usage();
                     }
                 }
                 _ => {}
@@ -349,6 +336,196 @@ impl T3 {
     }
 }
 
+impl T3 {
+    fn servers(&self) -> impl Iterator<Item=&Server> {
+        std::iter::once(&self.local).chain(self.peers.iter())
+    }
+
+    fn server_mut(&mut self, socket: u64) -> Option<&mut Server> {
+        std::iter::once(&mut self.local).chain(self.peers.iter_mut()).find(|s| s.socket == Some(socket))
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let now = now_ms();
+        let days = window();
+        let live = self.servers().any(Server::live);
+        if !live && !self.local.baseline {
+            return Snapshot {
+                availability: self.local.availability.clone().unwrap_or(Availability::Connecting), data: None,
+            };
+        }
+        let mut state = if self.local.live() || !live { self.local.state.clone() } else { t3::Snapshot::default() };
+        if !self.local.live() { state.permissions.clear(); }
+        for server in self.peers.iter().filter(|s| s.live()) {
+            if let Some(peer) = &server.peer {
+                peer.append(&mut state, &server.state, now);
+            }
+        }
+        if !self.peers.is_empty() { machines::pool(&mut state.limits); }
+        let reports = self.servers().filter(|s| s.live() || !live && s.peer.is_none())
+            .filter(|s| s.state.usage_day.as_ref() == days.last()).filter_map(|s| s.report.as_ref());
+        state.history = machines::combined(reports, &days);
+        state.usage_day = state.history.as_ref().and_then(|_| days.last().cloned());
+        Snapshot {
+            availability: if live { Availability::Live } else {
+                self.local.availability.clone().unwrap_or(Availability::Connecting)
+            },
+            data: Some(Data::T3(state)),
+        }
+    }
+
+    fn coverage(&self, face: &str) -> String {
+        let total = self.peers.len()+1;
+        let mut missing = Vec::new();
+        let mut pair = false;
+        let mut partial = false;
+        let today = chrono::Utc::now().date_naive().to_string();
+        for s in self.servers() {
+            let has_usage = s.report.is_some() && s.state.usage_day.as_deref() == Some(&today);
+            if !s.live() || (face == "usage" && !has_usage) {
+                missing.push(s.peer.as_ref().map_or("This PC", |p| p.label.as_str()));
+                pair |= s.needs_pairing;
+            }
+            partial |= face == "usage" && s.live() && s.report.as_ref().is_some_and(|r| r.partial);
+        }
+        let ready = total - missing.len();
+        if let Some(first) = missing.first() {
+            if pair { return format!("{ready}/{total} · Reconnect in Studio → T3"); }
+            let detail = if missing.len() == 1 { format!("Missing {first}") } else { "Partial".into() };
+            return format!("{ready}/{total} machines · {detail}");
+        }
+        if partial { return format!("{ready} machines · Partial usage"); }
+        if face == "usage" { return format!("{ready} machines · 30 days · UTC"); }
+        format!("{ready} machines")
+    }
+
+    fn draw(&self, instance: &str, snapshot: &Snapshot) {
+        let Some((face, size)) = self.faces.get(instance) else { return };
+        let pick = self.picks.get(instance).cloned().unwrap_or_default();
+        let options = self.options.get(instance).cloned().unwrap_or_default();
+        let mut view = faces::face_with(face, *size, snapshot, &pick, &options, now_ms());
+        if face != "new" && !self.peers.is_empty() {
+            let coverage = self.coverage(face);
+            if face == "status" {
+                if let glaze_plugin_sdk::View::Text { text, .. } = &mut view.body {
+                    let ready = self.servers().filter(|s| s.live()).count();
+                    if ready <= self.peers.len() { text.push_str(&format!(" · {}/{}", ready, self.peers.len()+1)); }
+                }
+            } else if snapshot.data.is_some() {
+                view.footer = Some(coverage);
+            }
+        } else if face == "usage" && self.peers.is_empty() && self.local.live() {
+            view.footer = Some("This PC · 30 days · UTC".into());
+        }
+        if face == "new" && !self.local.live() && !self.peers.is_empty() {
+            view.body = glaze_plugin_sdk::View::empty("terminal", "This PC is disconnected", "Open T3 Code here to start a new thread.");
+        }
+        if let Some(notice) = &self.local.notice && face != "usage" && face != "limits" {
+            view.footer = Some(notice.clone());
+        }
+        ui::set_view(instance, view);
+    }
+
+    fn draw_all(&self) {
+        let snapshot = self.snapshot();
+        for instance in self.faces.keys() {
+            self.draw(instance, &snapshot);
+        }
+    }
+
+    fn open(&mut self, open: &FaceOpen) {
+        let settings = guest::settings(open);
+        self.options.insert(open.instance.clone(), faces::Options::from_settings(&settings));
+        if let Some(links) = settings["threadLinks"].as_object() {
+            self.links.extend(links.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))));
+        }
+        if self.faces.is_empty() {
+            // Countdowns in Limits move without server events: redraw each minute.
+            let _ = timers::every("minute", 60_000);
+        }
+        let size = match open.size {
+            guest::SizeClass::Small => SizeClass::Small,
+            guest::SizeClass::Medium => SizeClass::Medium,
+            guest::SizeClass::Large => SizeClass::Large,
+        };
+        self.faces.insert(open.instance.clone(), (open.face.clone(), size));
+        if self.peers.is_empty() {
+            self.peers = Machine::list(&settings).into_iter().map(|peer| Server { peer: Some(peer), ..Default::default() }).collect();
+            for peer in &mut self.peers { peer.start(false); }
+        }
+        self.local.start(false);
+        self.draw(&open.instance, &self.snapshot());
+    }
+
+    fn action(&mut self, instance: &str, action: &str, value: Option<String>) {
+        match action.split_once(':') {
+            Some((verb @ ("approve" | "deny"), target)) => {
+                if self.local.live() && self.local.state.can_operate()
+                    && let Some((thread, request)) = self.local.state.threads.iter().find_map(|t| {
+                        let r = t.pending_runtime_request.as_ref()?;
+                        (r.approvable() && format!("{}:{}", t.id, r.id) == target).then(|| (t.id.clone(), r.id.clone()))
+                    }) {
+                    let payload = json!({"type":"runtime-request.respond","commandId":self.local.command_id(),"threadId":thread,"requestId":request,
+                        "decision":if verb == "approve" {"accept"} else {"decline"}});
+                    self.local.request("orchestration.dispatchCommand", payload, None);
+                }
+            }
+            Some(("thread", thread)) => {
+                let link = if thread.starts_with('@') {
+                    self.peers.iter().filter(|s| s.live()).find_map(|s| {
+                        let id = thread.strip_prefix(&format!("@{}/", s.peer.as_ref()?.id))?;
+                        s.state.thread_link(id)
+                    })
+                } else {
+                    self.links.get(thread).cloned().or_else(|| self.local.state.thread_link(thread))
+                };
+                let opened = link.ok_or_else(|| "Refresh to load the T3 thread link.".to_owned()).and_then(|link| launch::open(&link).map_err(|e| format!("{e:?}")));
+                if let Err(e) = &opened {
+                    guest::log(&format!("T3: couldn't open thread {thread}: {e}"));
+                }
+                self.local.notice = opened.err().map(|e| format!("Couldn't open the thread · {e}"));
+            }
+            None if action == "project" || action == "model" => {
+                let pick = self.picks.entry(instance.to_owned()).or_default();
+                if action == "project" {
+                    pick.project = value;
+                } else {
+                    pick.model = value;
+                }
+            }
+            None if action == "send" => {
+                let pick = self.picks.get(instance).cloned().unwrap_or_default();
+                let (project, model) = pick.resolve(&self.local.state);
+                let (project, model) = (project.cloned(), model.cloned());
+                match (value.filter(|p| !p.trim().is_empty() && p.len() <= 32 * 1024), project, model) {
+                    (Some(prompt), Some(project), Some(model)) => {
+                        let payload = json!({"commandId":self.local.command_id(),"projectId":project,"title":prompt.trim().chars().take(80).collect::<String>(),
+                            "generateTitle":true,"modelSelection":{"instanceId":model.provider,"model":model.model},
+                            "runtimeMode":"approval-required","interactionMode":"default","workspaceStrategy":{"type":"root"},
+                            "initialMessage":{"text":prompt,"attachments":[]}});
+                        self.local.request("orchestration.launchThread", payload, None);
+                    }
+                    _ => self.local.notice = Some("Write a prompt of up to 32 KiB, in a project.".into()),
+                }
+            }
+            None if action == "retry" || action == "refresh" => {
+                self.local.notice = None;
+                for s in std::iter::once(&mut self.local).chain(self.peers.iter_mut()) {
+                    s.reissued = false;
+                    s.needs_pairing = false;
+                    if s.socket.is_some() { s.refresh_usage(); } else {
+                        timers::cancel(&s.retry_timer());
+                        s.start(false);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.draw_all();
+    }
+
+}
+
 impl Plugin for T3 {
     fn on_event(&mut self, event: Event) {
         match event {
@@ -367,22 +544,48 @@ impl Plugin for T3 {
                 }
             }
             Event::Action(action) => self.action(&action.instance, &action.action, action.value),
-            Event::Timer(id) if id == "minute" => self.draw_all(),
-            Event::Timer(id) if id == "retry" => self.start(false),
-            Event::Http(reply) => self.http(reply.id, reply.outcome),
-            Event::Socket(websocket::SocketEvent::Opened(id)) if self.socket == Some(id) => self.opened(),
-            Event::Socket(websocket::SocketEvent::Message((id, message))) if self.socket == Some(id) => {
-                let result = match &message {
-                    websocket::Message::Text(text) => self.message(text.as_bytes()),
-                    websocket::Message::Binary(bytes) => self.message(bytes),
-                };
-                if let Err(why) = result {
-                    self.fail(why);
+            Event::Timer(id) if id == "minute" => {
+                let today = chrono::Utc::now().date_naive().to_string();
+                for s in std::iter::once(&mut self.local).chain(self.peers.iter_mut()) {
+                    if s.live() && s.state.usage_day.as_ref().is_some_and(|day| day != &today) {
+                        s.refresh_usage();
+                    }
+                }
+                self.draw_all();
+            }
+            Event::Timer(id) => {
+                if let Some(s) = std::iter::once(&mut self.local).chain(self.peers.iter_mut()).find(|s| s.retry_timer() == id) {
+                    s.start(false);
                 }
             }
-            Event::Socket(websocket::SocketEvent::Closed((id, reason))) if self.socket == Some(id) => {
-                self.socket = None;
-                self.fail(reason.map_or_else(|| "T3 disconnected".into(), |r| format!("T3 disconnected · {r}")));
+            Event::Http(reply) => {
+                self.local.http(reply.id, reply.outcome);
+                self.draw_all();
+            }
+            Event::Socket(websocket::SocketEvent::Opened(id)) => {
+                if let Some(s) = self.server_mut(id) { s.opened(); }
+            }
+            Event::Socket(websocket::SocketEvent::Message((id, message))) => {
+                let Some(s) = self.server_mut(id) else { return };
+                let result = match &message {
+                    websocket::Message::Text(text) => s.message(text.as_bytes()),
+                    websocket::Message::Binary(bytes) => s.message(bytes),
+                };
+                match result {
+                    Ok(false) => return,
+                    Err(why) => s.fail(why),
+                    Ok(true) => {}
+                }
+                self.draw_all();
+            }
+            Event::Socket(websocket::SocketEvent::Closed((id, reason))) => {
+                if let Some(s) = self.server_mut(id) {
+                    s.socket = None;
+                    let reason = reason.unwrap_or_else(|| "T3 disconnected".into());
+                    s.needs_pairing = s.peer.is_some() && (reason.contains("HTTP 401") || reason.contains("HTTP 403"));
+                    s.fail(reason);
+                    self.draw_all();
+                }
             }
             _ => {}
         }

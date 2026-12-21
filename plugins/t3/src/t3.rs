@@ -321,6 +321,8 @@ impl Thread {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Only the combined display model has remote rows. Their actions open T3 directly.
+    pub remote: BTreeMap<String, (String, String)>,
     pub sequence: u64,
     pub threads: Vec<Thread>,
     pub projects: BTreeMap<String, String>,
@@ -342,6 +344,7 @@ pub struct Snapshot {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Limit {
+    pub email: Option<String>,
     pub driver: String,
     pub provider: String,
     pub instance: String,
@@ -436,6 +439,7 @@ impl Snapshot {
                 .take(16)
             {
                 self.limits.push(Limit {
+                    email: provider.auth.email.clone(),
                     driver: provider.driver.clone(),
                     provider: provider.display_name.clone(),
                     instance: provider.instance_id.clone(),
@@ -471,6 +475,7 @@ impl Snapshot {
                     });
                 for window in &account.usage_limits.windows {
                     self.limits.push(Limit {
+                        email: account.email.clone(),
                         driver: account.driver.clone(),
                         provider: provider.clone(),
                         instance: format!("{}/{}", source.id, account.id),

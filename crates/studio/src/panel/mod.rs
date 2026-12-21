@@ -720,6 +720,8 @@ pub fn build(app: &App, text: &mut Text) -> Built {
     }
     let body = content(app, &mut b, Rect::new(0.0, top, window.width(), window.height() - top), page);
     pages::toast(app, &mut b, window);
+    let pairing = app.overlay == Some(crate::app::Overlay::T3Pair);
+    if pairing { crate::editing::plugins::pairing::draw(app, &mut b); }
     controls::flash_hovered_display(app, &b);
     choosers::finish(app);
     Built {
@@ -727,7 +729,7 @@ pub fn build(app: &App, text: &mut Text) -> Built {
         semantics: b.semantics,
         targets: b.targets,
         scrolls: b.scrolls,
-        chrome: vec![(header, Chrome::Caption)],
+        chrome: if pairing { Vec::new() } else { vec![(header, Chrome::Caption)] },
         regions: vec![header, body],
         overlay_from: if app.overlay.is_some() { 0 } else { usize::MAX },
     }

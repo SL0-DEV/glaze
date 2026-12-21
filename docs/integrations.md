@@ -1,5 +1,8 @@
 # Native app integrations
 
+T3 Code now ships as a WebAssembly plugin. See [T3 Code across machines](plugins.md#t3-code-across-machines)
+for current setup and permissions. The native T3 settings and API examples below describe the earlier integration.
+
 `glaze-integrations` is the shared provider library. Native views live in
 `crates/shell/src/integrations`. There are no browser, Node, Docker CLI, or VPN helper processes.
 One lease represents one visible consumer. A bar, widget and panel share the provider's single

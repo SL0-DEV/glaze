@@ -144,9 +144,9 @@ float above apps as overlays.
 **Integration widgets** run WebAssembly plugins in an on-demand helper and subscribe to local apps
 only while visible:
 
-- **T3 Code:** running threads, threads that need you (approve or deny), a new-thread prompt,
-  **Usage** (30-day cost and tokens per provider) and **Limits** (each provider's windows and
-  accounts, with pace and reset countdowns).
+- **T3 Code** combines activity, pending requests, 30-day usage and subscription limits
+  [across paired machines](docs/plugins.md#t3-code-across-machines). New threads and approvals
+  use this PC. Remote requests open in T3 Code on the right environment.
 - **Discord**, **Docker**, **OBS**, **Tailscale** and **Grok Bot**.
 - **Calendars:** read-only calendar sources shown in the calendar widget.
 - **Custom widgets:** your own, from a JSON file ([below](#make-your-own)).

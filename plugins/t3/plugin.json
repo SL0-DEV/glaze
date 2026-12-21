@@ -1,7 +1,7 @@
 {
   "id": "t3",
   "name": "T3",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "component": "t3.wasm",
   "api": "0.1",
   "faces": [
@@ -19,5 +19,6 @@
     { "id": "new", "name": "New thread", "icon": "terminal", "size": { "default": [8,5], "min": [4,3], "max": [12,10] } }
   ],
   "bars": [{ "id": "status", "name": "T3 status", "icon": "terminal", "size": { "default": [3, 1] } }],
-  "permissions": ["secrets", "launch", "process:t3", "file:~/.t3/userdata/server-runtime.json", "file:~/.t3/userdata/cli-command-path-entry", "network:ws://127.0.0.1:3773", "network:http://127.0.0.1:3773"]
+  "settings": [{ "type": "string", "key": "machines", "label": "Paired machines", "default": "[]" }],
+  "permissions": ["secrets", "launch", "process:t3", "file:~/.t3/userdata/server-runtime.json", "file:~/.t3/userdata/cli-command-path-entry", "network:ws://127.0.0.1:3773", "network:http://127.0.0.1:3773", "network:wss://{settings.machines[].url}"]
 }

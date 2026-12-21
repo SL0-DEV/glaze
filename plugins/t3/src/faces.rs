@@ -177,7 +177,9 @@ fn detail(state: &State, thread: &Thread, pill: Pill, agents: usize, now_ms: i64
         }
     });
     let agents = (agents > 0).then(|| plural(agents, "agent"));
-    let parts: Vec<String> = [model, time, agents].into_iter().flatten().collect();
+    let source = state.remote.get(&thread.id).map(|(name, _)| name.clone())
+        .or_else(|| (!state.remote.is_empty()).then(|| "This PC".to_string()));
+    let parts: Vec<String> = [source, model, time, agents].into_iter().flatten().collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -299,6 +301,7 @@ fn threads(state: &State, size: SizeClass, attention: bool, options: &Options, n
         }
         if attention
             && state.can_operate()
+            && !state.remote.contains_key(&top.id)
             && let Some(request) = top.pending_runtime_request.as_ref().filter(|r| r.approvable())
         {
             let target = format!("{}:{}", top.id, request.id);
