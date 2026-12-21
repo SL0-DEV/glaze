@@ -59,10 +59,10 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use time::Stamp;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_APP, WM_TIMECHANGE};
-use windows::core::{PCWSTR, w};
+
 
 pub const WM_EDIT: u32 = WM_APP + 100;
 pub const WM_OVERLAY: u32 = WM_APP + 101;
@@ -1225,7 +1225,7 @@ impl Widgets {
     /// Computes each monitor's widget grid once per layout pass (reading Windows' icon spacing
     /// once rather than per monitor and per widget).
     fn grids_for(&self, layout: &Layout, bars: &BarsConfig) -> Vec<Grid> {
-        let icon = icon_cell();
+        let icon = layout::icon_cell();
         self.monitors
             .iter()
             .map(|monitor| Grid::new(&layout.grid, icon, usable_for(monitor, bars)))
@@ -4693,7 +4693,7 @@ pub(crate) fn usable_screen(monitor: &Monitor, bars: &BarsConfig) -> Rect {
     )
 }
 fn grid_for_bars(layout: &Layout, monitor: &Monitor, bars: &BarsConfig) -> Grid {
-    Grid::new(&layout.grid, icon_cell(), usable_for(monitor, bars))
+    Grid::new(&layout.grid, layout::icon_cell(), usable_for(monitor, bars))
 }
 fn screen_rect(grid: &Grid, cell: [u32; 2], size: [u32; 2], monitor: &Monitor) -> Rect {
     let r = grid.rect(cell, size);
@@ -4718,35 +4718,6 @@ fn decode_url(ui: &Ui, value: &Value, size: (u32, u32)) -> Option<Arc<glaze_ui::
         .decode(data)
         .ok()?;
     ui.decode_image(&bytes, size).ok().map(Arc::new)
-}
-fn icon_cell() -> [f64; 2] {
-    let read = |name: PCWSTR| {
-        let mut buffer = [0u16; 32];
-        let mut bytes = size_of_val(&buffer) as u32;
-        // SAFETY: the bounded buffer and its size stay valid across the registry call.
-        unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!(r"Control Panel\Desktop\WindowMetrics"),
-                name,
-                RRF_RT_REG_SZ,
-                None,
-                Some(buffer.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-            .ok()
-            .ok()?;
-        }
-        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..len])
-            .trim()
-            .parse::<i32>()
-            .ok()
-    };
-    [
-        layout::icon_spacing_dip(read(w!("IconSpacing"))),
-        layout::icon_spacing_dip(read(w!("IconVerticalSpacing"))),
-    ]
 }
 fn search_url(query: &str, settings: &serde_json::Map<String, Value>) -> Option<String> {
     let query = query.trim();

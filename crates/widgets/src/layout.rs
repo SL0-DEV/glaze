@@ -516,6 +516,44 @@ impl RectF {
     }
 }
 
+/// The desktop icon cell in DIPs (Windows' icon spacing), as the shell reads it.
+pub fn icon_cell() -> [f64; 2] {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+    let read = |name: windows::core::PCWSTR| {
+        let mut buffer = [0u16; 32];
+        let mut bytes = size_of_val(&buffer) as u32;
+        // SAFETY: a bounded buffer and its size.
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Control Panel\Desktop\WindowMetrics"),
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+            .ok()
+            .ok()?;
+        }
+        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..len]).trim().parse::<i32>().ok()
+    };
+    [
+        icon_spacing_dip(read(w!("IconSpacing"))),
+        icon_spacing_dip(read(w!("IconVerticalSpacing"))),
+    ]
+}
+
+/// True when two widget footprints share a grid cell.
+pub fn overlaps(a: [u32; 2], size: [u32; 2], b: [u32; 2], other: [u32; 2]) -> bool {
+    (0..2).all(|i| {
+        u64::from(a[i]) < u64::from(b[i]) + u64::from(other[i])
+            && u64::from(b[i]) < u64::from(a[i]) + u64::from(size[i])
+    })
+}
+
 /// The icon spacing from `WindowMetrics` (`IconSpacing` or
 /// `IconVerticalSpacing`) as DIPs. Negative values are twips
 /// (`px = -value / 1440 × DPI`, so `-value / 15` at 96 DPI), positive ones

@@ -69,7 +69,7 @@ pub fn grid_for(layout: &Layout, monitor: &glaze_desktop::Monitor) -> Grid {
     let scale = monitor.dpi.max(1) as f64 / 96.0;
     Grid::new(
         &layout.grid,
-        icon_cell(),
+        layout::icon_cell(),
         RectF {
             x: f64::from(monitor.work.x - monitor.rect.x) / scale,
             y: f64::from(monitor.work.y - monitor.rect.y) / scale,
@@ -79,35 +79,6 @@ pub fn grid_for(layout: &Layout, monitor: &glaze_desktop::Monitor) -> Grid {
     )
 }
 
-/// The desktop icon cell in DIPs (Windows' icon spacing), as the shell reads it.
-fn icon_cell() -> [f64; 2] {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
-    use windows::core::w;
-    let read = |name: windows::core::PCWSTR| {
-        let mut buffer = [0u16; 32];
-        let mut bytes = size_of_val(&buffer) as u32;
-        // SAFETY: a bounded buffer and its size.
-        unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!(r"Control Panel\Desktop\WindowMetrics"),
-                name,
-                RRF_RT_REG_SZ,
-                None,
-                Some(buffer.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-            .ok()
-            .ok()?;
-        }
-        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..len]).trim().parse::<i32>().ok()
-    };
-    [
-        layout::icon_spacing_dip(read(w!("IconSpacing"))),
-        layout::icon_spacing_dip(read(w!("IconVerticalSpacing"))),
-    ]
-}
 
 /// `ops` moved by `(dx, dy)`, without text fields (native windows, not pixels).
 /// stillkit's `Op::translate` moves each op, so a new op never needs a case here.

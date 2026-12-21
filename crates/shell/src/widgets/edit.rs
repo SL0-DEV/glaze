@@ -210,12 +210,7 @@ pub fn pill_origin(bounds: Rect, size: (u32, u32), scale: f32, widgets: &[Rect])
     (x.round() as i32, y.ceil() as i32)
 }
 
-pub fn overlaps(a: [u32; 2], size: [u32; 2], b: [u32; 2], other: [u32; 2]) -> bool {
-    (0..2).all(|i| {
-        u64::from(a[i]) < u64::from(b[i]) + u64::from(other[i])
-            && u64::from(b[i]) < u64::from(a[i]) + u64::from(size[i])
-    })
-}
+pub use glaze_widgets::layout::overlaps;
 pub fn free(
     grid: &Grid,
     cell: [u32; 2],

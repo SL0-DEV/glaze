@@ -1573,14 +1573,18 @@ name = "glaze-core"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",
+ "glaze-integrations",
  "glaze-theme",
  "glaze-tweaks",
+ "glaze-widgets",
  "log",
  "serde",
  "serde_json",
+ "sha2",
  "windows",
 ]
 

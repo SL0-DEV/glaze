@@ -10,17 +10,25 @@ license.workspace = true
 name = "glaze-guard"
 path = "src/guard.rs"
 
+[[bin]]
+name = "glaze-ctl"
+path = "src/bin/glaze-ctl.rs"
+
 [dependencies]
 glaze-bars.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true
+glaze-integrations = { path = "../integrations" }
 glaze-theme.workspace = true
 glaze-tweaks.workspace = true
+glaze-widgets = { path = "../widgets" }
 
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dependencies.windows]
 workspace = true

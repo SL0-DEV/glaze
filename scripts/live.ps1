@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # Programs whose package is named differently.
-$packages = @{ "glaze-guard" = "glaze-core"; "glaze-styler" = "glaze-app-styler"; "weather" = "glaze-plugin-weather"; "rss" = "glaze-plugin-rss" }
+$packages = @{ "glaze-ctl" = "glaze-core"; "glaze-guard" = "glaze-core"; "glaze-styler" = "glaze-app-styler"; "weather" = "glaze-plugin-weather"; "rss" = "glaze-plugin-rss" }
 # Always an array: splatting a lone string would pass it one character at a time.
 $selection = @(if ($Only) {
   foreach ($name in $Only) { "-p"; if ($packages[$name]) { $packages[$name] } else { $name } }
