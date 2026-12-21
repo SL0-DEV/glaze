@@ -61,6 +61,7 @@ pub fn resize_target(
     requested: RectF,
     edges: [bool; 4],
 ) -> Option<([u32; 2], [u32; 2])> {
+    let (cell, size) = grid.clamp(cell, size);
     let moving = [edges[0] || edges[2], edges[1] || edges[3]];
     let desired = [
         (requested.width + grid.gap) / (grid.cell[0] + grid.gap),
@@ -108,15 +109,73 @@ pub fn nudge_size(
         .filter(|&next| next != size)
 }
 
-/// Clamps a physical pointer-following rectangle without changing its dimensions.
+/// Clamps a physical pointer-following rectangle inside `bounds`, shrinking only when
+/// `bounds` itself is smaller than `rect`.
 pub fn clamp_rect(rect: Rect, bounds: Rect) -> Rect {
+    let w = rect.width().min(bounds.width().max(0.0));
+    let h = rect.height().min(bounds.height().max(0.0));
     Rect::new(
-        rect.left
-            .clamp(bounds.left, (bounds.right - rect.width()).max(bounds.left)),
-        rect.top
-            .clamp(bounds.top, (bounds.bottom - rect.height()).max(bounds.top)),
-        rect.width().min(bounds.width()),
-        rect.height().min(bounds.height()),
+        rect.left.clamp(bounds.left, (bounds.right - w).max(bounds.left)),
+        rect.top.clamp(bounds.top, (bounds.bottom - h).max(bounds.top)),
+        w,
+        h,
+    )
+}
+
+/// Target monitor for a pointer drag: the monitor containing `pointer`, else the nearest
+/// monitor (preventing dead-zone snap-backs between mismatched display heights), else `fallback`.
+pub fn drag_monitor(
+    monitors: &[glaze_desktop::Monitor],
+    pointer: (i32, i32),
+    fallback: usize,
+) -> usize {
+    if let Some(index) = monitors
+        .iter()
+        .position(|m| m.rect.contains_point(pointer.0, pointer.1))
+    {
+        return index;
+    }
+    monitors
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, m)| {
+            let r = m.rect;
+            let max_x = r.x.saturating_add(r.width.saturating_sub(1)).max(r.x);
+            let max_y = r.y.saturating_add(r.height.saturating_sub(1)).max(r.y);
+            let dx = i64::from(pointer.0 - pointer.0.clamp(r.x, max_x));
+            let dy = i64::from(pointer.1 - pointer.1.clamp(r.y, max_y));
+            dx * dx + dy * dy
+        })
+        .map_or(fallback, |(i, _)| i)
+}
+
+/// Places a dragged widget of `size` (target monitor physical pixels) so the original relative
+/// grab point stays under `pointer` across DPI or grid transitions, clamped to `bounds`.
+pub fn drag_move_rect(
+    original: Rect,
+    start: (i32, i32),
+    pointer: (i32, i32),
+    size: (f32, f32),
+    bounds: Rect,
+) -> Rect {
+    let fx = if original.width() > 0.0 {
+        ((start.0 as f32 - original.left) / original.width()).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let fy = if original.height() > 0.0 {
+        ((start.1 as f32 - original.top) / original.height()).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    clamp_rect(
+        Rect::new(
+            pointer.0 as f32 - fx * size.0,
+            pointer.1 as f32 - fy * size.1,
+            size.0,
+            size.1,
+        ),
+        bounds,
     )
 }
 
@@ -183,20 +242,23 @@ pub fn vacancy(
         .find(|&cell| free(grid, cell, size, instances, monitor, None))
 }
 
-/// Reflow only instances affected by a bounds/size change. Valid neighbors retain their cells.
+/// Reflows only instances on `monitor` affected by a bounds/size change into non-overlapping
+/// cells on `grid`. Valid neighbors keep their cells; widgets that no longer fit anywhere on
+/// `grid` are omitted from the shown result without mutating the saved layout.
 pub fn constrain(
     grid: &Grid,
     instances: &[Instance],
     monitor: &str,
     registry: &glaze_widgets::registry::Registry,
 ) -> Vec<Instance> {
-    let mut next = instances.to_vec();
-    let mut changed = Vec::new();
-    for (index, instance) in next
-        .iter_mut()
-        .enumerate()
-        .filter(|(_, i)| i.monitor == monitor)
-    {
+    let mut kept: Vec<Option<Instance>> = vec![None; instances.len()];
+    let mut placed: Vec<Instance> = Vec::new();
+    let mut reflow: Vec<(usize, [u32; 2], [u32; 2])> = Vec::new();
+    for (index, instance) in instances.iter().enumerate() {
+        if instance.monitor != monitor {
+            kept[index] = Some(instance.clone());
+            continue;
+        }
         let Some(manifest) = registry.get(&instance.widget).map(|i| &i.manifest) else {
             continue;
         };
@@ -205,33 +267,75 @@ pub fn constrain(
             continue;
         };
         let (cell, size) = grid.clamp(instance.cell, size);
-        if instance.cell != cell || instance.size != size {
-            instance.cell = cell;
-            instance.size = size;
-            changed.push(index);
+        if instance.cell == cell
+            && instance.size == size
+            && free(grid, cell, size, &placed, monitor, None)
+        {
+            placed.push(instance.clone());
+            kept[index] = Some(instance.clone());
+        } else {
+            reflow.push((index, cell, size));
         }
     }
-    for index in changed {
-        let instance = &next[index];
-        if !free(
-            grid,
-            instance.cell,
-            instance.size,
-            &next,
-            monitor,
-            Some(&instance.instance),
-        ) {
-            let others: Vec<_> = next
-                .iter()
-                .filter(|i| i.instance != instance.instance)
-                .cloned()
-                .collect();
-            if let Some(cell) = vacancy(grid, instance.size, &others, monitor) {
-                next[index].cell = cell;
-            }
+    for (index, clamped_cell, size) in reflow {
+        let spot = if free(grid, clamped_cell, size, &placed, monitor, None) {
+            Some(clamped_cell)
+        } else {
+            vacancy(grid, size, &placed, monitor)
+        };
+        if let Some(cell) = spot {
+            let mut moved = instances[index].clone();
+            moved.cell = cell;
+            moved.size = size;
+            placed.push(moved.clone());
+            kept[index] = Some(moved);
         }
     }
-    next
+    kept.into_iter().flatten().collect()
+}
+
+/// Computes the non-overlapping displayed placement of `instances` across `monitors` and their
+/// corresponding `grids`, without mutating the saved layout:
+/// 1. Home instances on each connected monitor are constrained to that monitor's grid.
+/// 2. Offline-display instances are placed on the primary display without colliding with home
+///    widgets, skipping widgets whose minimum size cannot fit on the primary grid.
+pub fn shown_instances(
+    instances: &[Instance],
+    monitors: &[glaze_desktop::Monitor],
+    grids: &[Grid],
+    registry: &glaze_widgets::registry::Registry,
+) -> Vec<Instance> {
+    let mut constrained = instances.to_vec();
+    for (monitor, grid) in monitors.iter().zip(grids) {
+        constrained = constrain(grid, &constrained, &monitor.device, registry);
+    }
+    let devices: Vec<String> = monitors.iter().map(|m| m.device.clone()).collect();
+    let primary = monitors.iter().position(|m| m.primary).unwrap_or(0);
+    let Some(main_grid) = grids.get(primary) else {
+        return constrained;
+    };
+    let candidates: Vec<Instance> = constrained
+        .into_iter()
+        .filter(|i| {
+            devices.contains(&i.monitor)
+                || registry
+                    .get(&i.widget)
+                    .and_then(|w| {
+                        w.manifest
+                            .fit_size(i.size.map(f64::from), [main_grid.cols, main_grid.rows])
+                    })
+                    .is_some()
+        })
+        .collect();
+    glaze_widgets::layout::as_shown(&candidates, &devices, primary, main_grid, |i| {
+        registry
+            .get(&i.widget)
+            .and_then(|w| {
+                w.manifest
+                    .fit_size(i.size.map(f64::from), [main_grid.cols, main_grid.rows])
+            })
+            .unwrap_or(i.size)
+    })
 }
 pub fn snapped(grid: &Grid, rect: Rect, scale: f64) -> ([u32; 2], [u32; 2]) {
     let cell = [
@@ -290,7 +394,12 @@ pub fn resolve(
             let mut swapped = neighbor.clone();
             swapped.cell = original.cell;
             next.push(swapped);
-            return Some(next);
+            return Some(
+                instances
+                    .iter()
+                    .filter_map(|i| next.iter().find(|n| n.instance == i.instance).cloned())
+                    .collect(),
+            );
         }
     }
     displaced.sort_by_key(|i| (i.cell[1], i.cell[0]));
@@ -310,6 +419,45 @@ pub fn resolve(
         instances
             .iter()
             .filter_map(|i| next.iter().find(|n| n.instance == i.instance).cloned())
+            .collect(),
+    )
+}
+
+/// Resolves an edit of `id` against displayed occupancy (`shown`) on `monitor`, then merges
+/// only the intentional edit and displaced home neighbors back into `saved`. Offline fallback
+/// widgets and untouched constrained neighbors keep their saved assignments.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_preserving(
+    grid: &Grid,
+    saved: &[Instance],
+    shown: &[Instance],
+    id: &str,
+    monitor: &str,
+    cell: [u32; 2],
+    size: [u32; 2],
+    resize: bool,
+) -> Option<Vec<Instance>> {
+    let resolved = resolve(grid, shown, id, monitor, cell, size, resize)?;
+    if saved.len() != shown.len() || saved.len() != resolved.len() {
+        return Some(resolved);
+    }
+    Some(
+        saved
+            .iter()
+            .zip(shown.iter().zip(resolved.iter()))
+            .map(|(saved_inst, (shown_inst, resolved_inst))| {
+                if saved_inst.instance == id {
+                    resolved_inst.clone()
+                } else if saved_inst.monitor != monitor {
+                    saved_inst.clone()
+                } else if resolved_inst.cell != shown_inst.cell
+                    || resolved_inst.size != shown_inst.size
+                {
+                    resolved_inst.clone()
+                } else {
+                    saved_inst.clone()
+                }
+            })
             .collect(),
     )
 }
@@ -1113,5 +1261,129 @@ mod tests {
             ),
             ([3, 2], [2, 3])
         );
+    }
+
+    #[test]
+    fn constrain_never_stacks_on_a_full_shrunk_grid_and_keeps_first_clamped_widget() {
+        let registry = glaze_widgets::registry::builtins();
+        let grid = Grid {
+            origin: [0.0; 2],
+            cell: [44.0; 2],
+            gap: 8.0,
+            cols: 8,
+            rows: 4,
+        };
+        let mut layout = Layout::default();
+        let keep = layout.add("clock", "m", [0, 0], [4, 4]);
+        let first = layout.add("clock", "m", [10, 0], [4, 4]);
+        let overflow = layout.add("clock", "m", [14, 0], [4, 4]);
+        let shown = constrain(&grid, &layout.instances, "m", &registry);
+        assert_eq!(shown.len(), 2, "overflow is omitted rather than stacked");
+        assert_eq!(shown[0].instance, keep);
+        assert_eq!(shown[0].cell, [0, 0]);
+        assert_eq!(shown[1].instance, first);
+        assert_eq!(shown[1].cell, [4, 0]);
+        assert!(!shown.iter().any(|i| i.instance == overflow));
+        // Growing the grid back restores all three saved custom placements verbatim.
+        let wide = Grid { cols: 20, ..grid };
+        assert_eq!(constrain(&wide, &layout.instances, "m", &registry), layout.instances);
+    }
+
+    #[test]
+    fn shown_instances_handles_disconnect_primary_switch_and_oversized_offline_widgets() {
+        let registry = glaze_widgets::registry::builtins();
+        let monitor = |device: &str, x: i32, width: i32, height: i32, dpi: u32, primary: bool| {
+            glaze_desktop::Monitor {
+                device: device.into(),
+                rect: glaze_desktop::Rect { x, y: 0, width, height },
+                work: glaze_desktop::Rect { x, y: 0, width, height },
+                dpi,
+                primary,
+            }
+        };
+        let mut layout = Layout::default();
+        let main_clock = layout.add("clock", "D1", [0, 0], [4, 3]);
+        let side_clock = layout.add("clock", "D2", [0, 0], [4, 3]);
+        // A tiny primary grid (8x4) with D2 disconnected: side_clock moves onto D1 without overlap.
+        let d1 = monitor("D1", 0, 1280, 720, 192, true);
+        let small_grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 8, rows: 4 };
+        let shown = shown_instances(&layout.instances, &[d1.clone()], &[small_grid], &registry);
+        assert_eq!(shown.len(), 2);
+        let a = shown.iter().find(|i| i.instance == main_clock).unwrap();
+        let b = shown.iter().find(|i| i.instance == side_clock).unwrap();
+        assert_eq!((a.monitor.as_str(), a.cell), ("D1", [0, 0]));
+        assert_eq!((b.monitor.as_str(), b.cell), ("D1", [4, 0]));
+        // Even if an offline widget's minimum size cannot fit on a tiny primary grid, it must
+        // not steal cells from smaller offline widgets.
+        let mut with_big = Layout::default();
+        // weather min is [4, 2] (too wide for 3 cols); clock min is [2, 2] (fits).
+        let tiny_grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 3, rows: 2 };
+        let _big_offline = with_big.add("weather", "D3", [0, 0], [6, 4]);
+        let small_offline = with_big.add("clock", "D3", [0, 0], [2, 2]);
+        let shown_tiny = shown_instances(&with_big.instances, &[d1], &[tiny_grid], &registry);
+        assert_eq!(
+            shown_tiny
+                .iter()
+                .map(|i| (i.instance.as_str(), i.monitor.as_str(), i.cell, i.size))
+                .collect::<Vec<_>>(),
+            [(small_offline.as_str(), "D1", [0, 0], [2, 2])]
+        );
+    }
+
+    #[test]
+    fn resolve_preserving_keeps_offline_and_untouched_constrained_widgets_safe() {
+        let grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 12, rows: 4 };
+        let mut layout = Layout::default();
+        let a = layout.add("clock", "D1", [0, 0], [4, 4]);
+        let constrained = layout.add("clock", "D1", [20, 0], [4, 4]);
+        let offline = layout.add("weather", "D2", [0, 0], [4, 4]);
+        // Displayed on D1: a at [0,0], constrained clamped to [8,0], offline fallback at [4,0].
+        let mut shown = layout.instances.clone();
+        shown[1].cell = [8, 0];
+        shown[2].monitor = "D1".into();
+        shown[2].cell = [4, 0];
+        // Moving `a` onto `offline`'s temporary spot [4, 0] swaps in `shown`, preserves instance
+        // order, keeps `offline` saved on D2 [0, 0], and keeps `constrained` saved at [20, 0].
+        let next = resolve_preserving(&grid, &layout.instances, &shown, &a, "D1", [4, 0], [4, 4], false).unwrap();
+        assert_eq!(next.iter().map(|i| i.instance.as_str()).collect::<Vec<_>>(), [a.as_str(), constrained.as_str(), offline.as_str()]);
+        assert_eq!(next[0].cell, [4, 0]);
+        assert_eq!((next[1].monitor.as_str(), next[1].cell), ("D1", [20, 0]));
+        assert_eq!((next[2].monitor.as_str(), next[2].cell), ("D2", [0, 0]));
+        // Growing `a` into `offline` on a completely full 12x4 grid is refused so `offline` isn't lost.
+        assert!(resolve_preserving(&grid, &layout.instances, &shown, &a, "D1", [0, 0], [6, 4], true).is_none());
+    }
+
+    #[test]
+    fn mixed_dpi_drag_stays_anchored_to_pointer_and_avoids_dead_zone_monitors() {
+        let monitors = [
+            glaze_desktop::Monitor {
+                device: "left".into(),
+                rect: glaze_desktop::Rect { x: 0, y: 0, width: 2560, height: 1440 },
+                work: glaze_desktop::Rect { x: 0, y: 0, width: 2560, height: 1440 },
+                dpi: 192,
+                primary: true,
+            },
+            glaze_desktop::Monitor {
+                device: "right".into(),
+                rect: glaze_desktop::Rect { x: 2560, y: 0, width: 1920, height: 1080 },
+                work: glaze_desktop::Rect { x: 2560, y: 0, width: 1920, height: 1080 },
+                dpi: 96,
+                primary: false,
+            },
+        ];
+        assert_eq!(drag_monitor(&monitors, (2600, 500), 0), 1);
+        // Dead zone below the shorter right monitor snaps to the nearest monitor (right) cleanly.
+        assert_eq!(drag_monitor(&monitors, (2700, 1200), 0), 1);
+        // Grabbed at 90% from left on a 400x200 (200% DPI) widget, dragged to a 200x100 (100% DPI) target.
+        let orig = Rect::new(100.0, 100.0, 400.0, 200.0);
+        let start = (460, 150); // fx = 0.9, fy = 0.25
+        let pointer = (2800, 300);
+        let bounds = Rect::new(2560.0, 0.0, 1920.0, 1080.0);
+        let moved = drag_move_rect(orig, start, pointer, (200.0, 100.0), bounds);
+        assert_eq!(moved, Rect::new(2620.0, 275.0, 200.0, 100.0));
+        assert!(moved.contains(glaze_ui::Point::new(pointer.0 as f32, pointer.1 as f32)));
+        // Degenerate/tiny bounds clamp without negative width or height.
+        let tiny = clamp_rect(Rect::new(10.0, 10.0, 200.0, 100.0), Rect::new(50.0, 50.0, 0.0, 0.0));
+        assert_eq!(tiny, Rect::new(50.0, 50.0, 0.0, 0.0));
     }
 }

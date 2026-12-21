@@ -13,7 +13,10 @@ $lock = (Join-Path $env:LOCALAPPDATA "Temp\glaze-tools\desktop.lock")
 $installed = Get-GlazeInstallDirectory
 $destination = if ($installed) { $installed } else { Join-Path $repo 'target\release' }
 Write-Host "Deploying to $destination"
-$names = "glaze-core", "glaze-wallpaper", "glaze-shell", "glaze-studio"
+$names = "glaze-core", "glaze-guard", "glaze-wallpaper", "glaze-shell", "glaze-studio"
+if ($Only -contains 'glaze-core' -and $Only -notcontains 'glaze-guard') {
+  $Only += 'glaze-guard'
+}
 $optional = "glaze-files", "glaze-index", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })

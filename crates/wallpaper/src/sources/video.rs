@@ -15,7 +15,7 @@ mod share;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
@@ -36,6 +36,14 @@ use crate::gpu::Gpu;
 /// If decoding falls further behind the clock than this, playback slows
 /// down to match instead of later racing (and skipping) to catch up.
 const MAX_LAG: i64 = TICKS / 4;
+/// Bounded recovery attempts after a transient mid-playback decoder/DXVA failure.
+const MAX_DECODER_RECOVERIES: u8 = 3;
+/// Healthy playback duration after recovery before the attempt counter resets.
+const RECOVERY_STABLE: Duration = Duration::from_secs(30);
+
+fn recovery_delay(attempt: u8) -> Option<Duration> {
+    (attempt < MAX_DECODER_RECOVERIES).then(|| Duration::from_secs(2u64 << attempt))
+}
 
 /// Mirrors `struct Video` in video.wgsl.
 #[repr(C)]
@@ -121,6 +129,9 @@ impl Layout {
 
 pub struct VideoSource {
     queue: Queue,
+    path: PathBuf,
+    fps_cap: u32,
+    speed_raw: f32,
     fit: Fit,
     speed: f64,
     interval: Duration,
@@ -131,6 +142,10 @@ pub struct VideoSource {
     shared: Option<share::Reader>,
     /// What `render` draws; primed before construction returns.
     shown: Option<Shown>,
+    /// Bounded mid-playback recovery state if the D3D11/MF decoder exits unexpectedly.
+    retry_count: u8,
+    retry_at: Option<Instant>,
+    recovered_at: Option<Instant>,
     // Field order matters: `queue` drops first, closing the channel a
     // blocked worker waits on, and `shared` releases every slot; this then
     // joins the worker.
@@ -167,12 +182,15 @@ impl VideoSource {
         let path = theme.asset(&config.source);
         ensure!(path.is_file(), "video {} not found", path.display());
         let draw = Draw::new(gpu);
-        let (stream, shared) = start(gpu, &draw, path, config)?;
+        let (stream, shared) = start(gpu, &draw, path.clone(), config.fps, config.speed)?;
         let speed = f64::from(config.speed);
         // New frames arrive at the video's rate times speed; drawing faster only repeats them.
         let rate = f64::from(config.fps).min(stream.fps * speed);
         let mut source = Self {
             queue: Queue::new(stream.frames, stream.recycle),
+            path,
+            fps_cap: config.fps,
+            speed_raw: config.speed,
             fit: config.fit,
             speed,
             interval: Duration::from_secs_f64(1.0 / rate),
@@ -180,6 +198,9 @@ impl VideoSource {
             planes: None,
             shared,
             shown: None,
+            retry_count: 0,
+            retry_at: None,
+            recovered_at: None,
             _decoder: stream.thread,
         };
         // spawn waits (at most ten seconds) until the first decoded frame is in the channel.
@@ -192,6 +213,50 @@ impl VideoSource {
         // The caller's first clock reading, rather than load time, starts playback.
         source.queue.origin = None;
         Ok(source)
+    }
+
+    /// Attempts a bounded restart when the decode worker ended mid-playback (e.g. D3D11/DXVA
+    /// reset across sleep or display mode switches). Keeps the last shown frame on failure.
+    fn try_recover_decoder(&mut self, gpu: &Gpu) {
+        let now = Instant::now();
+        let Some(delay) = recovery_delay(self.retry_count) else {
+            return;
+        };
+        let retry_at = *self.retry_at.get_or_insert(now + delay);
+        if now < retry_at {
+            return;
+        }
+        self.retry_at = None;
+        self.retry_count += 1;
+        // Release old shared slots before opening a new stream, keeping the last frame visible.
+        if let Some(shown) = &mut self.shown {
+            shown.slot = None;
+        }
+        self.shared = None;
+        match start(
+            gpu,
+            &self.draw,
+            self.path.clone(),
+            self.fps_cap,
+            self.speed_raw,
+        ) {
+            Ok((stream, shared)) => {
+                self.queue = Queue::new(stream.frames, stream.recycle);
+                self.shared = shared;
+                self._decoder = stream.thread;
+                self.recovered_at = Some(now);
+                log::info!(
+                    "video: recovered decoder after interruption (attempt {}/{MAX_DECODER_RECOVERIES})",
+                    self.retry_count
+                );
+            }
+            Err(e) => {
+                log::warn!(
+                    "video: decoder recovery attempt {}/{MAX_DECODER_RECOVERIES} failed: {e:#}",
+                    self.retry_count
+                );
+            }
+        }
     }
 
     /// Uploads a frame copied through memory; returns its bind group.
@@ -220,9 +285,10 @@ fn start(
     gpu: &Gpu,
     draw: &Draw,
     path: PathBuf,
-    config: &VideoWallpaper,
+    fps_cap: u32,
+    speed: f32,
 ) -> Result<(Stream, Option<share::Reader>)> {
-    let spawn = |target| decode::spawn(path.clone(), config.fps, config.speed, target);
+    let spawn = |target| decode::spawn(path.clone(), fps_cap, speed, target);
     let (adapter, released, handle) = match share::target(gpu) {
         Ok((luid, fence, handle)) => (Some(luid), Some(fence), Some(handle)),
         Err(e) => {
@@ -411,10 +477,20 @@ impl Planes {
 
 impl Source for VideoSource {
     fn update(&mut self, gpu: &Gpu, clock: Duration) {
+        if self.queue.ended() {
+            self.try_recover_decoder(gpu);
+        }
         let now = (clock.as_secs_f64() * self.speed * TICKS as f64) as i64;
         let Some(frame) = self.queue.take_due(now) else {
             return;
         };
+        if self
+            .recovered_at
+            .is_some_and(|at| at.elapsed() >= RECOVERY_STABLE)
+        {
+            self.retry_count = 0;
+            self.recovered_at = None;
+        }
         let (bind_group, slot) = match frame.pixels {
             Pixels::Cpu(data) => {
                 let bind_group = self.upload(gpu, frame.color.layout, frame.size, &data);
@@ -460,7 +536,11 @@ impl Source for VideoSource {
 
     fn redraw(&self, _clock: Duration) -> Redraw {
         if self.queue.ended() {
-            Redraw::OnChange // decoding stopped: the last frame is all there is
+            if recovery_delay(self.retry_count).is_some() {
+                Redraw::Every(Duration::from_secs(1))
+            } else {
+                Redraw::OnChange // decoding stopped: the last frame is all there is
+            }
         } else {
             Redraw::Every(self.interval)
         }
@@ -1013,5 +1093,13 @@ mod tests {
         assert!(close(rgb(940, 512, 512), [1.0; 3]));
         // The same BT.709 limited-range pure red as in 8 bits (63, 102, 240), times 4.
         assert!(close(rgb(252, 408, 960), [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn decoder_recovery_backs_off_and_stops_after_budget() {
+        assert_eq!(recovery_delay(0), Some(Duration::from_secs(2)));
+        assert_eq!(recovery_delay(1), Some(Duration::from_secs(4)));
+        assert_eq!(recovery_delay(2), Some(Duration::from_secs(8)));
+        assert_eq!(recovery_delay(3), None);
     }
 }

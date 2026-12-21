@@ -13,8 +13,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, PostThreadMessageW, RegisterClassExW,
     SPI_ICONHORIZONTALSPACING, SPI_ICONVERTICALSPACING, SPI_SETICONMETRICS, SPI_SETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_ACTION, WM_APP, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SYSTEM_PARAMETERS_INFO_ACTION, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -24,8 +24,8 @@ pub const WM_DISPLAY: u32 = WM_APP + 11;
 
 const CLASS: PCWSTR = w!("glaze.widgets.display");
 
-/// Does this window message mean monitors, their work areas or the icon spacing (the grid's
-/// cell size) changed?
+/// Does this window message mean monitors, their DPI, their work areas or the icon spacing
+/// (the grid's cell size) changed?
 fn is_layout_change(msg: u32, wparam: usize) -> bool {
     const SETTINGS: [SYSTEM_PARAMETERS_INFO_ACTION; 4] = [
         SPI_SETWORKAREA,
@@ -34,6 +34,7 @@ fn is_layout_change(msg: u32, wparam: usize) -> bool {
         SPI_ICONVERTICALSPACING,
     ];
     msg == WM_DISPLAYCHANGE
+        || msg == WM_DPICHANGED
         || (msg == WM_SETTINGCHANGE && SETTINGS.iter().any(|spi| spi.0 as usize == wparam))
 }
 
@@ -100,6 +101,7 @@ mod tests {
     #[test]
     fn only_work_area_and_display_changes_count() {
         assert!(is_layout_change(WM_DISPLAYCHANGE, 0));
+        assert!(is_layout_change(WM_DPICHANGED, 0));
         assert!(is_layout_change(
             WM_SETTINGCHANGE,
             SPI_SETWORKAREA.0 as usize

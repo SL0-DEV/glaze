@@ -513,7 +513,7 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
             Action::Panel(Command::Design(None)),
         );
     });
-    if app.monitors.len() > 1 || split(app) {
+    if !app.panel.as_ref().is_some_and(|state| state.windowed) && (app.monitors.len() > 1 || split(app)) {
         group(b, c, "Advanced", |b, c| {
             row(b, c, Some(glyph::TOGGLES), "Edit displays separately",
                 if split(app) { "On" } else { "Off" },

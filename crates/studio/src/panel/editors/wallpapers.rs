@@ -147,12 +147,12 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
 /// In the window a click selects (details sit beside the grid); the docked panel applies.
 pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    let gap = b.px(12.0);
-    let columns = if windowed { ((c.w + gap) / b.px(250.0)).floor().max(2.0) as usize } else { 2 };
+    let gap = b.px(10.0);
+    let columns = if windowed { ((c.w + gap) / b.px(210.0)).floor().max(2.0) as usize } else { 2 };
     let width = (c.w - gap * (columns - 1) as f32) / columns as f32;
     let selected = app.nav.wallpaper.or_else(|| app.library.active());
     for chunk in indices.chunks(columns) {
-        let row_height = width * 0.56 + height(b, 76.0);
+        let row_height = width * 0.56 + height(b, 66.0);
         for (column, &i) in chunk.iter().enumerate() {
             let wallpaper = &app.library.items[i];
             let x = c.x + column as f32 * (width + gap);

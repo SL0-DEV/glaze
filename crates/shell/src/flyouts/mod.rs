@@ -17,6 +17,7 @@
 mod calc;
 pub(crate) mod calendar;
 mod controls;
+mod dismiss;
 mod filter;
 pub(crate) mod kit;
 mod language;
@@ -29,6 +30,7 @@ mod plugin_panel;
 mod power;
 mod quick;
 mod settings_pages;
+mod slider;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -154,11 +156,12 @@ pub enum PanelCommand {
 
 /// A provider's answer, from a lane.
 pub enum Reply {
-    Quick(glaze_bars::flyouts::quick::Quick),
+    Quick(u64, glaze_bars::flyouts::quick::Quick),
     QuickControl(controls::State, Option<String>),
     /// Do not disturb as Windows reports it, and why a change failed (`toggles::dnd`).
     Dnd(Option<bool>, Option<String>),
-    Mixer(glaze_bars::flyouts::mixer::MixerState),
+    Mixer(u64, glaze_bars::flyouts::mixer::MixerState),
+    Outputs(Vec<glaze_bars::flyouts::mixer::Device>),
     Wifi(glaze_bars::flyouts::wifi::WifiState),
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
@@ -215,6 +218,10 @@ pub trait Panel {
     /// whether it changed.
     fn refresh(&mut self, _cx: &mut Cx) -> bool {
         false
+    }
+    /// Current model value for relative input, including changes since the last draw.
+    fn slider_current(&self, _id: HitId) -> Option<f32> {
+        None
     }
     /// Slider `id` at `value` (0..=1); `done` when the drag ends.
     fn slide(&mut self, _id: HitId, _value: f32, _done: bool, _cx: &mut Cx) -> Effect {
@@ -434,11 +441,26 @@ impl Lanes {
 const LINGER: Duration = Duration::from_secs(5);
 /// Only the asynchronous wallpaper overlay needs time for a first glass frame.
 const GLASS_DELAY: Duration = Duration::from_millis(90);
+/// Snappy spring used when the launcher opens under the default motion settings.
+const LAUNCHER_OPEN_SPRING: glaze_ui::Spring = glaze_ui::Spring::apple(0.24, 0.14);
+/// Initial scale of the launcher as it pops into view.
+const LAUNCHER_START_SCALE: f32 = 0.93;
+/// Vertical lift distance (design px) of the launcher as it rises into place.
+const LAUNCHER_LIFT: f32 = 22.0;
+/// Fast fade-in for the launcher so icons and text are sharp well before the spring settles.
+const LAUNCHER_FADE_IN_MS: f32 = 110.0;
+/// Short exit transition when dismissing the launcher.
+const LAUNCHER_CLOSE_MS: f32 = 115.0;
+const LAUNCHER_CLOSE_SCALE: f32 = 0.94;
+const LAUNCHER_CLOSE_DROP: f32 = 12.0;
 
 #[derive(Clone, Copy)]
 struct Opening {
     progress: glaze_ui::transition::Transition,
+    /// Separate fast fade-in for the launcher so opacity finishes ahead of the spring settle.
+    fade: Option<glaze_ui::transition::Transition>,
     overlay: bool,
+    launcher_pop: bool,
 }
 
 impl Opening {
@@ -452,8 +474,51 @@ impl Opening {
         let delay = if overlay { GLASS_DELAY } else { Duration::ZERO };
         timing.enabled.then(|| Self {
             progress: timing.start(0.0, 1.0, now + delay),
+            fade: None,
             overlay,
+            launcher_pop: false,
         })
+    }
+
+    /// Resolves the opening transition for `kind`: the launcher gets a snappy spring pop + rise
+    /// + fast fade under the default Slide style when native/opaque rendering is active.
+    fn for_kind(
+        kind: Kind,
+        timing: glaze_ui::transition::Timing,
+        style: glaze_bars::style::MotionStyle,
+        glass: bool,
+        synchronous: bool,
+        now: Instant,
+    ) -> Option<Self> {
+        let overlay = glass && !synchronous;
+        if kind == Kind::Launcher
+            && timing.enabled
+            && !overlay
+            && style == glaze_bars::style::MotionStyle::Slide
+        {
+            let motion = if timing.easing == glaze_ui::transition::Easing::Spring(glaze_ui::Spring::DEFAULT) {
+                glaze_ui::transition::Timing::new(
+                    true,
+                    240.0,
+                    glaze_ui::transition::Easing::Spring(LAUNCHER_OPEN_SPRING),
+                )
+            } else {
+                timing
+            };
+            let fade = glaze_ui::transition::Timing::new(
+                true,
+                LAUNCHER_FADE_IN_MS,
+                glaze_ui::transition::Easing::Bezier([0.0, 0.0, 0.2, 1.0]),
+            )
+            .start(0.0, 1.0, now);
+            return Some(Self {
+                progress: motion.start(0.0, 1.0, now),
+                fade: Some(fade),
+                overlay: false,
+                launcher_pop: true,
+            });
+        }
+        Self::new(timing, glass, synchronous, now)
     }
 
     fn offset(self, now: Instant, scale: f32, below: bool) -> i32 {
@@ -462,9 +527,79 @@ impl Opening {
         if self.overlay {
             return 0;
         }
+        if self.launcher_pop {
+            let distance = (1.0 - self.progress.value(now)) * LAUNCHER_LIFT * scale;
+            return distance.round() as i32;
+        }
         let distance = (1.0 - self.progress.value(now)) * 12.0 * scale;
         (if below { -distance } else { distance }).round() as i32
     }
+
+    fn scale(self, now: Instant) -> f32 {
+        if !self.launcher_pop {
+            return 1.0;
+        }
+        let p = self.progress.value(now).clamp(0.0, 1.0);
+        LAUNCHER_START_SCALE + (1.0 - LAUNCHER_START_SCALE) * p
+    }
+
+    fn alpha(self, now: Instant) -> f32 {
+        if self.launcher_pop {
+            return self
+                .fade
+                .map_or_else(|| self.progress.value(now), |f| f.value(now))
+                .clamp(0.0, 1.0);
+        }
+        let p = self.progress.value(now);
+        if self.overlay {
+            p.clamp(0.0, 1.0)
+        } else {
+            (0.16 + p * 0.84).clamp(0.0, 1.0)
+        }
+    }
+
+    fn done(self, now: Instant) -> bool {
+        self.progress.done(now) && self.fade.is_none_or(|f| f.done(now))
+    }
+}
+
+/// Short click-through exit transition played after the launcher closes and hands focus back.
+struct Closing {
+    origin: (i32, i32),
+    size: (u32, u32),
+    progress: glaze_ui::transition::Transition,
+    snapshot: glaze_ui::reveal::Snapshot,
+    from_scale: f32,
+    from_dy: f32,
+    from_alpha: f32,
+    target_dy: f32,
+    glass: Option<glaze_ui::GlassMaterial>,
+    radius: f32,
+}
+
+/// Scales `full` around a slightly lower center and snaps every edge to whole pixels so the
+/// layered content bitmap and the DWM frost backdrop share exact pixel bounds on every frame.
+fn scaled_body(full: Rect, scale: f32) -> Rect {
+    let s = scale.clamp(0.1, 1.0);
+    if (s - 1.0).abs() < 1e-4 {
+        return full;
+    }
+    let w = (full.width() * s).round().max(1.0);
+    let h = (full.height() * s).round().max(1.0);
+    let x = (full.left + (full.width() - w) * 0.5).round();
+    let y = (full.top + (full.height() - h) * 0.54)
+        .round()
+        .clamp(full.top, full.bottom - h);
+    Rect::new(x, y, w, h)
+}
+
+/// Snaps a reveal body rectangle to whole pixels inside its surface bounds.
+fn snap_rect(rect: Rect) -> Rect {
+    let left = rect.left.round();
+    let top = rect.top.round();
+    let right = rect.right.round().max(left + 1.0);
+    let bottom = rect.bottom.round().max(top + 1.0);
+    Rect::new(left, top, right - left, bottom - top)
 }
 
 /// The open flyout.
@@ -489,7 +624,7 @@ struct Open {
     pressed: Option<HitId>,
     focus: Option<HitId>,
     /// The slider being dragged.
-    drag: Option<HitId>,
+    drag: Option<slider::Drag>,
     swipe: Option<(HitId, glaze_ui::Point)>,
     /// The hit being activated, in screen px (for `Cx::hit`).
     hit: Rect,
@@ -503,12 +638,15 @@ struct Open {
     return_to: isize,
     /// A tray context menu borrows focus; observe dismissal and outside input until it ends.
     held: Option<menu_hold::Hold>,
+    /// Observation-only outside-click and unfocused-Escape watcher active while this flyout is open.
+    dismiss: dismiss::DismissWatch,
 }
 
 /// The flyouts: one reused popup window and the panel shown in it.
 pub struct Flyouts {
     surface: Surface,
     open: Option<Open>,
+    closing: Option<Closing>,
     look: Look,
     /// `bars::plugin_style::generation` when `look` was read: a newer one reads it again.
     style_generation: u64,
@@ -601,6 +739,7 @@ impl Flyouts {
                 Role::Dialog,
             )?,
             open: None,
+            closing: None,
             lanes: Lanes {
                 waker: waker.clone(),
                 replies: replies_tx,
@@ -716,10 +855,18 @@ impl Flyouts {
         }
         self.toggle.settle(buttons_down);
         self.follow_fullscreen();
-        self.follow_held();
+        self.follow_held(ui);
+        if let Some(open) = &self.open {
+            let paused =
+                open.held.is_some() || self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open);
+            open.dismiss.set_paused(paused);
+            if !paused && open.dismiss.take_triggered() {
+                self.dismiss(ui);
+            }
+        }
         WinKey::set_enabled(self.winkey.is_some() && bars.can_open_flyouts());
-        if !bars.can_open_flyouts() && self.open.is_some() {
-            self.close();
+        if !bars.can_open_flyouts() && (self.open.is_some() || self.closing.is_some()) {
+            self.hide();
         }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -863,6 +1010,7 @@ impl Flyouts {
                         self.menu = glaze_ui::Menu::new("App commands").ok();
                     }
                     if let Some(menu) = &mut self.menu {
+                        open.dismiss.set_paused(true);
                         let tokens = self.look.menu_tokens();
                         menu.set_presentation(tokens.clone(), self.look.menu_motion());
                         // This is the panel's child menu. Attaching to the bar
@@ -888,7 +1036,7 @@ impl Flyouts {
                     open.due = Some(Instant::now());
                 }
             }
-            Effect::Close => self.close(),
+            Effect::Close => self.close(ui),
             Effect::Switch(kind) => {
                 if let Some(open) = &self.open {
                     let request = Request {
@@ -908,7 +1056,7 @@ impl Flyouts {
         let open = self.open.as_ref().map(|o| o.kind);
         match self.toggle.request(open, request.kind) {
             Step::Show => self.show(ui, bars, request),
-            Step::Close => self.close(),
+            Step::Close => self.close(ui),
             Step::Nothing => {}
         }
     }
@@ -970,13 +1118,13 @@ impl Flyouts {
     }
 
     /// Follow native menu mode and our own tray menu, including asynchronous menu startup/end.
-    fn follow_held(&mut self) {
+    fn follow_held(&mut self, ui: &mut Ui) {
         let Some(hold) = self.open.as_mut().and_then(|o| o.held.as_mut()) else {
             return;
         };
         match hold.follow() {
             menu_hold::Decision::Wait => {}
-            menu_hold::Decision::Close => self.dismiss(),
+            menu_hold::Decision::Close => self.dismiss(ui),
             menu_hold::Decision::Resume => {
                 self.surface.take_focus();
             }
@@ -1067,7 +1215,17 @@ impl Flyouts {
             dirty: true,
             return_to,
             held: None,
+            dismiss: dismiss::DismissWatch::new(self.surface.hwnd(), self.lanes.waker.clone()),
         });
+        // For the launcher, populate cached icons, user label and the RichEdit field before the
+        // first frame so the opening pop-in never flashes placeholder icons or restarts mid-flight.
+        let preloaded = request.kind == Kind::Launcher;
+        if preloaded {
+            self.with_panel(ui, bars, |panel, cx| {
+                let _ = panel.opened(cx);
+                Effect::None
+            });
+        }
         if let Some(field) = self.open.as_ref().and_then(|o| o.panel.field()) {
             self.surface.set_text_field(Some(field.clone()));
         }
@@ -1075,16 +1233,26 @@ impl Flyouts {
         self.render(ui);
         let drawn = started.elapsed();
         let Some(open) = &mut self.open else { return };
-        if self.look.opening.enabled && crate::bars::motion::reveal(open.motion_style).scales() {
+        let glass = glaze_ui::glass::style().is_some();
+        let synchronous = glaze_ui::glass::synchronous();
+        let launcher_pop = open.kind == Kind::Launcher
+            && self.look.opening.enabled
+            && !(glass && !synchronous)
+            && open.motion_style == glaze_bars::style::MotionStyle::Slide;
+        if self.look.opening.enabled
+            && (launcher_pop || crate::bars::motion::reveal(open.motion_style).scales())
+        {
             open.snapshot =
                 glaze_ui::reveal::Snapshot::new(ui, self.surface.shown().clone(), open.size).ok();
         }
-        // Set the initial position and opacity before showing the pooled HWND.
+        // Start the clock after snapshot creation so frame 0 begins cleanly at rest before show.
         let first = Instant::now();
-        open.motion = Opening::new(
+        open.motion = Opening::for_kind(
+            open.kind,
             self.look.opening,
-            glaze_ui::glass::style().is_some(),
-            glaze_ui::glass::synchronous(),
+            open.motion_style,
+            glass,
+            synchronous,
             first,
         );
         self.animate(ui, first);
@@ -1109,58 +1277,80 @@ impl Flyouts {
             ms(started.duration_since(request.at)),
         );
         // What can wait a frame (the volume endpoint, keyboard layouts, icons) comes now.
-        self.with_panel(ui, bars, |panel, cx| {
-            if panel.opened(cx) {
-                Effect::Redraw
-            } else {
-                Effect::None
+        if !preloaded {
+            self.with_panel(ui, bars, |panel, cx| {
+                if panel.opened(cx) {
+                    Effect::Redraw
+                } else {
+                    Effect::None
+                }
+            });
+            if let Some(field) = self.open.as_ref().and_then(|o| o.panel.field()) {
+                self.surface.set_text_field(Some(field.clone()));
+                field.focus();
             }
-        });
-        if let Some(field) = self.open.as_ref().and_then(|o| o.panel.field()) {
-            self.surface.set_text_field(Some(field.clone()));
-            field.focus();
         }
         self.schedule_tick(ui, bars, Instant::now());
         // Cold RichEdit and audio initialization can outlast a short reveal.
         // Start the native transition clock when the loop can service frames.
-        if let Some(motion) = self.open.as_mut().and_then(|o| o.motion.as_mut())
+        if !preloaded
+            && let Some(motion) = self.open.as_mut().and_then(|o| o.motion.as_mut())
             && !motion.overlay
         {
             motion.progress = self.look.opening.start(0.0, 1.0, Instant::now());
         }
     }
 
+    /// Dismisses the open flyout when a pointer press lands on another shell surface (bar or
+    /// widget) whose non-activating window will not fire `WM_ACTIVATE(WA_INACTIVE)`.
+    pub fn outside_press(&mut self, ui: &mut Ui) {
+        if self.open.as_ref().is_some_and(|o| o.held.is_none())
+            && !self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open)
+        {
+            self.dismiss(ui);
+        }
+    }
+
     /// Closes the open flyout because the person went elsewhere (a click outside, another
     /// window in front): if that click was on its own module, the request it makes is this
     /// close (see [`Toggle`]).
-    fn dismiss(&mut self) {
+    fn dismiss(&mut self, ui: &mut Ui) {
         if let Some(open) = &self.open {
             self.toggle.deactivated(open.kind);
         }
-        self.close();
+        self.close(ui);
     }
 
     /// Closes the open flyout; its providers linger a few seconds for a quick reopen.
-    pub fn close(&mut self) {
-        if self.open.is_some() {
-            // Hand focus back only when we still own it; outside clicks keep their own target.
-            // SAFETY: read-only foreground query.
-            let restore = (unsafe { GetForegroundWindow() } == self.surface.hwnd())
-                .then(|| self.open.as_ref().unwrap().return_to)
-                .filter(|w| *w != 0 && on_screen(*w));
-            self.hide();
-            if let Some(window) = restore {
-                glaze_bars::system::activate(glaze_bars::system::hwnd(window));
-            }
-            self.release_due = Some(Instant::now() + LINGER);
+    pub fn close(&mut self, ui: &mut Ui) {
+        let Some(open) = self.open.take() else { return };
+        // Hand focus back immediately when we still own it; outside clicks keep their own target.
+        // SAFETY: read-only foreground query.
+        let restore = (unsafe { GetForegroundWindow() } == self.surface.hwnd())
+            .then_some(open.return_to)
+            .filter(|w| *w != 0 && on_screen(*w));
+        let animate_close = open.kind == Kind::Launcher
+            && open.shown
+            && self.look.opening.enabled
+            && !(glaze_ui::glass::style().is_some() && !glaze_ui::glass::synchronous())
+            && open.size.0 > 0
+            && open.size.1 > 0;
+        let started_close = animate_close && self.start_close(ui, open);
+        if !started_close {
+            self.finish_hide();
         }
+        if let Some(window) = restore {
+            glaze_bars::system::activate(glaze_bars::system::hwnd(window));
+        }
+        self.release_due = Some(Instant::now() + LINGER);
     }
 
-    fn hide(&mut self) {
+    /// Starts a fast, click-through scale/fade exit transition for the launcher. Returns whether
+    /// the animation started (if snapshot creation fails, caller falls back to immediate hide).
+    fn start_close(&mut self, ui: &mut Ui, open: Open) -> bool {
         if let Some(menu) = &mut self.menu {
             menu.close();
         }
-        let Some(open) = self.open.take() else { return };
         log::info!(
             "flyout {:?} closed: drawn {} times, {} after its motion settled",
             open.kind,
@@ -1172,13 +1362,80 @@ impl Flyouts {
             let _ = unsafe { ReleaseCapture() };
         }
         self.surface.set_text_field(None);
+        self.surface.discard_events();
+        self.images = Images::default();
+        let now = Instant::now();
+        let (from_scale, from_dy, from_alpha) = match open.motion {
+            Some(opening) => (
+                opening.scale(now),
+                opening.offset(now, open.scale, open.below) as f32,
+                opening.alpha(now),
+            ),
+            None => (1.0, 0.0, 1.0),
+        };
+        let snapshot = open
+            .snapshot
+            .or_else(|| glaze_ui::reveal::Snapshot::new(ui, self.surface.shown().clone(), open.size).ok());
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
+        let timing = glaze_ui::transition::Timing::new(
+            true,
+            LAUNCHER_CLOSE_MS,
+            glaze_ui::transition::Easing::Bezier([0.25, 0.0, 0.4, 1.0]),
+        );
+        let glass = self.look.glass.map(|material| glaze_ui::GlassMaterial {
+            blur: material.blur * open.scale,
+            ..material
+        });
+        self.surface.set_click_through(true);
+        self.closing = Some(Closing {
+            origin: open.origin,
+            size: open.size,
+            progress: timing.start(0.0, 1.0, now),
+            snapshot,
+            from_scale,
+            from_dy,
+            from_alpha,
+            target_dy: LAUNCHER_CLOSE_DROP * open.scale,
+            glass,
+            radius: self.look.radius_px(open.scale),
+        });
+        self.ticker.schedule(true);
+        true
+    }
+
+    fn hide(&mut self) {
+        if let Some(menu) = &mut self.menu {
+            menu.close();
+        }
+        if let Some(open) = self.open.take() {
+            log::info!(
+                "flyout {:?} closed: drawn {} times, {} after its motion settled",
+                open.kind,
+                open.draws,
+                open.settled_draws
+            );
+            if open.drag.is_some() || open.swipe.is_some() {
+                // SAFETY: releasing our own capture.
+                let _ = unsafe { ReleaseCapture() };
+            }
+        } else if self.closing.is_none() {
+            return;
+        }
+        self.finish_hide();
+    }
+
+    fn finish_hide(&mut self) {
+        self.closing = None;
+        self.surface.set_click_through(false);
+        self.surface.set_text_field(None);
         self.surface.hide();
         self.surface.set_glass(None);
         self.surface.release();
         self.surface.discard_events();
         self.images = Images::default();
         self.ticker.schedule(false);
-        drop(open);
     }
 
     /// Draws the open panel again (only what changed reaches the screen).
@@ -1242,8 +1499,12 @@ impl Flyouts {
         }
     }
 
-    /// One frame of the configured reveal, or nothing at rest.
+    /// One frame of the configured reveal (or exit transition), or nothing at rest.
     fn animate(&mut self, ui: &mut Ui, now: Instant) {
+        if self.closing.is_some() {
+            self.animate_close(ui, now);
+            return;
+        }
         let Some(open) = &mut self.open else {
             self.ticker.schedule(false);
             return;
@@ -1254,48 +1515,91 @@ impl Flyouts {
             self.ticker.schedule(open.interaction.moving());
             return;
         };
-        let motion = opening.progress;
-        let p = motion.value(now);
+        let done = opening.done(now);
+        let alpha = if done { 1.0 } else { opening.alpha(now) };
+        let at = if done {
+            open.origin
+        } else {
+            position(open, now)
+        };
+        let _ = self.surface.set_alpha((alpha * 255.0).round() as u8);
         if let Some(snapshot) = &open.snapshot {
             let full = Rect::new(0.0, 0.0, open.size.0 as f32, open.size.1 as f32);
-            let anchor = open
-                .anchor
-                .offset(-open.origin.0 as f32, -open.origin.1 as f32);
-            let body = crate::bars::motion::reveal(open.motion_style).body(full, anchor, p);
-            let list = if motion.done(now) {
+            let body = if done {
+                full
+            } else if opening.launcher_pop {
+                scaled_body(full, opening.scale(now))
+            } else {
+                let anchor = open
+                    .anchor
+                    .offset(-open.origin.0 as f32, -open.origin.1 as f32);
+                snap_rect(
+                    crate::bars::motion::reveal(open.motion_style).body(
+                        full,
+                        anchor,
+                        opening.progress.value(now),
+                    ),
+                )
+            };
+            let list = if done {
                 snapshot.original.clone()
             } else {
                 snapshot.frame(full, body)
             };
-            let _ = self.surface.present(ui, open.origin, open.size, list);
             self.surface.set_glass(
                 self.look
                     .glass
                     .filter(|_| glaze_ui::glass::available())
                     .map(|material| Glass {
                         body,
-                        radius: self.look.radius_px(open.scale) * body.width() / full.width(),
+                        radius: (self.look.radius_px(open.scale) * body.width() / full.width())
+                            .round(),
                         material: glaze_ui::GlassMaterial {
                             blur: material.blur * open.scale,
                             ..material
                         },
                     }),
             );
-        }
-        let alpha = if opening.overlay {
-            p.clamp(0.0, 1.0)
+            let _ = self.surface.present(ui, at, open.size, list);
         } else {
-            (0.16 + p * 0.84).clamp(0.0, 1.0)
-        };
-        if motion.done(now) {
+            let _ = self.surface.move_to(at);
+        }
+        if done {
             open.motion = None;
             open.snapshot = None;
         }
-        let at = position(open, now);
-        let _ = self.surface.set_alpha((alpha * 255.0).round() as u8);
-        let _ = self.surface.move_to(at);
         self.ticker
             .schedule(open.motion.is_some() || open.interaction.moving());
+    }
+
+    fn animate_close(&mut self, ui: &mut Ui, now: Instant) {
+        let Some(closing) = &self.closing else { return };
+        if closing.progress.done(now) {
+            self.finish_hide();
+            return;
+        }
+        let p = closing.progress.value(now).clamp(0.0, 1.0);
+        let scale = closing.from_scale + (LAUNCHER_CLOSE_SCALE - closing.from_scale) * p;
+        let dy = (closing.from_dy + (closing.target_dy - closing.from_dy) * p).round() as i32;
+        let alpha = (closing.from_alpha * (1.0 - p)).clamp(0.0, 1.0);
+        let at = (closing.origin.0, closing.origin.1 + dy);
+        let full = Rect::new(0.0, 0.0, closing.size.0 as f32, closing.size.1 as f32);
+        let body = scaled_body(full, scale);
+        let list = closing.snapshot.frame(full, body);
+        let radius = (closing.radius * body.width() / full.width()).round();
+        let glass = closing
+            .glass
+            .filter(|_| glaze_ui::glass::available())
+            .map(|material| Glass {
+                body,
+                radius,
+                material,
+            });
+        let size = closing.size;
+        let _ = self.surface.set_alpha((alpha * 255.0).round() as u8);
+        self.surface.set_glass(glass);
+        let _ = self.surface.present(ui, at, size, list);
+        self.ticker.schedule(true);
     }
 
     /// Input for the flyout's window.
@@ -1313,7 +1617,7 @@ impl Flyouts {
                     self.with_panel(ui, bars, |panel, cx| panel.command(command, cx));
                 }
                 if elsewhere {
-                    self.dismiss();
+                    self.dismiss(ui);
                 } else if self.open.is_some() {
                     self.surface.take_focus();
                     if let Some(field) = self.open.as_ref().and_then(|o| o.panel.field()) {
@@ -1341,10 +1645,12 @@ impl Flyouts {
             Event::Move(p) => {
                 let hit = self.surface.shown().hit_at(p.at).filter(|h| h.enabled);
                 let id = hit.map(|h| h.id);
-                let drag = self.open.as_ref().and_then(|o| o.drag);
-                if let Some(drag) = drag {
-                    if let Some(value) = self.slider_value(drag, p.at.x) {
-                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag, value, false, cx));
+                if let Some(drag) = self.open.as_mut().and_then(|o| o.drag.as_mut()) {
+                    let previous = drag.value;
+                    drag.update(p.at.x);
+                    let drag = *drag;
+                    if previous != drag.value {
+                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, false, cx));
                     }
                 } else if let Some(open) = &mut self.open
                     && open.hover != id
@@ -1382,11 +1688,10 @@ impl Flyouts {
                     // SAFETY: our own window, released on release or capture loss.
                     unsafe { SetCapture(self.surface.hwnd()) };
                     if let Some(open) = &mut self.open {
-                        open.drag = Some(hit.id);
-                    }
-                    if let Some(value) = self.slider_value(hit.id, p.at.x) {
+                        let drag = slider::Drag::start(hit.id, hit.rect, open.scale, p.at.x);
+                        open.drag = Some(drag);
                         self.with_panel(ui, bars, |panel, cx| {
-                            panel.slide(hit.id, value, false, cx)
+                            panel.slide(hit.id, drag.value, false, cx)
                         });
                     }
                 } else if self.open.as_ref().is_some_and(|o| o.swipe.is_some()) {
@@ -1405,10 +1710,9 @@ impl Flyouts {
                     let _ = unsafe { ReleaseCapture() };
                 }
                 open.dirty = true;
-                if let Some(drag) = open.drag.take() {
-                    if let Some(value) = self.slider_value(drag, p.at.x) {
-                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag, value, true, cx));
-                    }
+                if let Some(mut drag) = open.drag.take() {
+                    drag.update(p.at.x);
+                    self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, true, cx));
                     return;
                 }
                 if let Some((id, start)) = swipe.filter(|(_, start)| {
@@ -1442,6 +1746,7 @@ impl Flyouts {
                     if let Some(open) = &mut self.open
                         && open.kind == Kind::TrayOverflow
                     {
+                        open.dismiss.set_paused(true);
                         open.held = None;
                         open.held = Some(menu_hold::Hold::new(
                             self.surface.hwnd(),
@@ -1475,12 +1780,14 @@ impl Flyouts {
                     });
                 }
             }
-            Event::CaptureLost => {
-                if let Some(open) = &mut self.open
-                    && (open.drag.take().is_some() || open.swipe.take().is_some())
-                {
+            Event::CaptureLost | Event::Cancelled => {
+                if let Some(open) = &mut self.open {
                     open.pressed = None;
+                    open.swipe = None;
                     open.dirty = true;
+                    if let Some(drag) = open.drag.take() {
+                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, true, cx));
+                    }
                 }
             }
             Event::Wheel(p, delta) => {
@@ -1544,9 +1851,9 @@ impl Flyouts {
             // SAFETY: read-only foreground query for our own surface.
             Event::Deactivated if unsafe { GetForegroundWindow() } == self.surface.hwnd() => {}
             Event::Deactivated if !self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open) => {
-                self.dismiss()
+                self.dismiss(ui)
             }
-            Event::DpiChanged(_) => self.close(),
+            Event::DpiChanged(_) => self.hide(),
             _ => {}
         }
     }
@@ -1585,7 +1892,7 @@ impl Flyouts {
             .and_then(|id| hits.iter().find(|h| h.id == id))
             .map(|h| (h.id, h.role));
         match key {
-            k if k == VK_ESCAPE.0 => self.close(),
+            k if k == VK_ESCAPE.0 => self.close(ui),
             k if k == VK_TAB.0
                 || k == VK_DOWN.0
                 || k == VK_UP.0
@@ -1619,23 +1926,8 @@ impl Flyouts {
         }
     }
 
-    /// Where along slider `id`'s track `x` (surface px) is, 0..=1.
-    fn slider_value(&self, id: HitId, x: f32) -> Option<f32> {
-        let hit = self.surface.shown().hits.iter().find(|h| h.id == id)?;
-        Some(((x - hit.rect.left) / hit.rect.width().max(1.0)).clamp(0.0, 1.0))
-    }
-
-    /// Slider `id`'s current value, from its accessible label ("Volume 40%").
     fn slider_current(&self, id: HitId) -> Option<f32> {
-        let hit = self.surface.shown().hits.iter().find(|h| h.id == id)?;
-        let percent = hit
-            .label
-            .rsplit(' ')
-            .next()?
-            .trim_end_matches('%')
-            .parse::<f32>()
-            .ok()?;
-        Some(percent / 100.0)
+        self.open.as_ref()?.panel.slider_current(id)
     }
 
     /// Records hit `id`'s screen rectangle for the panel call that follows (`Cx::hit`).

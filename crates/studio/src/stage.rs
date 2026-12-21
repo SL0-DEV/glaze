@@ -51,9 +51,9 @@ impl Cache {
 
 /// Where the stage sits in `area`: the display's shape, as large as fits.
 pub fn frame(app: &App, area: Rect) -> Rect {
-    let (mw, mh) = app
-        .display()
-        .map_or((2560.0, 1440.0), |m| (m.rect.width as f32, m.rect.height as f32));
+    let (mw, mh) = app.display().map_or((2560.0, 1440.0), |m| {
+        (m.rect.width.max(1) as f32, m.rect.height.max(1) as f32)
+    });
     let scale = (area.width() / mw).min(area.height() / mh);
     let (w, h) = ((mw * scale).floor(), (mh * scale).floor());
     Rect::new(
@@ -66,7 +66,7 @@ pub fn frame(app: &App, area: Rect) -> Rect {
 
 /// A widget grid for a display, as the shell computes it.
 pub fn grid_for(layout: &Layout, monitor: &glaze_desktop::Monitor) -> Grid {
-    let scale = monitor.dpi as f64 / 96.0;
+    let scale = monitor.dpi.max(1) as f64 / 96.0;
     Grid::new(
         &layout.grid,
         icon_cell(),

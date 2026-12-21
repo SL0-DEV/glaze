@@ -12,9 +12,13 @@ pub struct Pack {
     dir: PathBuf,
     data: IconPack,
 }
+/// Upper bound on cached scaled/tinted icons across mixed-DPI multi-monitor docks.
+const IMAGE_CACHE_CAP: usize = 512;
+
 #[derive(Default)]
 pub struct Images {
-    images: HashMap<String, Option<Arc<Image>>>,
+    images: HashMap<String, (u64, Option<Arc<Image>>)>,
+    clock: u64,
     pack: Option<Pack>,
     pub theme: PathBuf,
 }
@@ -22,6 +26,7 @@ impl Images {
     pub fn configure(&mut self, pack: Option<&str>, theme: PathBuf) {
         self.theme = theme;
         self.images.clear();
+        self.clock = 0;
         self.pack = pack
             .and_then(|name| {
                 glaze_config::dir()
@@ -157,8 +162,10 @@ impl Images {
         px: Option<u32>,
     ) -> Option<Arc<Image>> {
         let key = format!("{source}:{tint:?}:{px:?}");
-        if let Some(image) = self.images.get(&key) {
-            return image.clone();
+        if let Some(entry) = self.images.get_mut(&key) {
+            self.clock = self.clock.wrapping_add(1);
+            entry.0 = self.clock;
+            return entry.1.clone();
         }
         let path = Path::new(source);
         let path = if path.is_absolute() {
@@ -204,11 +211,25 @@ impl Images {
             }
         }
         let image = image.map(Arc::new);
-        if self.images.len() >= 192 {
-            self.images.clear();
+        if self.images.len() >= IMAGE_CACHE_CAP {
+            self.evict_oldest_half();
         }
-        self.images.insert(key, image.clone());
+        self.clock = self.clock.wrapping_add(1);
+        self.images.insert(key, (self.clock, image.clone()));
         image
+    }
+
+    /// Drops only the least-recently-used half of the cache so mixed-DPI multi-monitor docks
+    /// never wipe and re-decode every active icon on each frame.
+    fn evict_oldest_half(&mut self) {
+        let mut stamps: Vec<u64> = self.images.values().map(|(stamp, _)| *stamp).collect();
+        if stamps.is_empty() {
+            return;
+        }
+        let mid = stamps.len() / 2;
+        stamps.select_nth_unstable(mid);
+        let cutoff = stamps[mid];
+        self.images.retain(|_, (stamp, _)| *stamp > cutoff);
     }
 }
 
@@ -323,5 +344,22 @@ mod tests {
         let alpha = |x: usize, y: usize| small.pixels[(y * 4 + x) * 4 + 3];
         assert_eq!((alpha(1, 1), alpha(2, 2), alpha(0, 0)), (255, 255, 0));
         assert_eq!(shrink(&small, 16).width, 4, "never scaled up");
+    }
+
+    #[test]
+    fn evicting_image_cache_keeps_recently_used_icons_warm() {
+        let mut cache = Images::default();
+        for i in 0..10u64 {
+            cache.clock = i + 1;
+            cache.images.insert(format!("icon-{i}"), (cache.clock, None));
+        }
+        // Touch icon-0 so it becomes the most recently used entry.
+        cache.clock += 1;
+        cache.images.get_mut("icon-0").unwrap().0 = cache.clock;
+        cache.evict_oldest_half();
+        assert!(cache.images.contains_key("icon-0"), "recently touched icon must survive");
+        assert!(cache.images.contains_key("icon-9"), "newest icon must survive");
+        assert!(!cache.images.contains_key("icon-1"), "cold icons are evicted");
+        assert!(cache.images.len() <= 5);
     }
 }

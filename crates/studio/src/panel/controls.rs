@@ -178,6 +178,7 @@ pub fn displays(app: &App, b: &mut B, c: &mut Col) {
         true,
         |i| Action::Panel(super::Command::Display(order[i])),
     );
+    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
     c.y = r.bottom + b.px(4.0);
 }
 
@@ -462,19 +463,19 @@ pub fn feedback(b: &mut B, c: &mut Col, message: &str, actions: Vec<(&str, Actio
 }
 
 pub fn title(b: &mut B, c: &mut Col, title: &str, subtitle: &str) {
-    let h = height(b, 40.0);
+    let h = height(b, 28.0);
     text(
         b,
         Rect::new(c.x, c.y, c.w, h),
         title,
-        30.0,
+        20.0,
         700,
         b.p.ink1,
         Align::Start,
     );
     c.y += h;
     if !subtitle.is_empty() {
-        let h = height(b, 20.0);
+        let h = height(b, 18.0);
         text(
             b,
             Rect::new(c.x, c.y, c.w, h),
@@ -486,14 +487,44 @@ pub fn title(b: &mut B, c: &mut Col, title: &str, subtitle: &str) {
         );
         c.y += h;
     }
-    c.y += b.px(16.0);
+    c.y += b.px(10.0);
 }
 
 /// Keep a sub-page's return action beside its actual heading in the editor column.
 pub fn page_title(app: &App, b: &mut B, c: &mut Col, heading: &str, subtitle: &str) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    // A tab already names the page; the page starts with its content.
-    if windowed && crate::view::tabbed(crate::panel::current_page(app)) {
+    let page = crate::panel::current_page(app);
+    // A tab or settings rail already names the page; the page starts with its content.
+    if windowed && crate::view::tabbed(page) {
+        return;
+    }
+    // Staged pages sit in a focused right inspector whose breadcrumb already names the page.
+    if windowed && crate::view::has_stage(page) {
+        let h = height(b, 22.0);
+        text(
+            b,
+            Rect::new(c.x, c.y, c.w, h),
+            heading,
+            15.0,
+            600,
+            b.p.ink1,
+            Align::Start,
+        );
+        c.y += h;
+        if !subtitle.is_empty() {
+            let h = height(b, 17.0);
+            text(
+                b,
+                Rect::new(c.x, c.y, c.w, h),
+                subtitle,
+                12.0,
+                400,
+                b.p.ink3,
+                Align::Start,
+            );
+            c.y += h;
+        }
+        c.y += b.px(8.0);
         return;
     }
     // The window's back button sits before its breadcrumbs; the docked panel has its header's.
@@ -506,10 +537,10 @@ pub fn group(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce(&mut B,
 
 /// A section's heading with no plate under it, for picture cards that sit on the page.
 pub fn section(b: &mut B, c: &mut Col, heading: &str) {
-    c.y += b.px(20.0);
-    let h = height(b, 20.0);
-    text(b, Rect::new(c.x, c.y, c.w, h), heading, 16.0, 600, b.p.ink1, Align::Start);
-    c.y += h + b.px(12.0);
+    c.y += b.px(14.0);
+    let h = height(b, 18.0);
+    text(b, Rect::new(c.x, c.y, c.w, h), heading, 12.0, 600, b.p.ink3, Align::Start);
+    c.y += h + b.px(8.0);
 }
 
 /// Picture cards under a heading, straight on the page: cards bring no plate of their own.
@@ -520,42 +551,53 @@ pub fn cards_section(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce
 
 fn group_heading(b: &mut B, c: &mut Col, heading: &str, icon: Option<Glyph>, content: impl FnOnce(&mut B, &mut Col)) {
     if !heading.is_empty() {
-        c.y += b.px(20.0);
-        let h = height(b, 20.0);
+        c.y += b.px(14.0);
+        let h = height(b, 18.0);
         let inset = if let Some(icon) = icon {
-            b.icon(Rect::new(c.x, c.y, b.px(18.0), h), icon, 15.0, b.p.ink3);
-            b.px(26.0)
+            b.icon(Rect::new(c.x, c.y, b.px(16.0), h), icon, 14.0, b.p.ink3);
+            b.px(22.0)
         } else { 0.0 };
         text(
             b,
             Rect::new(c.x + inset, c.y, c.w - inset, h),
             heading,
-            16.0,
+            12.0,
             600,
-            b.p.ink1,
+            b.p.ink3,
             Align::Start,
         );
         c.y += h;
     }
-    c.y += b.px(8.0);
+    c.y += b.px(6.0);
     let start = c.y;
     let at = b.list.ops.len();
+    let pad_y = b.px(6.0);
     let mut inner = Col {
         x: c.x + b.px(b.kit.metrics.pad),
-        y: start + b.px(10.0),
+        y: start + pad_y,
         w: c.w - b.px(b.kit.metrics.pad * 2.0),
         view: c.view,
     };
     b.group(key(("panel-group", c.view, heading, start as i32)), |b| {
         content(b, &mut inner)
     });
-    // The plate is inserted under its contents after their height is known.
+    let card = Rect::new(c.x, start, c.w, inner.y - start + pad_y);
+    // The plate and subtle hairline border sit under its contents after height is known.
     b.list.ops.insert(
         at,
         glaze_ui::Op::Fill {
-            rect: Rect::new(c.x, start, c.w, inner.y - start + b.px(10.0)),
+            rect: card,
             radius: b.px(b.kit.radius.card),
             color: b.p.panel,
+        },
+    );
+    b.list.ops.insert(
+        at + 1,
+        glaze_ui::Op::Stroke {
+            rect: card,
+            radius: b.px(b.kit.radius.card),
+            width: b.px(1.0),
+            color: b.p.line,
         },
     );
     b.fill(
@@ -563,7 +605,7 @@ fn group_heading(b: &mut B, c: &mut Col, heading: &str, icon: Option<Glyph>, con
         0.0,
         b.p.panel,
     );
-    c.y = inner.y + b.px(10.0);
+    c.y = card.bottom;
 }
 
 pub fn button(
@@ -681,20 +723,30 @@ pub fn row(
     checked: Option<bool>,
     action: Action,
 ) {
-    row_content(b, c, icon, None, false, label, value, caption, checked, action);
+    row_content(b, c, icon, None, false, None, label, value, caption, checked, action);
 }
 
-/// App identities reserve a centered 32 DIP box before either line of text.
-pub fn artwork_row(
-    b: &mut B, c: &mut Col, icon: Glyph, image: Option<&std::sync::Arc<glaze_ui::Image>>,
-    label: &str, value: &str, caption: &str, action: Action,
+/// Master-detail connection row: app icon, optional colored status dot, selection highlight.
+#[allow(clippy::too_many_arguments)]
+pub fn connection_row(
+    b: &mut B,
+    c: &mut Col,
+    icon: Glyph,
+    image: Option<&std::sync::Arc<glaze_ui::Image>>,
+    dot: Option<Rgba>,
+    label: &str,
+    value: &str,
+    caption: &str,
+    selected: Option<bool>,
+    action: Action,
 ) {
-    row_content(b, c, Some(icon), image, true, label, value, caption, None, action);
+    row_content(b, c, Some(icon), image, true, dot, label, value, caption, selected, action);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_content(
     b: &mut B, c: &mut Col, icon: Option<Glyph>, image: Option<&std::sync::Arc<glaze_ui::Image>>,
-    boxed: bool, label: &str, value: &str, caption: &str, checked: Option<bool>, action: Action,
+    boxed: bool, dot: Option<Rgba>, label: &str, value: &str, caption: &str, checked: Option<bool>, action: Action,
 ) {
     let h = row_height(b, caption);
     let r = Rect::new(c.x, c.y, c.w, h);
@@ -772,12 +824,12 @@ fn row_content(
     let label_h = if caption.is_empty() {
         h
     } else {
-        height(b, 22.0)
+        height(b, 20.0)
     };
     let y = if caption.is_empty() {
         c.y
     } else {
-        c.y + (h - height(b, 40.0)) / 2.0
+        c.y + (h - height(b, 36.0)) / 2.0
     };
     text(
         b,
@@ -791,12 +843,25 @@ fn row_content(
     if !caption.is_empty() {
         text(
             b,
-            Rect::new(x, y + label_h, end - x, height(b, 18.0)),
+            Rect::new(x, y + label_h, end - x, height(b, 16.0)),
             caption,
             12.0,
             400,
             if on { b.p.ink2 } else { b.p.ink3 },
             Align::Start,
+        );
+    }
+    if let Some(color) = dot {
+        let size = b.px(7.0);
+        let dx = if value_w > 0.0 {
+            end - value_w - size - b.px(6.0)
+        } else {
+            end - size
+        };
+        b.fill(
+            Rect::new(dx, c.y + (h - size) / 2.0, size, size),
+            size / 2.0,
+            color,
         );
     }
     if value_w > 0.0 {
@@ -903,12 +968,12 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
     let text_h = if caption.is_empty() {
         h
     } else {
-        height(b, 24.0)
+        height(b, 20.0)
     };
     let y = if caption.is_empty() {
         c.y
     } else {
-        c.y + b.px(6.0)
+        c.y + (h - height(b, 36.0)) / 2.0
     };
     let label_w = match s.kind {
         Kind::Switch { .. } => c.w - b.px(48.0),
@@ -1134,20 +1199,20 @@ pub fn boundaries(b: &mut B) {
                 target.rect.inflate(-b.px(4.0)),
                 b.px(radius::MEDIUM),
                 b.px(1.0),
-                b.p.edge,
+                b.p.edge.with_alpha(0.65),
             ),
             Behavior::Field => b.stroke(
                 target.rect,
                 b.control_radius(target.rect),
                 b.px(1.0),
-                b.p.edge,
+                b.p.edge.with_alpha(0.85),
             ),
             _ => match target.action {
                 Action::Choose(_) if target.rect.height() < b.px(36.0) => b.stroke(
                     target.rect,
                     b.control_radius(target.rect),
                     b.px(1.0),
-                    b.p.edge,
+                    b.p.edge.with_alpha(0.85),
                 ),
                 _ => {}
             },

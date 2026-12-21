@@ -30,6 +30,7 @@ pub use colors::swatches;
 pub use lists::List as SortList;
 pub use saving::{theme_failed, theme_saved};
 pub(crate) mod tokens;
+pub(crate) mod workbench;
 
 #[path = "../pick_client.rs"]
 pub(crate) mod pick_client;
@@ -256,6 +257,10 @@ pub enum Command {
     ApplyChoice(u64, Box<Action>),
     /// Opens or closes a chooser's popover, focusing the given card when it opens.
     Chooser(u64, usize),
+    /// Nudges the selected widget by `(dx, dy)` grid cells from the Widgets stage toolbar.
+    MoveWidget(i32, i32),
+    /// Switches Bars between All displays (`None`) and a specific display override (`Some(i)`).
+    BarScope(Option<usize>),
 }
 
 pub fn run(app: &mut App, command: Command) {
@@ -493,7 +498,12 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::Connection(i) => {
             app.nav.integration = i;
-            app.panel.as_mut().unwrap().page = Page::Connection;
+            let state = app.panel.as_mut().unwrap();
+            state.page = if state.windowed {
+                Page::Connections
+            } else {
+                Page::Connection
+            };
         }
         Command::Scope(theme) => {
             if theme && !app.nav.look_theme { app.nav.wallpaper = app.library.active(); }
@@ -519,6 +529,24 @@ pub fn run(app: &mut App, command: Command) {
         Command::PickAsset(path) => editors::pick_asset(app, &path),
         Command::PickModule(id) => app.panel.as_mut().unwrap().add_module = Some(id),
         Command::AddModule => editors::insert_module(app),
+        Command::MoveWidget(dx, dy) => crate::editing::widgets::nudge(app, dx, dy, 0, 0),
+        Command::BarScope(display) => {
+            let split = display.is_some();
+            app.set(
+                &crate::actions::Edit::new(
+                    crate::docs::DocId::Studio,
+                    "/split_bars",
+                    "Edit displays separately",
+                ),
+                serde_json::json!(split),
+            );
+            if let Some(index) = display
+                && index < app.monitors.len()
+            {
+                app.nav.display = index;
+                app.nav.module = None;
+            }
+        }
     }
     if !keep_focus {
         app.input.focus = None;
@@ -769,7 +797,7 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
         (area.left + b.px(16.0), body.width() - b.px(32.0))
     };
     b.scroll(view, body, app.nav.scroll(view), Action::None, |b, top| {
-        let mut c = crate::ui::Col { x, y: top + b.px(24.0), w, view };
+        let mut c = crate::ui::Col { x, y: top + b.px(16.0), w, view };
         controls::save_banner(app, b, &mut c, page);
         // The window says it in its page bar; the docked panel has no room there.
         if !app.panel.as_ref().is_some_and(|state| state.windowed) && page != Page::Root {
@@ -797,6 +825,7 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
 /// details beside the grid. Banners and the footer belong to the main page beside it.
 pub(crate) fn pane(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) {
     b.fill(area, b.px(tokens::radius::CARD), b.p.panel);
+    b.stroke(area, b.px(tokens::radius::CARD), b.px(1.0), b.p.line);
     let view = key(("studio-pane", page));
     b.scroll(view, area, app.nav.scroll(view), Action::None, |b, top| {
         let mut c = crate::ui::Col { x: area.left + b.px(16.0), y: top + b.px(16.0), w: area.width() - b.px(32.0), view };
@@ -961,7 +990,13 @@ pub fn before_action(app: &mut App, action: &Action) {
         Action::SelectWidget(None) | Action::RemoveWidget => state.page = Page::Widgets,
         Action::AddWidgetSheet => state.page = Page::AddWidget,
         Action::AddWallpaper => state.page = Page::AddWallpaper,
-        Action::SelectIntegration(_) => state.page = Page::Connection,
+        Action::SelectIntegration(_) => {
+            state.page = if state.windowed {
+                Page::Connections
+            } else {
+                Page::Connection
+            }
+        }
         Action::SelectModule(Some(_)) => state.page = Page::Module,
         Action::SelectModule(None) => {
             state.page = if app.nav.bar == Some(crate::actions::Bar::Dock) {

@@ -1,23 +1,24 @@
-//! The machine side: Glaze's three processes (core, the engine, the shell) with their state,
-//! memory and CPU; starting, stopping and restarting them; Start with Windows; the graphics
-//! cards; diagnostics; and opening files. Live numbers are polled only while someone looks.
+//! Desktop processes, their resource usage, lifecycle, Start with Windows and graphics
+//! cards, diagnostics and opening files. Live numbers are polled only while someone looks.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use glaze_desktop::hold::{WALLPAPER_STATUS_HEADER, WALLPAPER_STATUS_NAME, WallpaperStatus};
 use serde::Deserialize;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    PROCESS_NAME_FORMAT, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
@@ -35,9 +36,9 @@ pub const PARTS: [(&str, &str); 3] = [
 pub struct Part {
     pub running: bool,
     pub pid: u32,
-    /// Private memory, MB.
+    /// Private working set in MiB.
     pub memory: f32,
-    /// Percent of one core since the last poll.
+    /// Percent of total machine CPU since the last poll.
     pub cpu: f32,
     /// Process CPU time at the last poll, 100 ns units.
     cpu_time: u64,
@@ -92,6 +93,8 @@ impl RestoreResult {
 #[derive(Debug, Clone, Default)]
 pub struct System {
     pub parts: [Part; 3],
+    // The extra processes contribute to the total but are optional for desktop health.
+    helpers: Vec<(String, Part)>,
     polled: Option<Instant>,
     pub autostart: Option<Autostart>,
     /// Graphics cards: (name, integrated?), read on first use.
@@ -100,6 +103,8 @@ pub struct System {
     pub display_gpu: Option<String>,
     pub core_path: Option<PathBuf>,
     pub restore: Restore,
+    /// Authoritative playback status published by the running `glaze-wallpaper.exe`.
+    pub wallpaper: Option<WallpaperStatus>,
 }
 
 /// How often live numbers refresh while visible.
@@ -127,6 +132,7 @@ impl System {
         };
         Self {
             parts: [part(2.0), part(448.0), part(22.0)],
+            helpers: Vec::new(),
             polled: None,
             autostart: Some(Autostart {
                 enabled: true,
@@ -140,6 +146,7 @@ impl System {
             display_gpu: Some("Intel Iris Xe Graphics".into()),
             core_path: Some(PathBuf::from("C:\\Program Files\\glaze\\glaze-core.exe")),
             restore: Restore::Idle,
+            wallpaper: None,
         }
     }
 
@@ -147,10 +154,10 @@ impl System {
         self.parts[0].running
     }
 
-    /// Glaze's whole cost: CPU (percent of one core) and private MB.
+    /// Total machine CPU and private working set of the desktop and open Glaze apps.
     pub fn total(&self) -> (f32, f32) {
-        self.parts
-            .iter()
+        self.parts.iter()
+            .chain(self.helpers.iter().map(|(_, part)| part))
             .fold((0.0, 0.0), |(c, m), p| (c + p.cpu, m + p.memory))
     }
 
@@ -167,32 +174,44 @@ impl System {
         let now = Instant::now();
         let elapsed = self.polled.map(|at| now.duration_since(at).as_secs_f32());
         let processes = processes();
-        for (i, (_, exe)) in PARTS.iter().enumerate() {
-            let pid = processes
-                .iter()
-                .find(|(_, name)| name.eq_ignore_ascii_case(exe))
-                .map(|(pid, _)| *pid);
-            let before = self.parts[i];
-            self.parts[i] = match pid {
-                Some(pid) => {
-                    let (memory, cpu_time) = usage(pid).unwrap_or((0.0, 0));
-                    let cpu = match elapsed {
-                        Some(secs) if before.pid == pid && secs > 0.0 && cpu_time >= before.cpu_time => {
-                            (cpu_time - before.cpu_time) as f32 / 1.0e7 / secs * 100.0
-                        }
-                        _ => 0.0,
-                    };
-                    Part {
-                        running: true,
-                        pid,
-                        memory,
-                        cpu,
-                        cpu_time,
-                    }
+        let cores = std::thread::available_parallelism().map_or(1, usize::from) as f32;
+        let sample = |pid, before: Part, folder| {
+            let (memory, cpu_time) = usage(pid, folder)?;
+            let cpu = match elapsed {
+                Some(secs) if before.pid == pid && secs > 0.0 => {
+                    cpu_time.saturating_sub(before.cpu_time) as f32 / 1.0e7 / secs / cores * 100.0
                 }
-                None => Part::default(),
+                _ => 0.0,
             };
+            Some(Part { running: true, pid, memory, cpu, cpu_time })
+        };
+        for (i, (_, exe)) in PARTS.iter().enumerate() {
+            self.parts[i] = processes.iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(exe))
+                .map(|&(pid, _)| sample(pid, self.parts[i], None)
+                    .unwrap_or(Part { running: true, pid, ..Part::default() }))
+                .unwrap_or_default();
         }
+        let previous = std::mem::take(&mut self.helpers);
+        if let Some(root) = self.core_path.as_deref().and_then(Path::parent) {
+            for (pid, name) in processes {
+                let lower = name.to_ascii_lowercase();
+                if !(lower.starts_with("glaze-") || matches!(lower.as_str(), "weather.exe" | "rss.exe"))
+                    || self.parts.iter().any(|part| part.pid == pid)
+                {
+                    continue;
+                }
+                let prior = previous.iter().find(|(_, p)| p.pid == pid).map(|(_, p)| *p).unwrap_or_default();
+                if let Some(part) = sample(pid, prior, Some(root)) {
+                    self.helpers.push((name, part));
+                }
+            }
+        }
+        self.wallpaper = if self.parts[1].running {
+            read_wallpaper_status(self.parts[1].pid)
+        } else {
+            None
+        };
         self.polled = Some(now);
     }
 
@@ -202,6 +221,50 @@ impl System {
             self.display_gpu = glaze_desktop::display_gpu::display_adapter().map(|a| a.name);
         }
         self.gpus.get_or_insert_with(adapters)
+    }
+}
+
+/// Reads the wallpaper engine's authoritative shared-memory status for `expected_pid`.
+/// Returns `None` if the mapping is absent, invalid, or belongs to a different PID (stale).
+/// Immediately closes the handle so Studio never pins a section across engine restarts.
+fn read_wallpaper_status(expected_pid: u32) -> Option<WallpaperStatus> {
+    read_wallpaper_status_from(WALLPAPER_STATUS_NAME, expected_pid)
+}
+
+fn read_wallpaper_status_from(name: &str, expected_pid: u32) -> Option<WallpaperStatus> {
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    #[repr(C)]
+    struct Shared {
+        header: AtomicU64,
+        payload: AtomicU64,
+    }
+    if expected_pid == 0 {
+        return None;
+    }
+    let wide = windows::core::HSTRING::from(name);
+    // SAFETY: read-only mapping of a fixed 16-byte atomic header+payload published by
+    // `glaze-wallpaper`; unmapped and closed before returning.
+    unsafe {
+        let mapping = OpenFileMappingW(FILE_MAP_READ.0, false, &wide).ok()?;
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size_of::<Shared>());
+        let status = if view.Value.is_null() {
+            None
+        } else {
+            let shared = &*view.Value.cast::<Shared>();
+            let valid = shared.header.load(Ordering::Acquire) == WALLPAPER_STATUS_HEADER;
+            let raw = shared.payload.load(Ordering::Acquire);
+            valid
+                .then(|| WallpaperStatus::decode(raw))
+                .flatten()
+                .filter(|status| status.pid == expected_pid)
+        };
+        if !view.Value.is_null() {
+            let _ = UnmapViewOfFile(view);
+        }
+        let _ = CloseHandle(mapping);
+        status
     }
 }
 
@@ -228,18 +291,29 @@ fn processes() -> Vec<(u32, String)> {
     found
 }
 
-/// Private MB and total CPU time (100 ns) of a process.
-fn usage(pid: u32) -> Option<(f32, u64)> {
-    // SAFETY: a limited query handle, closed below; locals of the right sizes.
+/// Private working set and total CPU time (100 ns). Only include optional apps from
+/// this install, so another program named weather.exe never counts toward Glaze.
+fn usage(pid: u32, root: Option<&Path>) -> Option<(f32, u64)> {
+    // SAFETY: a limited query handle, closed on each exit path. All buffers are sized below.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        if let Some(root) = root {
+            let mut path = [0u16; 1024];
+            let mut len = path.len() as u32;
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(path.as_mut_ptr()), &mut len).is_err()
+                || !Path::new(&String::from_utf16_lossy(&path[..len as usize])).starts_with(root)
+            {
+                let _ = CloseHandle(process);
+                return None;
+            }
+        }
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
             ..Default::default()
         };
         let memory = GetProcessMemoryInfo(process, (&raw mut counters).cast(), counters.cb)
             .ok()
-            .map(|()| counters.PrivateUsage as f32 / (1024.0 * 1024.0));
+            .map(|()| counters.PrivateWorkingSetSize as f32 / (1024.0 * 1024.0));
         let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
         let times = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user).ok();
         let _ = CloseHandle(process);
@@ -427,13 +501,31 @@ pub fn autostart(command: &str) -> Result<Autostart> {
 /// Versions, parts, graphics and the settings files' validity; no personal paths.
 pub fn diagnostics(app: &crate::app::App) -> String {
     let mut out = format!("Glaze Studio {}\n", env!("CARGO_PKG_VERSION"));
-    for ((name, _), part) in PARTS.iter().zip(app.system.parts) {
+    for (name, part) in PARTS.iter().map(|(name, _)| *name).zip(app.system.parts)
+        .chain(app.system.helpers.iter().map(|(name, part)| (name.as_str(), *part)))
+    {
         out += &format!(
             "{name}: {} {:.0} MB {:.1}% CPU\n",
             if part.running { "running" } else { "stopped" },
             part.memory,
             part.cpu
         );
+    }
+    if let Some(status) = app.system.wallpaper {
+        let state = if status.is_stopped() {
+            "stopped".into()
+        } else if status.is_recovering_gpu() {
+            "recovering GPU".into()
+        } else if status.is_waiting_desktop() {
+            "waiting for desktop".into()
+        } else if status.is_display_unavailable() {
+            "no active display".into()
+        } else if let Some(reason) = status.pause_reason_text() {
+            format!("paused ({reason})")
+        } else {
+            format!("playing ({}/{} screens visible)", status.screens_visible, status.screens_total)
+        };
+        out += &format!("wallpaper status: {state}\n");
     }
     for (gpu, integrated) in app.system.gpus.clone().unwrap_or_default() {
         out += &format!("GPU: {gpu}{}\n", if integrated { " (integrated)" } else { "" });
@@ -565,5 +657,57 @@ mod restore_tests {
         }
         app.message(crate::app::Msg::DesktopRestored(Err("Core is missing".into())));
         assert!(matches!(app.system.restore, Restore::Finished(Err(_))));
+    }
+
+    #[test]
+    fn wallpaper_status_reader_validates_header_and_rejects_stale_pids() {
+        use glaze_desktop::hold::{HoldReasons, Reason, StatusFlags};
+        use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
+        };
+
+        let name = format!("Local\\glaze.studio.status.test.{}", std::process::id());
+        assert_eq!(read_wallpaper_status_from(&name, 1234), None);
+
+        let wide = windows::core::HSTRING::from(name.as_str());
+        // SAFETY: test-owned temporary pagefile-backed section cleaned up before returning.
+        unsafe {
+            let mapping = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                16,
+                &wide,
+            )
+            .unwrap();
+            let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 16);
+            assert!(!view.Value.is_null());
+            let words = std::slice::from_raw_parts(view.Value.cast::<AtomicU64>(), 2);
+
+            let status = WallpaperStatus {
+                pid: 4321,
+                reasons: HoldReasons::default().with(Reason::Battery, true),
+                flags: StatusFlags::default(),
+                screens_total: 2,
+                screens_visible: 2,
+            };
+            // Wrong header is rejected.
+            words[0].store(0xDEAD_BEEF, Ordering::Release);
+            words[1].store(status.encode(), Ordering::Release);
+            assert_eq!(read_wallpaper_status_from(&name, 4321), None);
+
+            // Matching header + matching PID returns the status; stale PID returns None.
+            words[0].store(WALLPAPER_STATUS_HEADER, Ordering::Release);
+            assert_eq!(read_wallpaper_status_from(&name, 4321), Some(status));
+            assert_eq!(read_wallpaper_status_from(&name, 9999), None);
+            assert_eq!(read_wallpaper_status_from(&name, 0), None);
+
+            let _ = UnmapViewOfFile(view);
+            let _ = CloseHandle(mapping);
+        }
+        // Once the publisher closes its handle, the section vanishes immediately.
+        assert_eq!(read_wallpaper_status_from(&name, 4321), None);
     }
 }

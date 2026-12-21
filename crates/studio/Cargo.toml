@@ -23,7 +23,7 @@ glaze-plugin-weather = { path = "../../plugins/weather" }
 anyhow.workspace = true
 log.workspace = true
 notify.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 
 [dependencies.windows]

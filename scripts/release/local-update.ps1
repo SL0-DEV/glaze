@@ -22,6 +22,19 @@ function New-GlazeUpdate([string]$Directory, [string]$From, [string[]]$Only, [st
         # commands, app-local runtimes and the signed Windows identity.
         $root = & "$PSScriptRoot\build-release.ps1" -From $From -OutputDirectory $Work -ForLocalInstall $Directory -StageOnly
         $payload = Join-Path $root 'payload'
+        # A local swap leaves omitted release files in place (for example the SDK
+        # demos). Preserve their original hashes so the next installer still knows
+        # which files it owns and can recognize any local edits.
+        $old = Get-Content -LiteralPath "$Directory\release-files.json" -Raw | ConvertFrom-Json
+        $next = Get-Content -LiteralPath "$payload\release-files.json" -Raw | ConvertFrom-Json
+        $retained = @($old.files | Where-Object {
+            $_.path -notin $next.files.path -and
+                (Test-Path -LiteralPath (Assert-ChildPath (Join-Path $Directory $_.path) $Directory) -PathType Leaf)
+        })
+        if ($retained.Count) {
+            $next.files += $retained
+            Write-JsonFile "$payload\release-files.json" $next
+        }
         # Only a full update advances the installed version. Keep the user's
         # identity ownership, shortcut and profile paths in their local record.
         $state = Read-InstallState $Directory

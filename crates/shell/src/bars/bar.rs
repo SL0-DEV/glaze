@@ -528,6 +528,7 @@ impl Bar {
         }) as f32
             * self.scale())
         .round() as i32;
+        let old_band = self.band;
         let granted = self
             .reservation
             .as_mut()
@@ -539,7 +540,15 @@ impl Bar {
             thickness,
             granted,
         );
-        self.dirty = true;
+        if self.band != old_band {
+            self.dirty = true;
+        }
+    }
+    pub fn next_repair(&self) -> Option<Instant> {
+        if self.studio_only || self.studio_base.is_some() || self.auto_hides() {
+            return None;
+        }
+        self.reservation.as_ref().and_then(Reservation::next_repair)
     }
     pub fn reveal(&mut self, now: Instant) {
         // An always-on-top app may have entered the band after our windows were shown.
@@ -558,8 +567,14 @@ impl Bar {
         if self.studio_only || self.studio_base.is_some() {
             return;
         }
+        if let Some(r) = &mut self.reservation {
+            r.observe_work(work);
+        }
         if !self.reserved
-            || self.reservation.as_ref().is_some_and(|r| r.needs_repair(work))
+            || self
+                .reservation
+                .as_ref()
+                .is_some_and(|r| r.repair_due(work, now))
         {
             self.reserve();
         }
@@ -623,6 +638,9 @@ impl Bar {
             self.hover = None;
             self.focus = None;
             self.clear_press();
+            if self.pointer.is_some() && self.kind == BarKind::Dock {
+                self.zoom_due = true;
+            }
         }
         self.items = items;
         self.dirty = true;
@@ -666,7 +684,7 @@ impl Bar {
 
     /// Steps the enter/leave spring and lays the slots out under the pointer, at most once per
     /// display frame (mouse moves come faster). Returns whether the zoom changed.
-    fn step_zoom(&mut self, now: Instant, moving: &mut bool) -> bool {
+    fn step_zoom(&mut self, now: Instant, force: bool, moving: &mut bool) -> bool {
         if self.kind != BarKind::Dock {
             return false;
         }
@@ -676,7 +694,7 @@ impl Bar {
         if !self.zoom_due && before == self.presence.value {
             return false;
         }
-        if now.saturating_duration_since(self.zoomed_at) < self.frame_interval {
+        if !force && now.saturating_duration_since(self.zoomed_at) < self.frame_interval {
             // A tick is due within the frame; the pointer's latest place is drawn then.
             self.zoom_due = true;
             *moving = true;
@@ -717,7 +735,13 @@ impl Bar {
         for (&id, (hover, press)) in &mut self.interactions {
             let before = (hover.value, press.value);
             let hot = self.hover == Some(id);
-            hover.target(f32::from(hot && self.pressed.is_none()), true, now);
+            // Keep `hover` lit underneath `press` on the pressed item so releasing while still
+            // hovering blends monotonically from pressed back to hover without a wash dip.
+            hover.target(
+                f32::from(hot && (self.pressed.is_none() || self.pressed == Some(id))),
+                true,
+                now,
+            );
             press.target(f32::from(hot && self.pressed == Some(id)), true, now);
             *moving |= hover.step(now) | press.step(now);
             changed |= before != (hover.value, press.value);
@@ -794,7 +818,7 @@ impl Bar {
         }
         let previous_slide = self.slide.value;
         let mut moving = self.slide.step(now);
-        let zoom_changed = self.step_zoom(now, &mut moving);
+        let zoom_changed = self.step_zoom(now, self.dirty, &mut moving);
         let interaction_changed = self.step_interactions(now, &mut moving);
         let had_animation = !self.animations.is_empty();
         let attention = self.config.dock.attention;
@@ -878,6 +902,17 @@ impl Bar {
                 moving = true;
             }
             self.frame = frame;
+            if zoom_changed
+                && self.kind == BarKind::Dock
+                && self.pressed.is_none()
+                && let Some(at) = self.pointer
+            {
+                let hit = self.frame.list.hit_at(at).map(|h| h.id);
+                if hit != self.hover {
+                    self.hover = hit;
+                    moving = true;
+                }
+            }
             self.focus = self
                 .focus
                 .filter(|id| self.frame.list.hits.iter().any(|h| h.id == *id));
@@ -1446,5 +1481,64 @@ mod tests {
         assert_eq!(plates.len(), 3);
         assert_ne!(plates[0].id, plates[1].id);
         assert_ne!(plates[1].id, plates[2].id);
+    }
+
+    #[test]
+    fn press_and_release_on_hovered_item_keeps_hover_monotonic_without_dip() {
+        let mut config = BarsConfig::parse(
+            r#"{"dock":{"enabled":true,"animation":{"hover":{"curve":"linear","duration":120},"press":{"curve":"linear","duration":90}}}}"#,
+        )
+        .unwrap();
+        config.resolve(Vec::new);
+        let tokens = Tokens::resolve(
+            &config.dock.look,
+            &Default::default(),
+            &glaze_bars::accent::read(),
+        );
+        let monitor = Monitor {
+            device: "test".into(),
+            dpi: 96,
+            primary: true,
+            rect: DesktopRect {
+                x: -30000,
+                y: -30000,
+                width: 1280,
+                height: 720,
+            },
+            work: DesktopRect {
+                x: -30000,
+                y: -29968,
+                width: 1280,
+                height: 688,
+            },
+        };
+        let mut bar = Bar::new(BarKind::Dock, config, monitor, tokens, true).unwrap();
+        let t0 = Instant::now();
+        // Settle hover to 1.0 on item 1.
+        bar.hover = Some(1);
+        let mut moving = false;
+        bar.step_interactions(t0, &mut moving);
+        let t1 = t0 + Duration::from_millis(120);
+        bar.step_interactions(t1, &mut moving);
+        assert_eq!(bar.tokens.interaction.get(&1), Some(&(1.0, 0.0)));
+
+        // Press item 1: hover stays 1.0 while press ramps smoothly to 1.0.
+        bar.pressed = Some(1);
+        bar.step_interactions(t1, &mut moving);
+        let t2 = t1 + Duration::from_millis(90);
+        bar.step_interactions(t2, &mut moving);
+        assert_eq!(bar.tokens.interaction.get(&1), Some(&(1.0, 1.0)));
+
+        // Release while still hovering: hover never drops below 1.0 while press eases back to 0.0.
+        bar.pressed = None;
+        bar.step_interactions(t2, &mut moving);
+        let t3 = t2 + Duration::from_millis(45);
+        bar.step_interactions(t3, &mut moving);
+        let (h, p) = bar.tokens.interaction[&1];
+        assert_eq!(h, 1.0, "hover must not dip while releasing a hovered item");
+        assert!((p - 0.5).abs() < 0.02, "press should be halfway back: {p}");
+        let t4 = t2 + Duration::from_millis(90);
+        bar.step_interactions(t4, &mut moving);
+        assert_eq!(bar.tokens.interaction.get(&1), Some(&(1.0, 0.0)));
     }
 }

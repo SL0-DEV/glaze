@@ -354,7 +354,7 @@ pub fn today(now: &SYSTEMTIME) -> Date {
 
 /// Converts one instant through Windows' IANA database, including DST and fractional offsets.
 pub fn zone_clock(zone: &str, utc_ms: i64, local: &SYSTEMTIME) -> Option<(String, String)> {
-    let cal = windows::Globalization::Calendar::new().ok()?;
+    let cal = crate::widgets::time::new_calendar()?;
     cal.ChangeTimeZone(&windows::core::HSTRING::from(zone))
         .ok()?;
     cal.ChangeClock(windows::core::h!("24HourClock")).ok()?;

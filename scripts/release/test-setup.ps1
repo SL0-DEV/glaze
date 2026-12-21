@@ -40,7 +40,11 @@ try {
     $file.Position = 0
     $signature[0] = $signature[0] -bxor 1
     if ($verify.Invoke($null, @($file, [version]$GlazeVersion, $signature))) { throw 'Accepted a corrupted signature.' }
+    $file.Position = 0
+    $emptySignature = [byte[]]::new(0)
+    if ($verify.Invoke($null, @($file, [version]$GlazeVersion, $emptySignature))) { throw 'Accepted an empty signature.' }
 } finally { $file.Dispose() }
+if ($latest.Invoke($null, @('null', [version]'0.1.2')) -ne [version]'0.1.2') { throw 'Accepted a null release feed.' }
 $assets = @(foreach ($path in $exe, "$exe.sig") {
     @{ name = (Split-Path $path -Leaf); state = 'uploaded'; size = (Get-Item -LiteralPath $path).Length }
 })
@@ -75,6 +79,24 @@ if ($PreviousArchive) {
     $data = "$profile\Roaming\glaze"
     $settings = @{'studio.json'='{"first_run_done":true}';'bars.json'='{"dock":{"enabled":true}}';'widgets.json'='{"version":2,"instances":[]}'}
     foreach ($name in $settings.Keys) { [IO.File]::WriteAllText("$data\$name", $settings[$name]) }
+    $customTheme = "$data\themes\custom\theme.json"
+    New-Item -ItemType Directory -Path (Split-Path $customTheme -Parent) -Force | Out-Null
+    $customThemeBody = '{"name":"Custom Theme"}'
+    [IO.File]::WriteAllText($customTheme, $customThemeBody)
+    $localNote = "$install\local-note.txt"
+    [IO.File]::WriteAllText($localNote, 'keep local note')
+    $installedDoc = "$install\docs\release-test.md"
+    $originalDoc = [IO.File]::ReadAllBytes($installedDoc)
+    $editedDoc = [Text.Encoding]::UTF8.GetBytes("user edited doc`n")
+    try {
+        [IO.File]::WriteAllBytes($installedDoc, $editedDoc)
+        $refused = $false
+        try { & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } catch { $refused = $true }
+        if (-not $refused) { throw 'Upgrade overwrote a locally modified shipped file.' }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($installedDoc)) -ne [Convert]::ToBase64String($editedDoc)) {
+            throw 'Refused upgrade changed the locally modified shipped file.'
+        }
+    } finally { [IO.File]::WriteAllBytes($installedDoc, $originalDoc) }
     & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
     if ((Read-InstallState $install).version -ne $GlazeVersion -or !(Test-Path -LiteralPath "$install\GlazeUpdate.exe")) {
         throw 'Upgrade did not install the expected version.'
@@ -82,6 +104,9 @@ if ($PreviousArchive) {
     foreach ($name in $settings.Keys) {
         if ([IO.File]::ReadAllText("$data\$name") -ne $settings[$name]) { throw "Upgrade changed $name" }
     }
-    Write-Host "PASS upgrade from $previous to $GlazeVersion preserved Studio, widget and bar settings"
+    if ([IO.File]::ReadAllText($customTheme) -ne $customThemeBody -or [IO.File]::ReadAllText($localNote) -ne 'keep local note') {
+        throw 'Upgrade did not preserve user theme or local file.'
+    }
+    Write-Host "PASS upgrade from $previous to $GlazeVersion preserved Studio, widget, bar, theme and local files"
     & "$install\uninstall.ps1" -KeepUserData
 }

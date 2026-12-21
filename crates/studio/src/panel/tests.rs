@@ -322,7 +322,7 @@ fn render_panel_pages() {
                         .iter_mut()
                         .enumerate()
                     {
-                        entry.at = 1793958138 + i as u64 * 60;
+                        std::sync::Arc::make_mut(entry).at = 1793958138 + i as u64 * 60;
                     }
                 }
                 "search" => {

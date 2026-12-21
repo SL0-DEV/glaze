@@ -1,7 +1,7 @@
 //! Follows edits made outside Studio (parity S32): the settings files and the user's wallpaper
 //! folders. The watcher's thread only posts; the UI thread re-reads after a short quiet spell.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,10 +11,10 @@ use notify::Watcher;
 
 use crate::docs::DocId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Doc(DocId),
-    Themes,
+    Theme(PathBuf),
 }
 
 /// Keeps the watch alive.
@@ -41,13 +41,13 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
         }
         let mut changes = Vec::new();
         for path in &event.paths {
-            if path.starts_with(&themes) {
+            if let Ok(relative) = path.strip_prefix(&themes) {
                 // Draft previews update continuously; their editor owns output polling.
-                if path.strip_prefix(&themes).ok().and_then(|relative| relative.components().next())
-                    .is_some_and(|child| child.as_os_str().to_string_lossy().starts_with(".draft-")) {
+                let child = relative.components().next().map(|child| child.as_os_str());
+                if child.is_some_and(|name| name.to_string_lossy().starts_with(".draft-")) {
                     continue;
                 }
-                changes.push(Change::Themes);
+                changes.push(Change::Theme(child.map_or_else(|| themes.clone(), |name| themes.join(name))));
             } else if let Some((id, _)) = files.iter().find(|(_, n)| Some(n.as_os_str()) == path.file_name()) {
                 changes.push(Change::Doc(*id));
             }
@@ -80,6 +80,5 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
     if themes_dir.is_dir() {
         watcher.watch(&themes_dir, notify::RecursiveMode::Recursive)?;
     }
-    let _ = Path::new("");
     Ok(Watch { _watcher: watcher })
 }

@@ -3,7 +3,7 @@
 
 use crate::panel::tokens::radius;
 use glaze_ui::controls::{Align, Behavior, Font, Glyph, ScrollArea, Target, key};
-use glaze_ui::{Chrome, DisplayList, Point, Rect, Role};
+use glaze_ui::{Chrome, DisplayList, Rect, Role};
 use serde_json::Value;
 
 use crate::actions::{Action, Bar};
@@ -110,52 +110,89 @@ pub struct Regions {
     pub rail: bool,
 }
 
-/// Pages with a picture beside them: the wallpaper editor's canvas, and app windows in your
-/// look. What is on the desktop is edited on the desktop itself (edit mode), and the desktop
-/// menu previews itself on its page, so those are plain reading pages.
+/// Pages with a live interactive workbench canvas beside the right inspector.
 pub fn has_stage(page: Page) -> bool {
-    matches!(page, Page::Windows | Page::Create | Page::Effects | Page::Shader)
+    matches!(
+        page,
+        Page::Root
+            | Page::Look
+            | Page::Windows
+            | Page::Widgets
+            | Page::Widget
+            | Page::Bars
+            | Page::Top
+            | Page::Dock
+            | Page::BarDesign
+            | Page::Module
+            | Page::AddModule
+            | Page::Panels
+            | Page::BarPanel
+            | Page::Create
+            | Page::Effects
+            | Page::Shader
+    )
 }
 
-/// Pages about what's on the desktop; they offer edit mode.
+/// Spatial desktop pages that also offer direct on-desktop arrangement mode.
 pub fn on_desktop(page: Page) -> bool {
-    matches!(page, Page::Root | Page::Look | Page::Widgets | Page::Widget | Page::Bars | Page::Top | Page::Dock | Page::Module | Page::BarDesign)
+    matches!(
+        page,
+        Page::Widgets | Page::Widget | Page::Bars | Page::Top | Page::Dock | Page::Module
+    )
+}
+
+/// Settings pages share a left section rail inside the main workspace.
+pub fn is_settings(page: Page) -> bool {
+    page == Page::Settings || SETTINGS.contains(&page)
+}
+
+fn settings_rail_width(app: &App) -> f32 {
+    if (app.size.0 as f32) < app.px(1100.0) {
+        app.px(180.0)
+    } else {
+        app.px(200.0)
+    }
 }
 
 /// How wide a page's column may grow: rows stay close to their values, two-column settings
-/// keep both columns readable, and wide pages (a grid with details) take the window.
+/// keep both columns readable, and wide pages (master-detail) take the full split pane.
 fn reading_width(app: &App, page: Page) -> f32 {
     if wide(page) {
         f32::MAX
-    } else if SETTINGS.contains(&page) && page != Page::DesktopMenu {
-        app.px(1024.0)
+    } else if is_settings(page) && page != Page::DesktopMenu {
+        app.px(1020.0)
     } else {
         app.px(920.0)
     }
 }
 
-/// Where a page's column sits in `area` (x and width): at the left gutter, or centered once
-/// the window has room to spare.
+/// Where a page's column sits in `area` (x and width): left-aligned beside the Settings rail,
+/// or gently centered on wide single-column reading pages.
 pub fn column(app: &App, area: Rect, page: Page) -> (f32, f32) {
-    let room = area.width() - app.px(32.0);
+    let pad = if is_settings(page) { app.px(24.0) } else { app.px(16.0) };
+    let room = (area.width() - pad * 2.0).max(1.0);
     let width = room.min(reading_width(app, page));
-    let spare = if area.width() > app.px(1200.0) { (room - width) / 2.0 } else { 0.0 };
-    (area.left + app.px(16.0) + spare, width)
+    let spare = if !is_settings(page) && !has_stage(page) && area.width() > app.px(1200.0) {
+        (room - width) / 2.0
+    } else {
+        0.0
+    };
+    (area.left + pad + spare, width)
 }
 
-/// Pages that use the whole width: a grid with a details pane beside it.
+/// Master-detail pages: list or grid at left, selected item's details pane at right.
 fn wide(page: Page) -> bool {
-    page == Page::Wallpapers
+    matches!(page, Page::Wallpapers | Page::Connections)
 }
 
-/// The details pane beside a wide page's grid.
+/// The details pane beside a master-detail page's list or grid.
 pub fn detail_width(app: &App, area: Rect) -> f32 {
-    (area.width() * 0.32).clamp(app.px(340.0), app.px(460.0))
+    (area.width() * 0.36).clamp(app.px(340.0), app.px(480.0))
 }
 
 pub fn inspector_width(app: &App) -> f32 {
-    // Give larger displays a useful editor without taking over the desktop preview.
-    let default = (app.size.0 as f32 / app.scale * 0.30).clamp(340.0, 640.0);
+    // Keep the inspector crisp and scannable so the live stage gets generous workspace room.
+    let default = (app.size.0 as f32 / app.scale * 0.30).clamp(340.0, 440.0);
     let width = app.panel.as_ref().and_then(|s| s.window.inspector_drag)
         .or_else(|| app.get(DocId::Studio, INSPECTOR_SETTING).and_then(Value::as_f64).map(|v| v as f32))
         .filter(|width| width.is_finite()).unwrap_or(default);
@@ -167,16 +204,12 @@ pub fn regions(app: &App) -> Regions {
     let (w, h) = (app.size.0 as f32, app.size.1 as f32);
     let side = app.px(sidebar_width(app));
     let rail = side < app.px(180.0);
-    let main = Rect::new(
-        side,
-        app.px(8.0),
-        w - side - app.px(8.0),
-        h - app.px(8.0),
-    );
-    let bar = Rect::new(side, main.top, main.width(), app.px(48.0));
-    let strip = tabs(crate::panel::current_page(app)).map_or(0.0, |_| app.px(TAB_STRIP));
+    let main = Rect::new(side, 0.0, w - side, h);
+    let bar = Rect::new(side, 0.0, main.width(), app.px(48.0));
+    let page = crate::panel::current_page(app);
+    let strip = tabs(page).map_or(0.0, |_| app.px(TAB_STRIP));
     let body = Rect::new(side, bar.bottom + strip, main.width(), h - bar.bottom - strip);
-    let staged = has_stage(crate::panel::current_page(app));
+    let staged = has_stage(page);
     let inspector = staged.then(|| {
         Rect::new(
             main.right - inspector_width(app),
@@ -187,9 +220,9 @@ pub fn regions(app: &App) -> Regions {
     });
     let stage = inspector.map(|inspector| {
         Rect::new(
-            side + app.px(16.0),
+            side + app.px(18.0),
             body.top + app.px(16.0),
-            inspector.left - side - app.px(32.0),
+            inspector.left - side - app.px(36.0),
             body.height() - app.px(32.0),
         )
     });
@@ -204,19 +237,29 @@ pub fn regions(app: &App) -> Regions {
     }
 }
 
-/// The page host: a responsive inspector, or a centered reading area for settings.
+/// The page host: a responsive right inspector, the right pane beside Settings' section rail,
+/// or a full-width reading/master-detail area.
 pub fn content_regions(app: &App) -> (Rect, Option<Rect>) {
     let r = regions(app);
+    let page = crate::panel::current_page(app);
     let content = r.inspector.unwrap_or_else(|| {
-        // The page spans the body so its scrollbar sits at the window's edge; its column is
-        // placed inside it (see [`column`]).
-        let width = r.body.width() - app.px(32.0);
-        Rect::new(
-            r.body.left + app.px(16.0),
-            r.body.top + app.px(16.0),
-            width,
-            r.body.height() - app.px(16.0),
-        )
+        if is_settings(page) {
+            let rail = settings_rail_width(app);
+            Rect::new(
+                r.body.left + rail,
+                r.body.top,
+                (r.body.width() - rail).max(1.0),
+                r.body.height(),
+            )
+        } else {
+            let width = r.body.width() - app.px(32.0);
+            Rect::new(
+                r.body.left + app.px(16.0),
+                r.body.top + app.px(12.0),
+                width,
+                r.body.height() - app.px(12.0),
+            )
+        }
     });
     (content, r.stage)
 }
@@ -247,18 +290,9 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         p.chrome,
     );
     b.fill(r.sidebar, 0.0, p.chrome);
-    b.fill(r.main, app.px(radius::CARD), p.bg);
-    // Only the top edge is rounded; the sheet continues to the window's bottom.
-    b.fill(
-        Rect::new(
-            r.main.left,
-            r.main.top + app.px(radius::CARD),
-            r.main.width(),
-            r.main.height() - app.px(radius::CARD),
-        ),
-        0.0,
-        p.bg,
-    );
+    b.fill(r.main, 0.0, p.bg);
+    // Crisp 1px structural divider between sidebar and main workspace.
+    b.vline(r.sidebar.right - 1.0, 0.0, r.sidebar.bottom, p.line);
     sidebar(app, &mut b, r);
     let mut chrome = vec![
         (r.bar, Chrome::Caption),
@@ -269,31 +303,66 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     ];
     page_bar(app, &mut b, r, &mut chrome);
     if let Some((list, open)) = tabs(page) {
-        // The tabs start where the page's column does.
-        let start = if r.stage.is_none() { column(app, host, page).0 - app.px(12.0) } else { r.bar.left + app.px(8.0) };
-        tab_strip(&mut b, Rect::new(r.bar.left, r.bar.bottom, r.bar.width(), r.body.top - r.bar.bottom), start, list, open);
+        let start = r.bar.left + app.px(16.0);
+        tab_strip(
+            &mut b,
+            Rect::new(r.bar.left, r.bar.bottom, r.bar.width(), r.body.top - r.bar.bottom),
+            start,
+            list,
+            open,
+        );
+    } else {
+        b.hline(r.bar.left, r.bar.right, r.bar.bottom - 1.0, p.line);
     }
     let mut focus_regions = vec![r.sidebar, r.bar];
     if let Some(viewport) = r.stage {
-        b.scroll(key("window-stage"), viewport, 0.0, Action::None, |b, _| {
-            if crate::builder::stage(app, b, viewport) { return viewport.bottom; }
-            // App windows in your look.
-            crate::panel::specimens::window_stage(app, b, viewport);
-            b.hit(key("window-look-preview"), viewport, Role::Image, "Windows look preview", Action::None, Behavior::Click);
-            viewport.bottom
+        let before = b.targets.len();
+        let stage_key = key("window-stage");
+        b.scroll(stage_key, viewport, app.nav.scroll(stage_key), Action::None, |b, top| {
+            let shifted = Rect::new(
+                viewport.left,
+                top,
+                viewport.width(),
+                viewport.height(),
+            );
+            crate::panel::workbench::stage(app, b, shifted, page)
         });
-        focus_regions.push(viewport);
+        if b.targets.len() > before {
+            focus_regions.push(viewport);
+        }
     }
     if let Some(inspector) = r.inspector {
         b.fill(inspector, 0.0, p.bg);
+        b.vline(inspector.left, inspector.top, inspector.bottom, p.line);
     }
-    if wide(page) {
-        // Grid, then the selected item's details in a pane at the right.
+    if is_settings(page) {
+        let rail_w = settings_rail_width(app);
+        let rail_rect = Rect::new(r.body.left, r.body.top, rail_w, r.body.height());
+        settings_rail(&mut b, rail_rect, if page == Page::Settings { Page::General } else { page });
+        focus_regions.push(rail_rect);
+        crate::panel::content(app, &mut b, host, page);
+    } else if wide(page) {
+        // Master-detail split: list/grid on the left, live details pane on the right.
         let detail = detail_width(app, host);
-        let list = Rect::new(host.left, host.top, host.width() - detail - b.px(16.0), host.height());
+        let list = Rect::new(
+            host.left,
+            host.top,
+            (host.width() - detail - b.px(16.0)).max(1.0),
+            host.height(),
+        );
         crate::panel::content(app, &mut b, list, page);
-        let pane = Rect::new(list.right + b.px(16.0), host.top + b.px(16.0), detail, host.height() - b.px(32.0));
-        crate::panel::pane(app, &mut b, pane, Page::Wallpaper);
+        let pane = Rect::new(
+            list.right + b.px(16.0),
+            host.top + b.px(8.0),
+            detail,
+            (host.height() - b.px(24.0)).max(1.0),
+        );
+        let detail_page = if page == Page::Connections {
+            Page::Connection
+        } else {
+            Page::Wallpaper
+        };
+        crate::panel::pane(app, &mut b, pane, detail_page);
     } else {
         crate::panel::content(app, &mut b, host, page);
     }
@@ -301,7 +370,11 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         let handle = Rect::new(inspector.left - b.px(4.0), inspector.top, b.px(8.0), inspector.height());
         let k = key("inspector-resize");
         if b.hovered(k) || app.panel.as_ref().unwrap().window.inspector_drag.is_some() {
-            b.fill(Rect::new(inspector.left, inspector.top + b.px(16.0), b.px(1.0), inspector.height() - b.px(32.0)), 0.0, p.edge);
+            b.fill(
+                Rect::new(inspector.left, inspector.top, b.px(2.0), inspector.height()),
+                0.0,
+                p.edge,
+            );
         }
         b.hit(k, handle, Role::Button, "Resize inspector", Action::Panel(Command::ResizeInspector), Behavior::Drag);
     }
@@ -421,7 +494,8 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
         b.text_at(mark.right + b.px(8.0), b.px(14.0), "Studio", &font, p.ink1);
     }
     let search = Rect::new(x, b.px(52.0), width, b.px(32.0));
-    b.fill(search, b.control_radius(search), p.well);
+    b.fill(search, b.control_radius(search), p.panel);
+    b.stroke(search, b.control_radius(search), b.px(1.0), p.line);
     b.icon(
         Rect::new(x + b.px(8.0), search.top, b.px(20.0), search.height()),
         glyph::SEARCH,
@@ -503,7 +577,44 @@ pub fn tabbed(page: Page) -> bool {
 
 /// Sibling pages shown as tabs under the page bar, and the one that is open.
 fn tabs(page: Page) -> Option<(&'static [(Page, &'static str)], Page)> {
-    const SETTINGS_TABS: [(Page, &str); 6] = [
+    const LOOK_TABS: [(Page, &str); 2] = [(Page::Look, "Desktop"), (Page::Windows, "Windows")];
+    if matches!(page, Page::Look | Page::Windows) {
+        Some((&LOOK_TABS, page))
+    } else {
+        None
+    }
+}
+
+/// The tab strip under the page bar (Look: Desktop | Windows).
+fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Page) {
+    let font = b.font(Font::Body);
+    let mut x = start;
+    let h = b.px(30.0);
+    let y = rect.top + (rect.height() - h) / 2.0;
+    let rad = b.px(radius::CONTROL);
+    for (page, label) in tabs {
+        let w = b.measure(label, &font).0 + b.px(24.0);
+        let r = Rect::new(x, y, w, h);
+        let k = key(("page-tab", *page));
+        let on = *page == open;
+        if on {
+            b.fill(r, rad, b.p.selected);
+            b.stroke(r, rad, b.px(1.0), b.p.edge);
+        } else {
+            b.wash(k, r, rad);
+        }
+        let style = crate::panel::controls::font(b, 13.0, if on { 600 } else { 500 });
+        b.text_in(r, label, &style, if on || b.hovered(k) { b.p.ink1 } else { b.p.ink3 }, Align::Center);
+        b.hit_checked(k, r, Role::Tab, label, Some(on), Action::Panel(Command::Open(*page)), Behavior::Click);
+        b.focus_ring(k, r, rad);
+        x = r.right + b.px(6.0);
+    }
+    b.hline(rect.left, rect.right, rect.bottom - 1.0, b.p.line);
+}
+
+/// Left Settings section rail inside Settings' main area.
+fn settings_rail(b: &mut B, rect: Rect, open: Page) {
+    const ITEMS: [(Page, &str); 6] = [
         (Page::General, "General"),
         (Page::Performance, "Performance"),
         (Page::DesktopMenu, "Desktop menu"),
@@ -511,40 +622,52 @@ fn tabs(page: Page) -> Option<(&'static [(Page, &'static str)], Page)> {
         (Page::Troubleshoot, "Troubleshoot"),
         (Page::About, "About"),
     ];
-    const LOOK_TABS: [(Page, &str); 2] = [(Page::Look, "Desktop"), (Page::Windows, "Windows")];
-    let open = if page == Page::Settings { Page::General } else { page };
-    if SETTINGS_TABS.iter().any(|(p, _)| *p == open) {
-        Some((&SETTINGS_TABS, open))
-    } else if matches!(page, Page::Look | Page::Windows) {
-        Some((&LOOK_TABS, page))
-    } else {
-        None
-    }
-}
-
-/// The tab strip under the page bar.
-fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Page) {
-    let font = b.font(Font::Body);
-    let mut x = start;
-    let h = b.px(30.0);
-    let y = rect.top + (rect.height() - h) / 2.0;
-    for (page, label) in tabs {
-        let w = b.measure(label, &font).0 + b.px(26.0);
-        let r = Rect::new(x, y, w, h);
-        let k = key(("page-tab", *page));
-        let on = *page == open;
+    let p = *b.p;
+    b.fill(rect, 0.0, p.well);
+    b.vline(rect.right - 1.0, rect.top, rect.bottom, p.line);
+    let pad = b.px(10.0);
+    let row_h = b.px(34.0 * b.t.text_scale);
+    let mut y = rect.top + b.px(14.0);
+    let w = rect.width() - pad * 2.0;
+    let rad = b.px(radius::CONTROL);
+    for (page, label) in ITEMS {
+        let r = Rect::new(rect.left + pad, y, w, row_h);
+        let k = key(("settings-rail", page));
+        let on = page == open;
         if on {
-            b.fill(r, h / 2.0, b.p.selected);
+            b.fill(r, rad, p.selected);
+            b.fill(
+                Rect::new(r.left, r.top + b.px(7.0), b.px(3.0), r.height() - b.px(14.0)),
+                b.px(1.5),
+                p.ink1,
+            );
         } else {
-            b.wash(k, r, h / 2.0);
+            b.wash(k, r, rad);
         }
+        let icon = match page {
+            Page::General => glyph::SLIDERS,
+            Page::Performance => glyph::GAUGE,
+            Page::DesktopMenu => glyph::NOTES,
+            Page::Keyboard => glyph::KEYBOARD,
+            Page::Troubleshoot => glyph::WRENCH,
+            Page::About => glyph::INFO,
+            _ => glyph::SETTINGS,
+        };
+        let ink = if on || b.hovered(k) { p.ink1 } else { p.ink2 };
+        let icon_ink = if on || b.hovered(k) { p.ink1 } else { p.ink3 };
+        b.icon(Rect::new(r.left + b.px(10.0), r.top, b.px(16.0), r.height()), icon, 14.0, icon_ink);
         let style = crate::panel::controls::font(b, 13.0, if on { 600 } else { 500 });
-        b.text_in(r, label, &style, if on || b.hovered(k) { b.p.ink1 } else { b.p.ink3 }, Align::Center);
-        b.hit_checked(k, r, Role::Tab, label, Some(on), Action::Panel(Command::Open(*page)), Behavior::Click);
-        b.focus_ring(k, r, h / 2.0);
-        x = r.right + b.px(4.0);
+        b.text_in(
+            Rect::new(r.left + b.px(34.0), r.top, (r.width() - b.px(40.0)).max(0.0), r.height()),
+            label,
+            &style,
+            ink,
+            Align::Start,
+        );
+        b.hit_checked(k, r, Role::Tab, label, Some(on), Action::Panel(Command::Open(page)), Behavior::Click);
+        b.focus_ring(k, r, rad);
+        y += row_h + b.px(2.0);
     }
-    b.hline(rect.left + b.px(16.0), rect.right - b.px(16.0), rect.bottom - 1.0, b.p.line);
 }
 
 fn nav_item(app: &App, b: &mut B, rect: Rect, page: Page, rail: bool) {
@@ -553,6 +676,13 @@ fn nav_item(app: &App, b: &mut B, rect: Rect, page: Page, rail: bool) {
     let k = key(("nav-page", page));
     if current {
         b.fill(rect, b.control_radius(rect), p.selected);
+        if !rail {
+            b.fill(
+                Rect::new(rect.left, rect.top + b.px(7.0), b.px(3.0), rect.height() - b.px(14.0)),
+                b.px(1.5),
+                p.ink1,
+            );
+        }
     } else {
         b.wash(k, rect, b.control_radius(rect));
     }
@@ -635,10 +765,13 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
         .library
         .active()
         .map_or("No wallpaper", |i| app.library.items[i].name.as_str());
-    b.fill(rect, b.px(radius::MEDIUM), if health.attention { p.selected } else { p.fill });
-    if health.attention {
-        b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), p.ink1);
-    }
+    b.fill(rect, b.px(radius::MEDIUM), if health.attention { p.selected } else { p.panel });
+    let border = match health.state {
+        "Playing" => p.line,
+        "Paused" => crate::panel::tokens::status_warn(p.dark).with_alpha(0.6),
+        _ => crate::panel::tokens::status_err(p.dark).with_alpha(0.7),
+    };
+    b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), border);
     let button_rect = Rect::new(
         rect.right - b.px(34.0),
         rect.top + (rect.height() - b.px(28.0)) / 2.0,
@@ -646,13 +779,19 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
         b.px(28.0),
     );
     if !rail {
-        let mark = Rect::new(rect.left + b.px(12.0), rect.top, b.px(10.0), rect.height());
-        match health.state {
-            "Playing" => b.dot(Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0), true),
-            "Paused" => b.icon(mark, glyph::PAUSE, 10.0, p.ink1),
-            "Glaze is off" => b.dot(Point::new(mark.left + b.px(4.0), mark.top + mark.height() / 2.0), false),
-            _ => b.icon(mark, glyph::ALERT, 11.0, p.ink1),
-        }
+        let dot_size = b.px(8.0);
+        let dot_rect = Rect::new(
+            rect.left + b.px(12.0),
+            rect.top + (rect.height() - dot_size) / 2.0,
+            dot_size,
+            dot_size,
+        );
+        let dot_color = match health.state {
+            "Playing" => crate::panel::tokens::status_ok(p.dark),
+            "Paused" => crate::panel::tokens::status_warn(p.dark),
+            _ => crate::panel::tokens::status_err(p.dark),
+        };
+        b.fill(dot_rect, dot_size / 2.0, dot_color);
         let strong = b.font(Font::Heading);
         let caption = b.font(Font::Caption);
         let tw = button_rect.left - rect.left - b.px(34.0);
@@ -759,6 +898,13 @@ fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) 
             Action::Panel(Command::Open(Page::History)),
         ),
         (
+            "window-peek",
+            glyph::EYE,
+            "Hold to peek (Ctrl+D)",
+            app.system.running(),
+            Action::Panel(Command::Peek),
+        ),
+        (
             "redo",
             glyph::REDO,
             "Redo (Ctrl+Y)",
@@ -783,6 +929,12 @@ fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) 
             enabled,
             action,
         );
+        if id == "window-peek"
+            && enabled
+            && let Some(target) = b.targets.last_mut()
+        {
+            target.behavior = Behavior::Drag;
+        }
     }
     let page = crate::panel::current_page(app);
     // Paused, off or a stopped part: said on every page, with its fix one click away.
@@ -793,12 +945,12 @@ fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) 
         right -= w + b.px(10.0);
         crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), &label, Some(glyph::ALERT), true, true, health.action);
     }
-    // What's on the desktop is edited on the desktop itself.
+    // Spatial desktop pages offer optional on-desktop arrangement without dominating every toolbar.
     if on_desktop(page) {
-        let label = "Edit on desktop";
-        let w = b.measure(label, &b.font(Font::Body)).0 + b.px(28.0);
+        let label = "Arrange on desktop";
+        let w = b.measure(label, &b.font(Font::Body)).0 + b.px(24.0);
         right -= w + b.px(10.0);
-        crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), label, None, !health.attention || page == Page::Root, true, Action::Panel(Command::EditDesktop(true)));
+        crate::panel::controls::button(b, Rect::new(right, y, w, b.px(28.0)), label, None, false, true, Action::Panel(Command::EditDesktop(true)));
     }
     let status = crate::panel::save_status(app, page);
     let caption = b.font(Font::Caption);

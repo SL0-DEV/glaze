@@ -56,7 +56,7 @@ impl Stamp {
         }
     }
     pub fn zone(self, zone: &str) -> Option<Self> {
-        let cal = windows::Globalization::Calendar::new().ok()?;
+        let cal = new_calendar()?;
         cal.ChangeTimeZone(&windows::core::HSTRING::from(zone))
             .ok()?;
         cal.SetDateTime(windows::Foundation::DateTime {
@@ -97,6 +97,20 @@ impl Stamp {
     pub fn midnight_after(self) -> i64 {
         local_epoch(self.date.add_days(1), 0, 0).unwrap_or(self.ms + 86_400_000)
     }
+}
+
+/// Activates `Windows.Globalization.Calendar` from a fresh activation factory instead of
+/// `Calendar::new()`, avoiding `windows-core`'s static `FactoryCache` (whose forgotten raw
+/// pointer dangles if COM tears down between threads or `CoFreeUnusedLibrariesEx` unloads
+/// `Windows.Globalization.dll`).
+pub(crate) fn new_calendar() -> Option<windows::Globalization::Calendar> {
+    use windows::Win32::System::WinRT::IActivationFactory;
+    use windows_core::Interface;
+    let factory: IActivationFactory =
+        windows_core::factory::<windows::Globalization::Calendar, IActivationFactory>().ok()?;
+    // SAFETY: `IActivationFactory::ActivateInstance` returns an `IInspectable` implementing `Calendar`.
+    let inspectable = unsafe { factory.ActivateInstance().ok()? };
+    inspectable.cast().ok()
 }
 
 /// Windows' user locale, including localized weekday/month names and day-period words.

@@ -143,6 +143,9 @@ impl Service {
         let _ = self.jobs.send((ticket, path));
         ticket
     }
+    pub fn cancel(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::Relaxed) + 1
+    }
 }
 impl Drop for Service {
     fn drop(&mut self) {

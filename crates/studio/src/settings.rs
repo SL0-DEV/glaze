@@ -403,6 +403,17 @@ pub static SETTINGS: &[Setting] = &[
     )
     .words("games fullscreen"),
     ch(
+        "during_games",
+        "During games",
+        "Choose whether uncovered screens keep animating while a game runs",
+        C,
+        "/engine/during_games",
+        &[(r#""pause""#, "Pause"), (r#""keep""#, "Keep playing")],
+        r#""pause""#,
+        PERF,
+    )
+    .words("games wallpaper animation power"),
+    ch(
         "save_power",
         "Save power",
         "Fewer animations and no blur on every surface",

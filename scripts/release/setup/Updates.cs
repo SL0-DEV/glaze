@@ -33,17 +33,18 @@ namespace Glaze {
         // Published pre-releases are the distribution channel for 0.x builds.
         internal static Version Latest(string json, Version installed) {
             var releases = new JavaScriptSerializer().Deserialize<Release[]>(json);
+            if (releases == null) return installed;
             Version newest = installed;
             foreach (var release in releases) {
                 Version v;
-                if (release.draft || release.assets == null || string.IsNullOrEmpty(release.tag_name)
-                    || !Version.TryParse(release.tag_name.Substring(1), out v)
+                if (release == null || release.draft || release.assets == null || string.IsNullOrEmpty(release.tag_name)
+                    || release.tag_name[0] != 'v' || !Version.TryParse(release.tag_name.Substring(1), out v)
                     || v.Build < 0 || v.Revision >= 0 || "v" + v != release.tag_name || v <= newest
                     || (installed.Major != 0 && release.prerelease)) continue;
                 string name = Filename(v);
                 bool setup = false, signature = false;
                 foreach (Asset a in release.assets) {
-                    if (a.state != "uploaded" || a.size <= 0) continue;
+                    if (a == null || a.state != "uploaded" || a.size <= 0) continue;
                     if (a.name == name && a.size <= MaxSetupBytes) setup = true;
                     if (a.name == name + ".sig" && a.size <= 2048) signature = true;
                 }
@@ -54,14 +55,17 @@ namespace Glaze {
 
         // The trusted public certificate ships in the installed helper, never in the feed.
         internal static bool Verify(Stream file, Version v, byte[] signature) {
-            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("publisher.cer"))
-            using (var reader = new BinaryReader(data))
-            using (var cert = new X509Certificate2(reader.ReadBytes((int)data.Length)))
-            using (var key = cert.GetRSAPublicKey())
-            using (var sha = SHA256.Create()) {
-                string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
-                var message = Encoding.ASCII.GetBytes(Filename(v) + "\n" + hash);
-                return key.VerifyData(message, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            if (file == null || v == null || signature == null || signature.Length == 0) return false;
+            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("publisher.cer")) {
+                if (data == null) return false;
+                using (var reader = new BinaryReader(data))
+                using (var cert = new X509Certificate2(reader.ReadBytes((int)data.Length)))
+                using (var key = cert.GetRSAPublicKey())
+                using (var sha = SHA256.Create()) {
+                    string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+                    var message = Encoding.ASCII.GetBytes(Filename(v) + "\n" + hash);
+                    return key.VerifyData(message, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
             }
         }
 
@@ -112,7 +116,9 @@ namespace Glaze {
                 window.Stage("Download complete", "Setup will ask you to confirm before updating.", "", "Done", null);
                 window.Close();
             } finally {
-                if (File.Exists(partial)) File.Delete(partial);
+                try { if (File.Exists(partial)) File.Delete(partial); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -123,24 +129,28 @@ namespace Glaze {
             bool owner;
             using (var gate = new Mutex(true, @"Local\Glaze.Update.Check", out owner)) {
                 if (!owner) return checkOnly ? 2 : 0;
-                var current = new Version(SetupWindow.VersionName);
-                Version newest;
-                using (var client = Client(2 * 1024 * 1024)) {
-                    newest = Latest(client.GetStringAsync(Feed).GetAwaiter().GetResult(), current);
+                try {
+                    var current = new Version(SetupWindow.VersionName);
+                    Version newest;
+                    using (var client = Client(2 * 1024 * 1024)) {
+                        newest = Latest(client.GetStringAsync(Feed).GetAwaiter().GetResult(), current);
+                    }
+                    if (checkOnly) return 0;
+                    window.Text = "Glaze updates";
+                    if (newest == current) {
+                        if (background) return 0;
+                        window.Stage("You're up to date", "You have the latest available build of Glaze.", "Checked GitHub Releases.", "Done", null);
+                    } else {
+                        window.Stage("Glaze " + newest + " is available",
+                            "Download the new Windows installer from GitHub? You can review the update before Glaze restarts.",
+                            "Installed version " + current + "     /     " + (current.Major == 0 ? "Includes pre-releases" : "Stable releases"),
+                            "Download", () => Download(window, newest));
+                    }
+                    Application.Run(window);
+                    return 0;
+                } finally {
+                    gate.ReleaseMutex();
                 }
-                if (checkOnly) return 0;
-                window.Text = "Glaze updates";
-                if (newest == current) {
-                    if (background) return 0;
-                    window.Stage("You're up to date", "You have the latest available build of Glaze.", "Checked GitHub Releases.", "Done", null);
-                } else {
-                    window.Stage("Glaze " + newest + " is available",
-                        "Download the new Windows installer from GitHub? You can review the update before Glaze restarts.",
-                        "Installed version " + current + "     /     " + (current.Major == 0 ? "Includes pre-releases" : "Stable releases"),
-                        "Download", () => Download(window, newest));
-                }
-                Application.Run(window);
-                return 0;
             }
         }
     }

@@ -99,9 +99,6 @@ unsafe extern "system" fn subclass(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_SIZE) {
-        geometry_changed(GeometryChange::Window);
-    }
     if matches!(
         msg,
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
@@ -158,7 +155,12 @@ unsafe extern "system" fn subclass(
         return LRESULT(1);
     }
     // SAFETY: the original HWND message and parameters are forwarded unchanged to the next procedure.
-    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+    let result = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+    // Run after DefSubclassProc so corner preference and WM_SIZE/WM_MOVE settle once per change.
+    if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW) {
+        geometry_changed(GeometryChange::Window);
+    }
+    result
 }
 
 /// CF_UNICODETEXT, with ownership transferred only after SetClipboardData succeeds.

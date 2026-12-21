@@ -109,6 +109,7 @@ pub struct Field {
 
 /// Messages from Studio's worker threads and the file watcher.
 pub enum Msg {
+    HistoryFailed(u64),
     DesktopRestored(Result<crate::system::RestoreResult, String>),
     PluginPrepared(Result<glaze_widgets::plugin_manager::Package, String>),
     PluginInstalled(Result<String, String>),
@@ -146,6 +147,7 @@ pub struct App {
     pub pending_reveal: Option<&'static str>,
     /// A drag on a value Studio writes only at the end (a wallpaper's own file).
     pub pending_value: Option<(Edit, Value)>,
+    slider_preview_due: Option<Instant>,
     /// Where setting rows were drawn this frame (moved into `frame` after it).
     pub anchors: RefCell<HashMap<&'static str, (Key, f32)>>,
     pub field: Option<Field>,
@@ -263,6 +265,7 @@ impl App {
             flash: None,
             pending_reveal: None,
             pending_value: None,
+            slider_preview_due: None,
             anchors: RefCell::new(HashMap::new()),
             field: None,
             texts: HashMap::new(),
@@ -500,7 +503,11 @@ impl App {
     }
 
     fn release(&mut self, p: Point) {
-        if self.drag.is_some() {
+        if let Some(drag) = self.drag.clone() {
+            // The up event can be ahead of the last coalesced move.
+            if matches!(drag, Drag::Slider { .. }) {
+                self.drag_to(drag, p);
+            }
             self.end_drag();
             return;
         }
@@ -608,6 +615,7 @@ impl App {
     }
 
     fn end_drag(&mut self) {
+        self.slider_preview_due = None;
         let drag = self.drag.take();
         let history_label = match &drag {
             Some(Drag::Slider { edit, .. }) => Some(edit.label.to_string()),
@@ -1113,7 +1121,14 @@ impl App {
             ops.extend(crate::look::projection_after(&self.docs, &ops));
         }
         match self.docs.live(&ops) {
-            Ok(()) => self.dirty = true,
+            Ok(()) => {
+                self.dirty = true;
+                // Draw every move locally. Bound desktop reloads and coalesce input
+                // while retaining the final pointer position for the release commit.
+                if !self.fixture {
+                    self.slider_preview_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(125));
+                }
+            }
             Err(e) => self.alert(format!("{e:#}")),
         }
     }
@@ -1161,15 +1176,34 @@ impl App {
         self.dirty = true;
     }
 
+    fn refresh_themes(&mut self, dirs: &[std::path::PathBuf]) {
+        let selected = self.nav.wallpaper.and_then(|i| self.library.items.get(i)).map(|w| w.dir.clone());
+        for dir in dirs {
+            let Some(key) = self.library.refresh_user(dir) else {
+                self.library = Library::scan(theme_name(&self.docs).as_deref());
+                if let Some(panel) = &self.panel {
+                    *panel.theme_data.borrow_mut() = Default::default();
+                }
+                break;
+            };
+            if let Some(panel) = &self.panel {
+                panel.theme_data.borrow_mut().invalidate(&key);
+            }
+        }
+        // A rename can move an entry past the one being edited.
+        self.nav.wallpaper = selected.and_then(|dir| self.library.items.iter().position(|w| w.dir == dir));
+    }
+
     /// What follows an edit: Studio's own look, the wallpapers' active state.
     fn after_edit(&mut self, docs: &[DocId]) {
-        let themes: Vec<_> = docs.iter().filter(|id| matches!(id, DocId::Theme(_)))
+        let mut themes: Vec<_> = docs.iter().filter(|id| matches!(id, DocId::Theme(_)))
             .filter_map(|id| self.docs.doc(*id).path.as_deref()?.parent().map(std::path::Path::to_path_buf))
             .collect();
         if !themes.is_empty() {
-            if let Some(panel) = &self.panel { *panel.theme_data.borrow_mut() = Default::default(); }
+            themes.sort();
+            themes.dedup();
+            self.refresh_themes(&themes);
             for dir in themes { crate::panel::theme_saved(self, &dir); }
-            self.library = Library::scan(theme_name(&self.docs).as_deref());
         }
         if docs.contains(&DocId::Plugins) { crate::panel::sync_connections(self); }
         if docs.contains(&DocId::Studio) {
@@ -1321,7 +1355,7 @@ impl App {
             _ => None,
         };
         let status = self.system.next_poll(self.watching_status());
-        [flash, toast, saved, status, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
+        [flash, toast, saved, status, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
     /// Live numbers only while someone can see them: Studio in front, on a page showing them.
@@ -1340,6 +1374,14 @@ impl App {
         crate::builder::tick(self);
         crate::view::tick(self);
         let now = Instant::now();
+        if self.slider_preview_due.is_some_and(|due| due <= now) {
+            self.slider_preview_due = None;
+            if matches!(self.drag, Some(Drag::Slider { .. }))
+                && let Err(error) = self.docs.preview_drag()
+            {
+                self.alert(format!("{error:#}"));
+            }
+        }
         if self.toast.as_ref().is_some_and(|t| t.until <= now) {
             self.toast = None;
             self.dirty = true;
@@ -1364,6 +1406,12 @@ impl App {
     /// A message from a worker or the watcher.
     pub fn message(&mut self, msg: Msg) {
         match msg {
+            Msg::HistoryFailed(revision) => {
+                if let Some(panel) = &self.panel {
+                    panel.history.borrow_mut().save_failed(revision);
+                    self.dirty = true;
+                }
+            }
             Msg::DesktopRestored(result) => {
                 let summary = match &result {
                     Ok(result) => result.summary().to_owned(),
@@ -1390,19 +1438,22 @@ impl App {
                 self.dirty = true;
             }
             Msg::Files(changes) => {
+                let mut themes = Vec::new();
                 for change in changes {
                     match change {
                         crate::watch::Change::Doc(id) => {
                             if self.docs.reload(id) {
                                 self.after_edit(&[id]);
+                                self.dirty = true;
                             }
                         }
-                        crate::watch::Change::Themes => {
-                            self.library = Library::scan(theme_name(&self.docs).as_deref());
-                        }
+                        crate::watch::Change::Theme(dir) => themes.push(dir),
                     }
                 }
-                self.dirty = true;
+                if !themes.is_empty() {
+                    self.refresh_themes(&themes);
+                    self.dirty = true;
+                }
             }
             Msg::Image(loaded) => {
                 self.images.borrow_mut().arrived(loaded);

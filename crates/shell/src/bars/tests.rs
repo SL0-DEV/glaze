@@ -16,6 +16,43 @@ fn explorer_restart_filter_ignores_spurious_broadcasts_for_unchanged_taskbar() {
 }
 
 #[test]
+fn monitor_change_detection_catches_primary_role_swap_and_wanted_taskbar_tracks_durable_dock() {
+    let rect = |x| glaze_desktop::Rect {
+        x,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+    let a = Monitor {
+        device: r"\\.\DISPLAY1".into(),
+        rect: rect(0),
+        work: rect(0),
+        dpi: 96,
+        primary: true,
+    };
+    let b = Monitor {
+        device: r"\\.\DISPLAY2".into(),
+        rect: rect(2560),
+        work: rect(2560),
+        dpi: 96,
+        primary: false,
+    };
+    assert!(!monitors_changed(&[a.clone(), b.clone()], &[b.clone(), a.clone()]));
+    let mut swapped_a = a.clone();
+    swapped_a.primary = false;
+    let mut swapped_b = b.clone();
+    swapped_b.primary = true;
+    assert!(monitors_changed(&[a.clone(), b.clone()], &[swapped_a, swapped_b]));
+    assert!(monitors_changed(&[a.clone(), b.clone()], &[a.clone()]));
+
+    let config = BarsConfig::parse(r#"{"dock":{"enabled":true}}"#).unwrap();
+    assert_eq!(wanted_taskbar_for(&config, true, true).mode, TaskbarMode::Hide);
+    assert_eq!(wanted_taskbar_for(&config, false, false).mode, TaskbarMode::Keep);
+    let keep = BarsConfig::parse(r#"{"dock":{"enabled":true},"taskbar":{"mode":"keep"}}"#).unwrap();
+    assert_eq!(wanted_taskbar_for(&keep, true, true).mode, TaskbarMode::Keep);
+}
+
+#[test]
 fn fullscreen_keeps_dock_reveal_available_except_while_asleep_or_gaming() {
     assert!(!hidden_for_fullscreen(BarKind::Dock, false, true, false));
     assert!(hidden_for_fullscreen(BarKind::Top, false, true, false));

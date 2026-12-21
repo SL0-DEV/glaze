@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub(super) struct Drawing {
     pub ops: Arc<[glaze_ui::Op]>,
     pub size: (f32, f32),
+    /// Optional interactive hit targets mapped back to bar module slots (for live bar stages).
+    pub hits: Arc<[(Rect, String, crate::actions::Slot)]>,
 }
 
 pub(super) fn draw_picture(b: &mut B, drawing: &Drawing, target: Rect) {
@@ -1017,6 +1019,371 @@ fn windows_dark(app: &App) -> bool {
     }
 }
 
+/// Paint a single glass/solid material plate over the active wallpaper crop, then run `content`
+/// clipped inside the plate. Used by Look's live 1:1 specimen board.
+pub(crate) fn glass_plate(
+    app: &App,
+    b: &mut B,
+    backdrop_rect: Rect,
+    plate: Rect,
+    sample: MaterialSample,
+    wallpaper_override: Option<&crate::library::Wallpaper>,
+    content: impl FnOnce(&mut B, Rect),
+) {
+    let size = (
+        plate.width().round().max(1.0) as u32,
+        plate.height().round().max(1.0) as u32,
+    );
+    let full_size = (
+        backdrop_rect.width().round().max(1.0) as u32,
+        backdrop_rect.height().round().max(1.0) as u32,
+    );
+    let full = if let Some(wp) = wallpaper_override {
+        material_backdrop_from(app, full_size, wallpaper_image(app, wp))
+    } else {
+        material_backdrop(app, full_size)
+    };
+    let rel = Rect::new(
+        (plate.left - backdrop_rect.left).clamp(0.0, full.width as f32),
+        (plate.top - backdrop_rect.top).clamp(0.0, full.height as f32),
+        plate.width().min(full.width as f32),
+        plate.height().min(full.height as f32),
+    );
+    let cache_key = format!(
+        "glass-plate:{sample:?}:{}:{}:{:.0}x{:.0}@{:.0},{:.0}:{:p}",
+        desktop_dark(app),
+        b.s,
+        rel.width(),
+        rel.height(),
+        rel.left,
+        rel.top,
+        Arc::as_ptr(&full),
+    );
+    let radius = (sample.radius * b.s)
+        .min(plate.width() / 2.0)
+        .min(plate.height() / 2.0);
+    let image = cached_image(app, &cache_key).unwrap_or_else(|| {
+        let crop = area_crop(&full, rel, size);
+        let local = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        let painted = Arc::new(paint_material(&crop, sample, local, b.s, radius));
+        remember(app, cache_key, &painted);
+        painted
+    });
+    b.list.ops.push(glaze_ui::Op::RoundedImage {
+        rect: plate,
+        image,
+        opacity: 1.0,
+        source: None,
+        radius,
+    });
+    let start = b.list.ops.len();
+    content(b, plate);
+    let ops = b.list.ops.split_off(start);
+    b.list.ops.push(glaze_ui::Op::RoundedClipped {
+        rect: plate,
+        radius,
+        ops: ops.into(),
+    });
+}
+
+/// Interactive geometry returned by [`live_bars`].
+pub(crate) struct LiveBars {
+    pub top: Option<Rect>,
+    pub dock: Option<Rect>,
+    pub modules: Vec<(Rect, String, crate::actions::Slot)>,
+}
+
+/// Render the user's real live Top bar and/or Dock inside `rect` using the shell's exact
+/// layout and look tokens, returning clickable module hit boxes mapped to their `Slot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn live_bars(
+    app: &App,
+    b: &mut B,
+    rect: Rect,
+    raw: &serde_json::Value,
+    only: Option<crate::actions::Bar>,
+    reference_width: u32,
+    show_disabled: bool,
+) -> LiveBars {
+    use glaze_shell::preview::bars as shell;
+    use glaze_ui::{DisplayList, Op};
+    let mut specimen = raw.clone();
+    if let Some(bar) = only
+        && show_disabled
+    {
+        specimen[bar.key()]["enabled"] = true.into();
+    }
+    if only != Some(crate::actions::Bar::Top) {
+        let mut pins = specimen["dock"]["pinned"]
+            .take()
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if pins.is_empty() {
+            for index in 0..5 {
+                pins.push(serde_json::json!({
+                    "path": format!("preview:{index}"),
+                    "name": format!("Sample {index}")
+                }));
+            }
+        }
+        pins.truncate(8);
+        specimen["dock"]["pinned"] = pins.into();
+    }
+    let icon_stamp: Vec<_> = specimen
+        .pointer("/dock/pinned")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|_| only != Some(crate::actions::Bar::Top))
+        .filter_map(|pin| pin["path"].as_str())
+        .filter(|path| !path.starts_with("preview:"))
+        .map(|path| {
+            super::icons::image(app, path)
+                .as_ref()
+                .map_or(0, |image| Arc::as_ptr(image) as usize)
+        })
+        .collect();
+    let desktop = app.get(DocId::Config, "/look");
+    let wallpaper = app
+        .library
+        .active()
+        .map(|i| super::saving::theme_value(app, &app.library.items[i]));
+    let skin = wallpaper.as_ref().and_then(|value| value.get("bars"));
+    let identity = format!(
+        "live-bars:{specimen}:{desktop:?}:{skin:?}:{only:?}:{reference_width}:{show_disabled}:{:.0}x{:.0}:{}:",
+        rect.width(),
+        rect.height(),
+        desktop_dark(app)
+    );
+    let cache_key = format!("{identity}{icon_stamp:?}");
+    let mut top_rect = None;
+    let mut dock_rect = None;
+    let cached = super::choosers::drawing(app, &cache_key);
+    let drawing = cached.or_else(|| {
+        let mut config = glaze_bars::BarsConfig::parse(&specimen.to_string()).ok()?;
+        config.resolve(Vec::new);
+        let desktop = desktop
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let skin = skin
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let mut ui = super::measure::raster_ui(app)?;
+        ui.text.clear_cache();
+        let mut images = shell::Images::default();
+        let mut system = glaze_bars::accent::read();
+        system.scheme = if desktop_dark(app) {
+            glaze_bars::accent::Scheme::Dark
+        } else {
+            glaze_bars::accent::Scheme::Light
+        };
+        let model = shell::sample_model(
+            windows::Win32::Foundation::SYSTEMTIME {
+                wHour: 10,
+                wMinute: 42,
+                wYear: 2026,
+                wMonth: 11,
+                wDay: 6,
+                ..Default::default()
+            },
+            "Glaze Studio",
+        );
+        let raster_w = rect.width().round().max(1.0) as u32;
+        let raster_h = rect.height().round().max(1.0) as u32;
+        let scale = (raster_w as f32 / reference_width.max(1) as f32).clamp(0.35, b.s * 1.15);
+        let raster = (raster_w, raster_h);
+        let mut list = DisplayList::default();
+        let mut hits = Vec::new();
+        let mut collect_modules = |frame: &shell::Frame, dx: f32, dy: f32, bar: crate::actions::Bar| {
+            let zones: [(&'static str, &[glaze_bars::config::ModuleRef]); 3] = match bar {
+                crate::actions::Bar::Top => [
+                    ("left", &config.top.left),
+                    ("center", &config.top.center),
+                    ("right", &config.top.right),
+                ],
+                crate::actions::Bar::Dock => [
+                    ("left", &config.dock.left),
+                    ("center", &[]),
+                    ("right", &config.dock.right),
+                ],
+            };
+            let mut seen: std::collections::HashMap<(&'static str, usize), usize> =
+                std::collections::HashMap::new();
+            for (idx, target) in frame.targets.iter().enumerate() {
+                let shell::Target::Module(module_ref) = target else {
+                    continue;
+                };
+                let Some(hit) = frame
+                    .list
+                    .hits
+                    .iter()
+                    .find(|h| h.id as usize == idx + 1)
+                else {
+                    continue;
+                };
+                for &(zone_name, list_items) in &zones {
+                    if let Some(pos) = list_items
+                        .iter()
+                        .enumerate()
+                        .find(|(pos, item)| {
+                            *item == module_ref && !seen.contains_key(&(zone_name, *pos))
+                        })
+                        .map(|(pos, _)| pos)
+                    {
+                        seen.insert((zone_name, pos), idx);
+                        let slot = crate::actions::Slot {
+                            bar,
+                            list: zone_name,
+                            index: pos,
+                        };
+                        hits.push((hit.rect.offset(dx, dy), hit.label.to_string(), slot));
+                        break;
+                    }
+                }
+            }
+        };
+        let mut append = |mut frame: shell::Frame, x: f32, y: f32, tokens: &shell::Tokens, bar: crate::actions::Bar| {
+            real_pinned_icons(app, &mut frame);
+            collect_modules(&frame, x, y, bar);
+            for (shape, radius) in &frame.shapes {
+                let color = tokens.material.map_or(tokens.theme.color.surface, |m| {
+                    m.tint.with_alpha((1.0 - m.clarity).max(0.42))
+                });
+                list.ops.push(Op::Fill {
+                    rect: shape.offset(x, y),
+                    radius: *radius,
+                    color,
+                });
+                list.ops.push(Op::Stroke {
+                    rect: shape.offset(x, y),
+                    radius: *radius,
+                    width: 1.0,
+                    color: if desktop_dark(app) {
+                        Rgba::new(1.0, 1.0, 1.0, 0.14)
+                    } else {
+                        Rgba::new(0.0, 0.0, 0.0, 0.10)
+                    },
+                });
+            }
+            list.ops.extend(crate::stage::offset(&frame.list.ops, x, y));
+        };
+        if only != Some(crate::actions::Bar::Dock) && config.top.enabled {
+            let tokens = glaze_shell::look::settings::preview_bar(
+                &desktop, &skin, &config, false, &system, &ui.text,
+            );
+            let frame = shell::top(
+                raster.0,
+                &config,
+                &model,
+                &tokens,
+                scale,
+                &mut ui,
+                &mut images,
+                None,
+            );
+            let y = if only == Some(crate::actions::Bar::Top) && raster.1 > frame.size.1 * 2 {
+                (6.0 * scale).round()
+            } else {
+                0.0
+            };
+            append(frame, 0.0, y, &tokens, crate::actions::Bar::Top);
+        }
+        if only != Some(crate::actions::Bar::Top) && config.dock.enabled {
+            let tokens = glaze_shell::look::settings::preview_bar(
+                &desktop, &skin, &config, true, &system, &ui.text,
+            );
+            let apps: Vec<glaze_bars::apps::Item> = config
+                .dock
+                .pinned
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .take(8)
+                .map(|pin| glaze_bars::apps::Item {
+                    key: glaze_bars::apps::pin_key(&pin.path),
+                    name: pin
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| glaze_bars::apps::file_stem(&pin.path)),
+                    icon: None,
+                    path: pin.path,
+                    pinned: true,
+                    windows: vec![],
+                    aumid: None,
+                    exe: None,
+                })
+                .collect();
+            let frame = shell::dock(
+                &config,
+                &model,
+                &apps,
+                &tokens,
+                scale,
+                raster,
+                &[],
+                &[],
+                &mut ui,
+                &mut images,
+                None,
+            );
+            let x = ((raster.0 as f32 - frame.size.0 as f32) / 2.0).max(0.0);
+            let margin = if config.dock.style == glaze_bars::config::DockStyle::Taskbar {
+                0.0
+            } else {
+                10.0 * scale
+            };
+            let y = (raster.1 as f32 - frame.size.1 as f32 - margin).max(0.0);
+            append(frame, x, y, &tokens, crate::actions::Bar::Dock);
+        }
+        let drawing = Drawing {
+            ops: list.ops.into(),
+            size: (raster.0 as f32, raster.1 as f32),
+            hits: hits.into(),
+        };
+        drop(ui);
+        super::measure::finish_raster(app);
+        super::choosers::remember_drawing(app, cache_key, drawing.clone(), Some(&identity));
+        Some(drawing)
+    });
+    let mut out_hits = Vec::new();
+    if let Some(drawing) = drawing {
+        draw_picture(b, &drawing, rect);
+        if only != Some(crate::actions::Bar::Dock)
+            && specimen
+                .pointer("/top/enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+        {
+            top_rect = Some(Rect::new(
+                rect.left,
+                rect.top,
+                rect.width(),
+                (rect.height() * 0.22).clamp(b.px(28.0), b.px(52.0)),
+            ));
+        }
+        if only != Some(crate::actions::Bar::Top)
+            && specimen
+                .pointer("/dock/enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+        {
+            let dh = (rect.height() * 0.28).clamp(b.px(44.0), b.px(74.0));
+            dock_rect = Some(Rect::new(rect.left, rect.bottom - dh, rect.width(), dh));
+        }
+        out_hits = drawing
+            .hits
+            .iter()
+            .map(|(r, label, slot)| (r.offset(rect.left, rect.top), label.clone(), slot.clone()))
+            .collect();
+    }
+    LiveBars {
+        top: top_rect,
+        dock: dock_rect,
+        modules: out_hits,
+    }
+}
+
 /// The shell's real anatomy, rendered in software. Transparent pixels reveal the crop below.
 pub fn bars(
     app: &App,
@@ -1319,6 +1686,7 @@ fn bars_at(
                 .collect::<Vec<_>>()
                 .into(),
             size: (raster.0 as f32, crop_height as f32),
+            hits: Arc::new([]),
         };
         drop(ui);
         super::measure::finish_raster(app);

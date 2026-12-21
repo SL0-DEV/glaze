@@ -340,6 +340,49 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
 }
 
 #[test]
+fn pressing_the_painted_slider_edge_keeps_the_value_at_each_scale() {
+    let mut ui = Ui::new().unwrap();
+    let surface = Surface::new(
+        SurfaceKind::Popup { activate: true },
+        "Slider geometry",
+        Role::Dialog,
+    ).unwrap();
+    for (name, panel) in panels(&mut ui, &surface) {
+        if !matches!(name, "quick" | "mixer") {
+            continue;
+        }
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (list, _) = build(
+                panel.as_ref(), &mut ui.text, &Look::default(), scale, 2000.0,
+                (None, None, None), false,
+            );
+            let hits: Vec<_> = list.hits.iter().filter(|hit| hit.role == Role::Slider).collect();
+            assert_eq!(hits.len(), if name == "quick" { 2 } else { 3 });
+            for hit in hits {
+                let expected = panel.slider_current(hit.id).unwrap();
+                // Per-app controls are inside the scroll viewport's clip.
+                let ops = list.ops.iter().flat_map(|op| match op {
+                    glaze_ui::Op::Clipped { ops, .. } => ops.as_ref(),
+                    _ => std::slice::from_ref(op),
+                });
+                let edge = ops.filter_map(|op| {
+                    let glaze_ui::Op::Fill { rect, .. } = op else { return None };
+                    ((rect.left - hit.rect.left).abs() < 0.01 && rect.top >= hit.rect.top
+                        && rect.bottom <= hit.rect.bottom && rect.width() > 0.0)
+                        .then_some(rect.right)
+                }).min_by(f32::total_cmp).unwrap_or_else(|| panic!("missing fill for {name} {:?}", hit.rect));
+                let drag = super::slider::Drag::start(hit.id, hit.rect, scale, edge);
+                assert!((drag.value - expected).abs() < 0.001,
+                    "{name} at {scale}x, {} became {}", hit.label, drag.value);
+                let mut clipped = hit.rect;
+                clipped.top = clipped.bottom - 4.0;
+                assert_eq!(super::slider::Drag::start(hit.id, clipped, scale, edge).value, drag.value);
+            }
+        }
+    }
+}
+
+#[test]
 fn every_flyout_matches_its_golden_image_and_takes_clicks_on_its_whole_body() {
     let mut ui = Ui::new().unwrap();
     let surface = Surface::new(
@@ -558,6 +601,65 @@ fn native_frost_animates_without_waiting_for_the_wallpaper_overlay() {
     assert!(overlay.progress.done(end + super::GLASS_DELAY));
     let reduced = Timing { enabled: false, ..timing };
     assert!(super::Opening::new(reduced, true, true, now).is_none());
+}
+
+#[test]
+fn launcher_opening_uses_snappy_pop_rise_and_integer_aligned_bounds() {
+    use std::time::{Duration, Instant};
+    use glaze_bars::style::MotionStyle;
+    use glaze_ui::Spring;
+    use glaze_ui::transition::{Easing, Timing};
+
+    let now = Instant::now();
+    let default_timing = Timing::new(true, 180.0, Easing::Spring(Spring::DEFAULT));
+    let launcher = super::Opening::for_kind(
+        Kind::Launcher,
+        default_timing,
+        MotionStyle::Slide,
+        true,
+        true,
+        now,
+    )
+    .unwrap();
+    assert!(launcher.launcher_pop);
+    assert_eq!(launcher.offset(now, 1.0, true), 22, "launcher rises from below regardless of anchor");
+    assert!((launcher.scale(now) - super::LAUNCHER_START_SCALE).abs() < 1e-4);
+    assert_eq!(launcher.alpha(now), 0.0);
+    // Fade completes quickly while the spring finishes settling smoothly.
+    assert_eq!(launcher.alpha(now + Duration::from_millis(120)), 1.0);
+    assert!(launcher.done(now + Duration::from_millis(450)));
+    assert_eq!(launcher.offset(now + Duration::from_millis(450), 1.0, true), 0);
+    assert_eq!(launcher.scale(now + Duration::from_millis(450)), 1.0);
+
+    // Asynchronous engine overlay skips pop/move so capture never blinks.
+    let overlay = super::Opening::for_kind(
+        Kind::Launcher,
+        default_timing,
+        MotionStyle::Slide,
+        true,
+        false,
+        now,
+    )
+    .unwrap();
+    assert!(!overlay.launcher_pop);
+    assert_eq!(overlay.offset(now, 1.0, true), 0);
+
+    // Reduced motion disables the animation cleanly.
+    let reduced = Timing { enabled: false, ..default_timing };
+    assert!(
+        super::Opening::for_kind(Kind::Launcher, reduced, MotionStyle::Slide, true, true, now)
+            .is_none()
+    );
+
+    // Scaled body stays inside full bounds and snaps every edge to whole pixels.
+    let full = glaze_ui::Rect::new(0.0, 0.0, 560.0, 380.0);
+    let mid = super::scaled_body(full, 0.93);
+    assert_eq!(mid.left, mid.left.round());
+    assert_eq!(mid.top, mid.top.round());
+    assert_eq!(mid.right, mid.right.round());
+    assert_eq!(mid.bottom, mid.bottom.round());
+    assert!(mid.left >= full.left && mid.top >= full.top && mid.right <= full.right && mid.bottom <= full.bottom);
+    assert_eq!(super::scaled_body(full, 1.0), full);
 }
 
 #[test]

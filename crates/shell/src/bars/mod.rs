@@ -66,6 +66,48 @@ fn explorer_restarted(previous: Option<(isize, u32)>, current: Option<(isize, u3
         _ => true,
     }
 }
+
+/// Whether the display topology (count, device names, bounds, DPI, or primary role) changed.
+fn monitors_changed(old: &[Monitor], current: &[Monitor]) -> bool {
+    old.len() != current.len()
+        || current.iter().any(|m| {
+            !old.iter().any(|prev| {
+                prev.device == m.device
+                    && prev.rect == m.rect
+                    && prev.dpi == m.dpi
+                    && prev.primary == m.primary
+            })
+        })
+}
+
+/// Resolves the desired Explorer taskbar state from the durable bars set.
+fn wanted_taskbar_for(
+    config: &BarsConfig,
+    any_durable: bool,
+    has_durable_dock: bool,
+) -> Wanted {
+    Wanted {
+        mode: if !any_durable {
+            TaskbarMode::Keep
+        } else if has_durable_dock
+            && config
+                .raw()
+                .get("taskbar")
+                .and_then(|v| v.get("mode"))
+                .is_none()
+        {
+            TaskbarMode::Hide
+        } else {
+            config.taskbar_mode()
+        },
+        alignment: config.taskbar.alignment,
+    }
+}
+
+/// Whether `at` (in bar-local coordinates) lies on any visible surface shape or interactive hit.
+fn bar_contains_point(bar: &Bar, at: Point) -> bool {
+    bar.frame.shapes.iter().any(|(r, _)| r.contains(at)) || bar.frame.list.hit_at(at).is_some()
+}
 use windows::Win32::{
     Foundation::HANDLE,
     UI::{
@@ -500,23 +542,19 @@ impl Bars {
             self.recovery_due = (!self.asleep).then_some(now + Duration::from_secs(30));
             if !self.asleep {
                 let monitors = monitor_infos();
-                if monitors.len() != self.monitors.len()
-                    || monitors.iter().any(|m| {
-                        !self.monitors.iter().any(|old| {
-                            old.device == m.device && old.rect == m.rect && old.dpi == m.dpi
-                                && old.primary == m.primary
-                        })
-                    })
-                {
+                if monitors_changed(&self.monitors, &monitors) {
+                    // Wait for `display_due` to reconcile before repairing app-bar reservations
+                    // so bars are never re-reserved against stale monitor rectangles.
                     self.display_due.get_or_insert(now);
-                }
-                for b in &mut self.bars {
-                    if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
-                        b.monitor.work = m.work;
-                        b.recover(m.work, now);
+                } else {
+                    for b in &mut self.bars {
+                        if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
+                            b.monitor.work = m.work;
+                            b.recover(m.work, now);
+                        }
                     }
+                    self.schedule_reservations();
                 }
-                self.schedule_reservations();
             }
         }
         let max_config = self.config_due.is_some_and(|at| at <= now);
@@ -564,6 +602,7 @@ impl Bars {
                 for b in &mut self.bars {
                     if let Some(r) = &mut b.reservation {
                         r.reregister();
+                        b.reserved = false;
                     }
                 }
                 self.services.tray_host.explorer_restarted();
@@ -575,32 +614,52 @@ impl Bars {
         }
         if services::take_due(&mut self.display_due, now) {
             let monitors = monitor_infos();
-            let changed = monitors.len() != self.monitors.len()
-                || monitors.iter().any(|m| {
-                    !self
-                        .monitors
-                        .iter()
-                        .any(|old| old.device == m.device && old.rect == m.rect && old.dpi == m.dpi
-                            && old.primary == m.primary)
-                });
-            if changed {
+            if monitors_changed(&self.monitors, &monitors) {
                 if let Err(e) = self.reconcile(ui) {
                     log::error!("display layout: {e:#}");
                 }
                 self.subscribe();
             } else {
                 for b in &mut self.bars {
-                    if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
+                    let work_changed = if let Some(m) =
+                        monitors.iter().find(|m| m.device == b.monitor.device)
+                    {
+                        let changed = b.monitor.work != m.work;
                         b.monitor = m.clone();
+                        changed
+                    } else {
+                        false
+                    };
+                    if let Some(r) = &mut b.reservation {
+                        r.observe_work(b.monitor.work);
                     }
-                    b.reserve();
+                    if work_changed
+                        || !b.reserved
+                        || b.reservation
+                            .as_ref()
+                            .is_some_and(|r| r.repair_due(b.monitor.work, now))
+                    {
+                        b.reserve();
+                    }
                 }
             }
             self.schedule_reservations();
         }
         if services::take_due(&mut self.reservation_due, now) {
+            let monitors = monitor_infos();
             for bar in &mut self.bars {
-                if !bar.reserved {
+                if let Some(m) = monitors.iter().find(|m| m.device == bar.monitor.device) {
+                    bar.monitor.work = m.work;
+                }
+                if let Some(r) = &mut bar.reservation {
+                    r.observe_work(bar.monitor.work);
+                }
+                if !bar.reserved
+                    || bar
+                        .reservation
+                        .as_ref()
+                        .is_some_and(|r| r.repair_due(bar.monitor.work, now))
+                {
                     bar.reserve();
                 }
             }
@@ -667,18 +726,30 @@ impl Bars {
                 self.subscribe();
             }
         }
-        if recovery && self.applied_taskbar.is_none() {
+        let want_hide = self.wanted_taskbar().mode == TaskbarMode::Hide;
+        if (changes.taskbar || max_display || recovery) && self.applied_taskbar.is_none() {
             self.apply_taskbar();
         }
-        let hiding = self.applied_taskbar.is_some_and(|w| w.mode == TaskbarMode::Hide);
-        if (changes.taskbar || max_display || recovery) && hiding {
+        if changes.taskbar && want_hide {
+            // Veil and hide immediately so Explorer's taskbar never flashes visible while waiting
+            // on a debounce timer; keep a follow-up sweep for secondary trays created slightly later.
+            if !providers::taskbar::hide_visible().1 {
+                self.apply_taskbar();
+                self.display_due
+                    .get_or_insert(now + Duration::from_millis(100));
+            }
             self.rehide_due
-                .get_or_insert(now + Duration::from_millis(50));
+                .get_or_insert(now + Duration::from_millis(150));
+        } else if (max_display || recovery) && want_hide {
+            self.rehide_due
+                .get_or_insert(now + Duration::from_millis(150));
         }
-        if services::take_due(&mut self.rehide_due, now) && hiding {
+        if services::take_due(&mut self.rehide_due, now) && want_hide {
             // Explorer can reset auto-hide independently of replacing its main HWND.
             if !providers::taskbar::hide_visible().1 {
                 self.apply_taskbar();
+                self.display_due
+                    .get_or_insert(now + Duration::from_millis(100));
             }
         }
         let maximized_event = changes.windows
@@ -939,7 +1010,7 @@ impl Bars {
                         bar.hidden = hidden_for_fullscreen(kind, self.asleep,
                             self.fullscreen.as_deref() == Some(&monitor.device), self.game_active);
                         if kind == BarKind::Dock {
-                            bar.items = self.services.dock_items(&config, providers::apps::window_monitor(bar.surface.hwnd()));
+                            bar.items = self.services.dock_items(&config, providers::apps::monitor_handle(bar.monitor.rect));
                         }
                         self.bars.push(bar);
                     }
@@ -1561,8 +1632,10 @@ impl Bars {
                         self.preview_close = Some(now + Duration::from_millis(280));
                     }
                 }
+                let drag_threshold = 6.0 * self.bars[index].scale();
                 if let Some(press) = &mut self.press {
-                    press.dragging |= (press.at.x - p.at.x).hypot(press.at.y - p.at.y) > 6.0;
+                    press.dragging |=
+                        (press.at.x - p.at.x).hypot(press.at.y - p.at.y) > drag_threshold;
                     if press.dragging
                         && press.bar == index
                         && let Target::Dock(item) = &press.target
@@ -1658,10 +1731,23 @@ impl Bars {
                 if let Some(target) = target {
                     self.activate(ui, index, target, trigger(*button), p.screen);
                 }
+                // Dock drags hold mouse capture across Event::Leave; releasing outside the bar
+                // must leave cleanly so magnification and auto-hide do not stay pinned open.
+                if let Some(bar) = self.bars.get_mut(index)
+                    && !bar_contains_point(bar, p.at)
+                {
+                    bar.leave(now);
+                }
             }
             Event::CaptureLost => {
                 self.press = None;
                 self.bars[index].clear_press();
+                if self.bars[index]
+                    .pointer
+                    .is_some_and(|at| !bar_contains_point(&self.bars[index], at))
+                {
+                    self.bars[index].leave(now);
+                }
             }
             Event::Wheel(p, delta) => {
                 if *delta != 0
@@ -2379,11 +2465,32 @@ impl Bars {
             .collect();
         let rebuilt = !old.is_empty() || kept.iter().any(Option::is_none);
         drop(old);
+        // Startup defers taskbar/app-bar writes until core hands over its taskbar journal.
+        // Apply/enforce Explorer taskbar hiding *before* reserving rebuilt bars so a newly added
+        // monitor's `Shell_SecondaryTrayWnd` does not push our dock off the monitor edge.
+        if self.journal.is_some() {
+            let wanted_taskbar = wanted_taskbar_for(
+                &self.config,
+                !wanted.is_empty(),
+                wanted.iter().any(|(kind, ..)| *kind == BarKind::Dock),
+            );
+            if self.applied_taskbar != Some(wanted_taskbar) {
+                self.apply_taskbar_wanted(wanted_taskbar);
+            } else if rebuilt
+                && wanted_taskbar.mode == TaskbarMode::Hide
+                && !providers::taskbar::hide_visible().1
+            {
+                self.apply_taskbar_wanted(wanted_taskbar);
+            }
+        }
         for ((kind, config, monitor, tokens, animate), kept) in wanted.into_iter().zip(kept) {
             let mut bar = match kept {
                 Some(mut bar) => {
                     bar.monitor = monitor;
                     bar.restyle(config, tokens, animate);
+                    if self.journal.is_some() && rebuilt {
+                        bar.reserve();
+                    }
                     bar
                 }
                 None => {
@@ -2393,7 +2500,7 @@ impl Bars {
                     if kind == BarKind::Dock {
                         bar.items = self.services.dock_items(
                             &bar.config,
-                            providers::apps::window_monitor(bar.surface.hwnd()),
+                            providers::apps::monitor_handle(bar.monitor.rect),
                         );
                     }
                     // A rebuild can spend time presenting several monitors. Re-establish each
@@ -2415,17 +2522,9 @@ impl Bars {
             )?;
             self.bars.push(bar);
         }
-        // Startup defers reservations until core hands over its taskbar journal. A rebuild
-        // dropped old appbars, so every bar settles its band again before returning to the loop;
-        // a restyle keeps every band as it was.
         if self.journal.is_some() {
-            if self.applied_taskbar != Some(self.wanted_taskbar()) {
-                self.apply_taskbar();
-            }
             if rebuilt {
-                for bar in &mut self.bars {
-                    bar.reserve();
-                }
+                self.services.refresh_apps();
             }
             self.schedule_reservations();
         }
@@ -2435,17 +2534,21 @@ impl Bars {
         Ok(())
     }
     fn schedule_reservations(&mut self) {
-        if self.bars.iter().any(|bar| !bar.studio_only && !bar.reserved) {
+        let unreserved = self.bars.iter().any(|bar| !bar.studio_only && !bar.reserved);
+        let retry = unreserved.then(|| {
             self.reservation_due
-                .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
-        } else {
-            self.reservation_due = None;
-        }
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(1))
+        });
+        let repair = self.bars.iter().filter_map(Bar::next_repair).min();
+        self.reservation_due = match (retry, repair) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
     }
     fn update_items(&mut self) {
         for b in &mut self.bars {
             if b.kind == BarKind::Dock {
-                let monitor = providers::apps::window_monitor(b.surface.hwnd());
+                let monitor = providers::apps::monitor_handle(b.monitor.rect);
                 let items = self.services.dock_items(&b.config, monitor);
                 b.update_items(items);
             }
@@ -2529,20 +2632,18 @@ impl Bars {
         }
     }
     fn wanted_taskbar(&self) -> Wanted {
-        let has_dock = self.bars.iter().any(|b| !b.studio_only && b.kind == BarKind::Dock);
-        Wanted {
-            mode: if self.bars.iter().all(|b| b.studio_only) {
-                TaskbarMode::Keep
-            } else if has_dock && self.config.raw().get("taskbar").and_then(|v| v.get("mode")).is_none() {
-                TaskbarMode::Hide
-            } else {
-                self.config.taskbar_mode()
-            },
-            alignment: self.config.taskbar.alignment,
-        }
+        let any_durable = self.bars.iter().any(|b| !b.studio_only);
+        let has_dock = self
+            .bars
+            .iter()
+            .any(|b| !b.studio_only && b.kind == BarKind::Dock);
+        wanted_taskbar_for(&self.config, any_durable, has_dock)
     }
     fn apply_taskbar(&mut self) {
         let wanted = self.wanted_taskbar();
+        self.apply_taskbar_wanted(wanted);
+    }
+    fn apply_taskbar_wanted(&mut self, wanted: Wanted) {
         providers::hooks::watch_taskbar(wanted.mode == TaskbarMode::Hide);
         match self.taskbar.apply(wanted) {
             Ok(()) => self.applied_taskbar = Some(wanted),

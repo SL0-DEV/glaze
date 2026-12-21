@@ -339,7 +339,7 @@ fn render_window_pages() {
                             .iter_mut()
                             .enumerate()
                         {
-                            entry.at = 1793958138 + i as u64 * 60;
+                            std::sync::Arc::make_mut(entry).at = 1793958138 + i as u64 * 60;
                         }
                         app.toast = None;
                     }
@@ -546,7 +546,7 @@ fn window_layout_keeps_the_stage_inspector_band_and_footer_fixed() {
     for (size, rail, inspector_width) in [
         ((960, 640), true, 340.0),
         ((1280, 800), false, 384.0),
-        ((1920, 1080), false, 576.0),
+        ((1920, 1080), false, 440.0),
     ] {
         let mut app = window_app(true, &ui, size);
         app.run(Action::Panel(Command::Open(Page::Windows)));
@@ -557,7 +557,7 @@ fn window_layout_keeps_the_stage_inspector_band_and_footer_fixed() {
         assert_eq!(column.width(), inspector_width);
         assert_eq!(r.bar.height(), 48.0);
         assert_eq!(r.sidebar.width(), if rail { 56.0 } else { 208.0 });
-        // Adding a widget is a reading page whose footer stays pinned at the bottom.
+        // Adding a widget is a gallery page whose footer stays pinned at the bottom.
         app.run(Action::Panel(Command::Open(Page::AddWidget)));
         let built = crate::view::build(&app, &mut ui);
         let interactive: Vec<_> = built.list.hits.iter().filter(|hit| hit.id < u32::MAX / 2).map(|hit| hit.id).collect();
@@ -573,21 +573,24 @@ fn window_layout_keeps_the_stage_inspector_band_and_footer_fixed() {
 }
 
 #[test]
-fn desktop_pages_are_reading_pages_that_offer_edit_mode() {
+fn desktop_pages_show_live_workbench_stages_and_spatial_pages_offer_edit_mode() {
     use crate::panel::{Command, Page};
     let mut ui = Ui::new().unwrap();
     let mut app = window_app(true, &ui, (1280, 800));
     for page in [Page::Root, Page::Look, Page::Widgets, Page::Bars, Page::Top] {
         app.run(Action::Panel(Command::Open(page)));
         let built = crate::view::build(&app, &mut ui);
-        assert!(crate::view::regions(&app).stage.is_none(), "{page:?} has no desktop picture");
-        assert!(built.targets.iter().any(|t| t.action == Action::Panel(Command::EditDesktop(true))), "{page:?} offers edit mode");
+        assert!(crate::view::regions(&app).stage.is_some(), "{page:?} has a live workbench stage");
+        let offers_edit = built
+            .targets
+            .iter()
+            .any(|t| t.action == Action::Panel(Command::EditDesktop(true)));
+        assert_eq!(offers_edit, crate::view::on_desktop(page), "{page:?} edit mode button");
     }
     app.run(Action::ArrangeOnDesktop);
     assert_eq!(crate::panel::current_page(&app), Page::Widgets);
     assert!(!app.docs.can_undo());
     for page in [
-        Page::Connections,
         Page::Settings,
         Page::General,
         Page::Performance,
@@ -664,7 +667,7 @@ fn render_window_interaction_states() {
                     .iter_mut()
                     .enumerate()
                 {
-                    entry.at = 1793958138 + i as u64 * 60;
+                    std::sync::Arc::make_mut(entry).at = 1793958138 + i as u64 * 60;
                 }
                 app.toast = None;
             }

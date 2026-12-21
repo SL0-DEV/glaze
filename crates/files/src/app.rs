@@ -123,6 +123,8 @@ pub struct App {
     pub quick_look: bool,
     pub preview_content: Option<crate::preview::Content>,
     pub preview_path: String,
+    preview_meta: (u64, Option<crate::model::Size>),
+    pub preview_wrapped: std::cell::RefCell<(usize, Vec<String>)>,
     pub preview_scroll: Scroll,
     preview_service: Option<crate::preview::Service>,
     preview_ticket: u64,
@@ -130,6 +132,7 @@ pub struct App {
     handler_attempted: String,
     pub tabs: Vec<crate::tabs::Tab>,
     pub active_tab: usize,
+    saved_session: (Vec<String>, usize),
     cache: crate::tabs::FolderCache,
     pending_paint: Option<(Instant, bool, String)>,
     pub layered: glaze_ui::layered_app::LayeredApp,
@@ -137,6 +140,7 @@ pub struct App {
     pub backdrop: crate::backdrop::Client,
     pub glass_active: bool,
     first_frame: bool,
+    window_geometry: Option<((u32, u32), f32, f32, bool)>,
     pub theme: Theme,
     pub scheme_override: Option<Scheme>,
     pub interaction: Interaction,
@@ -146,6 +150,7 @@ pub struct App {
     pub status: String,
     pub error: Option<String>,
     pub busy: bool,
+    operation_dirs: Vec<String>,
     pub entries: Arc<Vec<FileEntry>>,
     pub shown: Arc<Vec<FileEntry>>,
     pub history: History,
@@ -226,11 +231,14 @@ impl App {
         } else {
             (vec![path], 0)
         };
+        let saved_session = (preferences.tabs.clone(), preferences.active_tab);
         let path = paths[active_tab].clone();
         let mut app = Self {
             quick_look: false,
             preview_content: None,
             preview_path: String::new(),
+            preview_meta: (0, None),
+            preview_wrapped: std::cell::RefCell::new((0, Vec::new())),
             preview_scroll: Scroll::new(&theme.motion),
             preview_service: None,
             preview_ticket: 0,
@@ -238,6 +246,7 @@ impl App {
             handler_attempted: String::new(),
             tabs: paths.into_iter().map(crate::tabs::Tab::new).collect(),
             active_tab,
+            saved_session,
             cache: crate::tabs::FolderCache::default(),
             pending_paint: None,
             scroll: Scroll::new(&theme.motion),
@@ -247,6 +256,7 @@ impl App {
             backdrop,
             glass_active: false,
             first_frame: true,
+            window_geometry: None,
             theme,
             scheme_override,
             interaction: Interaction::default(),
@@ -256,6 +266,7 @@ impl App {
             status: String::new(),
             error: None,
             busy: false,
+            operation_dirs: Vec::new(),
             entries: Arc::default(),
             shown: Arc::default(),
             history: History::default(),
@@ -355,6 +366,33 @@ impl App {
         }
     }
 
+    pub fn handle_window_geometry(&mut self) -> bool {
+        let hwnd = self.surface.hwnd();
+        let size = self.surface.client_size();
+        let scale = self.surface.scale();
+        if self.backdrop.follow_move(hwnd, size, scale) {
+            return false;
+        }
+        if !self.glass_active {
+            // SAFETY: the surface owns this HWND; IsIconic only queries its state.
+            let visible = !unsafe { IsIconic(hwnd) }.as_bool() && self.surface.is_visible();
+            if !visible {
+                return false;
+            }
+            let radius = glaze_ui::app_window::corner_radius(hwnd);
+            if self.window_geometry == Some((size, radius, scale, false))
+                && (self.theme.glass.is_none() || !self.backdrop.available())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn record_window_geometry(&mut self, size: (u32, u32), radius: f32, scale: f32) {
+        self.window_geometry = Some((size, radius, scale, self.glass_active));
+    }
+
     pub fn prepare_backdrop(&mut self) -> ((u32, u32), bool) {
         use glaze_ui::glass::Shape;
         let hwnd = self.surface.hwnd();
@@ -386,9 +424,20 @@ impl App {
             height: height as i32,
         };
         let radius = glaze_ui::app_window::corner_radius(hwnd);
-        material.blur *= self.surface.scale();
-        let ready = self.backdrop.sync(hwnd, shape, radius, material);
+        let scale = self.surface.scale();
+        material.blur *= scale;
+        let ready = self.backdrop.sync(hwnd, shape, radius, scale, material);
         ((width, height), ready)
+    }
+
+    fn set_window_title(&self, name: &str) {
+        // SAFETY: our live HWND and a terminated HSTRING remain valid through this synchronous call.
+        let _ = unsafe {
+            SetWindowTextW(
+                self.surface.hwnd(),
+                &windows::core::HSTRING::from(format!("{name} — Glaze Files")),
+            )
+        };
     }
 
     fn request_close(&mut self) {
@@ -396,14 +445,22 @@ impl App {
             self.status =
                 "Finish or cancel the current file operation before closing Files.".into();
         } else {
-            if let Err(error) = self.save_session() {
-                log::warn!("Saving Files session: {error:#}");
-            }
+            self.save_session_best_effort();
             self.closing = true;
         }
     }
 
     pub fn navigate(&mut self, path: String, record: bool) -> Result<()> {
+        let base = self.location.as_ref().map(|l| l.path.clone());
+        self.navigate_with_base(path, base, record)
+    }
+
+    fn navigate_with_base(
+        &mut self,
+        path: String,
+        base: Option<String>,
+        record: bool,
+    ) -> Result<()> {
         self.quick_look = false;
         self.remember_folder();
         let started = Instant::now();
@@ -420,12 +477,10 @@ impl App {
         self.menu.close();
         self.search.set_text("")?;
         self.query_text.clear();
+        self.indexed = false;
         self.query = 0;
-        self.epoch = self.backend.folder(
-            path,
-            self.location.as_ref().map(|l| l.path.clone()),
-            self.sort,
-        );
+        self.typeahead.clear();
+        self.epoch = self.backend.folder(path, base, self.sort);
         self.pending_history = record;
         self.loading = true;
         self.error = None;
@@ -449,8 +504,21 @@ impl App {
                 self.history.visit(folder.location.path.clone());
             }
             self.pending_history = false;
+            self.set_window_title(&folder.location.name);
+            self.drop_target
+                .destination
+                .lock()
+                .map(|mut d| *d = folder.location.filesystem.then(|| folder.location.path.clone()))
+                .ok();
+            self.drop_target
+                .enabled
+                .store(!self.busy, std::sync::atomic::Ordering::Relaxed);
+            self.tabs[self.active_tab].location = Some(folder.location.clone());
             self.location = Some(folder.location);
             self.refreshing = true;
+        } else {
+            self.location = None;
+            self.tabs[self.active_tab].location = None;
         }
         Ok(())
     }
@@ -483,14 +551,28 @@ impl App {
             query_text: self.query_text.clone(),
             indexed: self.indexed,
             sizes: self.sizes.clone(),
-            loaded: !self.loading && self.error.is_none(),
+            loaded: (!self.loading || self.refreshing)
+                && self.error.is_none()
+                && self.location.is_some(),
         };
     }
 
     pub fn save_session(&mut self) -> Result<()> {
-        self.preferences.tabs = self.tabs.iter().map(|t| t.path.clone()).collect();
+        let tabs: Vec<String> = self.tabs.iter().map(|t| t.path.clone()).collect();
+        if self.saved_session.0 == tabs && self.saved_session.1 == self.active_tab {
+            return Ok(());
+        }
+        self.preferences.tabs = tabs.clone();
         self.preferences.active_tab = self.active_tab;
-        self.preferences.save()
+        self.preferences.save()?;
+        self.saved_session = (tabs, self.active_tab);
+        Ok(())
+    }
+
+    fn save_session_best_effort(&mut self) {
+        if let Err(error) = self.save_session() {
+            log::warn!("Saving Files session: {error:#}");
+        }
     }
 
     pub fn switch_tab(&mut self, index: usize) -> Result<()> {
@@ -503,30 +585,59 @@ impl App {
         self.active_tab = index;
         self.loading = true; // the previous snapshot was already cached with its own sort.
         self.sort = tab.sort;
-        // A tab snapshot can be shown immediately; enumeration reconciles inactive changes.
+        // Restore loaded tab snapshots directly so large (>120k) folders and LRU entries stay intact.
         if tab.loaded
             && let Some(location) = tab.location.clone()
         {
-            self.cache.insert(crate::tabs::Folder {
-                location,
-                entries: tab.entries.clone(),
-                sort: tab.sort,
-                sizes: tab.sizes.clone(),
-            });
-        }
-        self.navigate(tab.path, false)?;
-        self.history = tab.history;
-        if tab.loaded {
+            let started = Instant::now();
+            self.quick_look = false;
+            self.pending_paint = Some((started, true, location.path.clone()));
+            self.watch = None;
+            self.directory_dirty = false;
+            self.focus(Field::None)?;
+            self.menu.close();
+            self.typeahead.clear();
+            self.epoch = self.backend.folder(location.path.clone(), None, self.sort);
+            self.pending_history = false;
+            self.loading = true;
+            self.refreshing = true;
+            self.error = None;
+            self.status.clear();
+            self.entries = tab.entries;
+            self.sizes = tab.sizes;
+            self.pending_images.clear();
+            self.history = tab.history;
             self.replace_shown(tab.shown)?;
             self.selection = tab.selection;
             self.scroll = tab.scroll;
             self.query_text = tab.query_text;
             self.search.set_text(&self.query_text)?;
             self.indexed = tab.indexed;
+            self.query = 0;
+            self.set_window_title(&location.name);
+            self.drop_target
+                .destination
+                .lock()
+                .map(|mut d| *d = location.filesystem.then(|| location.path.clone()))
+                .ok();
+            self.drop_target
+                .enabled
+                .store(!self.busy, std::sync::atomic::Ordering::Relaxed);
+            self.location = Some(location);
         } else {
-            self.pending_history = true;
+            self.navigate_with_base(tab.path, None, false)?;
+            self.history = tab.history;
+            if let Some(location) = &self.location {
+                if self.history.current().is_none() {
+                    self.history.visit(location.path.clone());
+                }
+                self.pending_history = false;
+            } else {
+                self.pending_history = true;
+            }
         }
-        self.save_session()
+        self.save_session_best_effort();
+        Ok(())
     }
 
     pub fn new_tab(&mut self, path: String) -> Result<()> {
@@ -554,7 +665,8 @@ impl App {
         if index < self.active_tab {
             self.active_tab -= 1;
         }
-        self.save_session()
+        self.save_session_best_effort();
+        Ok(())
     }
 
     fn detach_tab(&mut self, index: usize) -> Result<()> {
@@ -588,26 +700,41 @@ impl App {
     }
 
     pub fn update_preview(&mut self) -> Result<()> {
-        let path = (self.preferences.preview || self.quick_look)
+        let target = (self.preferences.preview || self.quick_look)
             .then(|| {
                 self.selection
                     .focus
                     .and_then(|i| self.shown.get(i))
                     .filter(|e| !e.directory)
-                    .map(|e| e.path.clone())
+                    .map(|e| (e.path.clone(), (e.modified, e.size)))
             })
-            .flatten()
-            .unwrap_or_default();
-        if path == self.preview_path {
+            .flatten();
+        let (path, meta) = target.unwrap_or_else(|| (String::new(), (0, None)));
+        if path == self.preview_path && meta == self.preview_meta {
+            if !self.preferences.preview && !self.quick_look {
+                self.preview_service = None;
+                self.preview_ticket = 0;
+            }
             return Ok(());
         }
         self.preview_path = path.clone();
+        self.preview_meta = meta;
         self.preview_handler = None;
         self.handler_attempted.clear();
         self.preview_content = None;
+        {
+            let mut wrapped = self.preview_wrapped.borrow_mut();
+            wrapped.0 = 0;
+            wrapped.1.clear();
+        }
         self.preview_scroll.reset();
-        if path.is_empty() {
+        if !self.preferences.preview && !self.quick_look {
             self.preview_service = None;
+            self.preview_ticket = 0;
+        } else if path.is_empty() {
+            if let Some(service) = &self.preview_service {
+                self.preview_ticket = service.cancel();
+            }
         } else {
             if self.preview_service.is_none() {
                 self.preview_service = Some(crate::preview::Service::new(self.surface.hwnd())?);
@@ -657,6 +784,9 @@ impl App {
     }
 
     pub fn focus(&mut self, field: Field) -> Result<()> {
+        if field == Field::None && matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+            self.error = None;
+        }
         self.address.blur();
         self.search.blur();
         self.editor.blur();
@@ -692,10 +822,9 @@ impl App {
                 self.editor.request_redraw();
                 self.editor.focus();
                 let directory = self
-                    .selection
-                    .items
-                    .first()
-                    .and_then(|index| self.shown.get(*index))
+                    .shown
+                    .iter()
+                    .find(|entry| &entry.path == path)
                     .is_some_and(|entry| entry.directory);
                 let selected = if directory {
                     name.as_str()
@@ -728,6 +857,17 @@ impl App {
             .iter()
             .filter_map(|index| self.shown.get(*index).map(|entry| entry.path.clone()))
             .collect()
+    }
+
+    pub fn can_modify_selection(&self) -> bool {
+        let paths = self.selected_paths();
+        !paths.is_empty() && paths.iter().all(|path| !shell::drive_root(path))
+    }
+
+    pub fn can_rename_selection(&self) -> bool {
+        self.single_item().is_some_and(|entry| {
+            !shell::drive_root(&entry.path) && Path::new(&entry.path).file_name().is_some()
+        })
     }
 
     /// Every row replacement reconciles all selection indexes and cancels gestures/menu hits
@@ -830,11 +970,12 @@ impl App {
                 }
             }
             Command::Copy | Command::Cut => {
-                if self.selection.items.is_empty() {
+                let cutting = matches!(command, Command::Cut);
+                if self.selection.items.is_empty() || (cutting && !self.can_modify_selection()) {
                     return Ok(());
                 }
-                transfer::copy(&self.selected_paths(), matches!(command, Command::Cut))?;
-                self.status = if matches!(command, Command::Cut) {
+                transfer::copy(&self.selected_paths(), cutting)?;
+                self.status = if cutting {
                     "Ready to move"
                 } else {
                     "Copied to clipboard"
@@ -842,13 +983,19 @@ impl App {
                 .into();
             }
             Command::Paste => {
-                if let Some(location) = self.location.as_ref().filter(|l| l.filesystem) {
+                if self.busy {
+                    self.status = "An operation is already running".into();
+                    return Ok(());
+                }
+                if let Some(location) = self.location.as_ref().filter(|l| l.filesystem)
+                    && clipboard_has_files()
+                {
                     self.operation(transfer::paste(location.path.clone())?)?;
                 }
             }
             Command::Delete => {
-                let paths = self.selected_paths();
-                if !paths.is_empty() {
+                if self.can_modify_selection() {
+                    let paths = self.selected_paths();
                     self.operation(Operation::Delete {
                         paths,
                         permanent: false,
@@ -856,13 +1003,21 @@ impl App {
                 }
             }
             Command::Rename => {
-                if self.selection.items.len() == 1
+                if self.busy {
+                    self.status = "An operation is already running".into();
+                    return Ok(());
+                }
+                if self.can_rename_selection()
                     && let Some(path) = self.selected_paths().first()
                 {
                     self.focus(Field::Rename(path.clone()))?;
                 }
             }
             Command::NewFolder => {
+                if self.busy {
+                    self.status = "An operation is already running".into();
+                    return Ok(());
+                }
                 if self.location.as_ref().is_some_and(|l| l.filesystem) {
                     self.focus(Field::NewFolder)?;
                 }
@@ -891,8 +1046,10 @@ impl App {
                 {
                     paths.push(location.path.clone());
                 }
-                native::copy_text(self.surface.hwnd(), &paths.join("\r\n"))?;
-                self.status = "Path copied".into();
+                if !paths.is_empty() {
+                    native::copy_text(self.surface.hwnd(), &paths.join("\r\n"))?;
+                    self.status = "Path copied".into();
+                }
             }
             Command::Preview => {
                 self.preferences.preview = !self.preferences.preview;
@@ -926,9 +1083,9 @@ impl App {
                     descending: self.sort.column == column && !self.sort.descending,
                 };
                 if self.query_text.is_empty() {
-                    self.backend
-                        .sort(self.entries.clone(), self.sort, self.sizes.clone());
-                    self.query = 0;
+                    self.query =
+                        self.backend
+                            .sort(self.entries.clone(), self.sort, self.sizes.clone());
                 } else {
                     self.run_search();
                 }
@@ -937,12 +1094,47 @@ impl App {
         Ok(())
     }
 
+    fn operation_directories(operation: &Operation) -> Vec<String> {
+        let mut dirs = Vec::new();
+        let mut push_parent = |path: &str| {
+            if let Some(parent) = Path::new(path).parent().and_then(|p| p.to_str())
+                && !parent.is_empty()
+            {
+                dirs.push(parent.to_owned());
+            }
+        };
+        match operation {
+            Operation::Copy {
+                paths,
+                destination,
+                moving,
+            } => {
+                if *moving {
+                    for path in paths {
+                        push_parent(path);
+                    }
+                }
+                dirs.push(destination.clone());
+            }
+            Operation::Delete { paths, .. } => {
+                for path in paths {
+                    push_parent(path);
+                }
+            }
+            Operation::Rename { path, .. } => push_parent(path),
+            Operation::NewFolder { destination, .. } => dirs.push(destination.clone()),
+        }
+        dirs
+    }
+
     fn operation(&mut self, operation: Operation) -> Result<()> {
         if self.busy {
             self.status = "An operation is already running".into();
             return Ok(());
         }
+        let dirs = Self::operation_directories(&operation);
         self.backend.operation(operation)?;
+        self.operation_dirs = dirs;
         self.busy = true;
         self.drop_target
             .enabled
@@ -958,6 +1150,12 @@ impl App {
 
     fn complete_operation(&mut self, result: std::result::Result<(), String>) -> Result<()> {
         self.busy = false;
+        for dir in self.operation_dirs.drain(..) {
+            self.cache.invalidate(&dir);
+        }
+        if let Some(location) = &self.location {
+            self.cache.invalidate(&location.path);
+        }
         self.drop_target.enabled.store(
             !self.loading || self.refreshing,
             std::sync::atomic::Ordering::Relaxed,
@@ -994,12 +1192,26 @@ impl App {
                 self.run_search();
             }
             Field::Rename(path) => {
+                if self.busy {
+                    self.status = "An operation is already running".into();
+                    return Ok(());
+                }
                 let name = self.editor.text()?;
                 shell::validate_name(&name)?;
+                let unchanged = Path::new(&path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|current| current == name);
                 self.focus(Field::None)?;
-                self.operation(Operation::Rename { path, name })?;
+                if !unchanged {
+                    self.operation(Operation::Rename { path, name })?;
+                }
             }
             Field::NewFolder => {
+                if self.busy {
+                    self.status = "An operation is already running".into();
+                    return Ok(());
+                }
                 if let Some(location) = &self.location {
                     let destination = location.path.clone();
                     let name = self.editor.text()?;
@@ -1016,9 +1228,13 @@ impl App {
     fn run_search(&mut self) {
         let text = self.search.text().unwrap_or_default();
         self.query_text = text.clone();
-        self.query = self
-            .backend
-            .search(text, self.entries.clone(), self.sort, self.sizes.clone());
+        self.query = if text.is_empty() {
+            self.backend
+                .sort(self.entries.clone(), self.sort, self.sizes.clone())
+        } else {
+            self.backend
+                .search(text, self.entries.clone(), self.sort, self.sizes.clone())
+        };
         self.selection.clear();
         self.scroll.reset();
     }
@@ -1058,20 +1274,21 @@ impl App {
             items.push(Entry::Separator);
         }
         if selection > 0 {
+            let modifiable = self.can_modify_selection() && !self.busy;
             items.extend([
-                action("Cut", Command::Cut, '\u{E8C6}', !self.busy),
+                action("Cut", Command::Cut, '\u{E8C6}', modifiable),
                 action("Copy", Command::Copy, Icon::Copy.glyph(), !self.busy),
                 action(
                     "Rename…",
                     Command::Rename,
                     Icon::Edit.glyph(),
-                    selection == 1 && !self.busy,
+                    self.can_rename_selection() && !self.busy,
                 ),
                 action(
                     "Move to Recycle Bin",
                     Command::Delete,
                     Icon::Delete.glyph(),
-                    !self.busy,
+                    modifiable,
                 ),
             ]);
         } else {
@@ -1307,7 +1524,16 @@ impl App {
             }
             return Ok(());
         }
-        if modifiers.alt {
+        // Keep Rename/NewFolder modal focused until cancelled or submitted.
+        if matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+            match key {
+                0x1b => self.focus(Field::None)?,
+                0x0d => self.submit()?,
+                _ => {}
+            }
+            return Ok(());
+        }
+        if modifiers.alt && !modifiers.control {
             match key {
                 0x0d if self.field == Field::None => self.command(Command::Properties)?,
                 0x44 => self.focus(Field::Address)?,
@@ -1393,8 +1619,8 @@ impl App {
             0x73 => self.focus(Field::Address)?,
             0x74 => self.refresh()?,
             0x2e if self.field == Field::None => {
-                let paths = self.selected_paths();
-                if !paths.is_empty() {
+                if self.can_modify_selection() {
+                    let paths = self.selected_paths();
                     self.operation(Operation::Delete {
                         paths,
                         permanent: modifiers.shift,
@@ -1665,7 +1891,10 @@ impl App {
                         self.interaction.pressed = None;
                         // SAFETY: the current UI thread releases the mouse capture taken by its own surface.
                         let _ = unsafe { ReleaseCapture() };
-                        self.pending_drag = Some(self.selected_paths());
+                        let paths = self.selected_paths();
+                        if !paths.is_empty() {
+                            self.pending_drag = Some(paths);
+                        }
                     }
                     _ => {
                         if !changed {
@@ -1753,6 +1982,7 @@ impl App {
                 self.drag = None;
                 self.interaction.pressed = None;
             }
+            Event::KeyUp(_) => return Ok(false),
             _ => {}
         }
         Ok(true)
@@ -1760,11 +1990,21 @@ impl App {
 
     pub fn reload_look(&mut self) -> Result<()> {
         self.theme = crate::look::load(self.scheme_override);
+        self.window_geometry = None;
         self.surface.set_background(self.theme.color.surface);
         self.surface
             .set_frame(self.theme.scheme == Scheme::Dark, self.theme.color.surface);
         let field = self.field.clone();
-        let text = self.search.text().unwrap_or_default();
+        let search_text = self.search.text().unwrap_or_default();
+        let address_text = (field == Field::Address)
+            .then(|| self.address.text().ok())
+            .flatten();
+        let editor_text = matches!(field, Field::Rename(_) | Field::NewFolder)
+            .then(|| self.editor.text().ok())
+            .flatten();
+        let previous_error = matches!(field, Field::Rename(_) | Field::NewFolder)
+            .then(|| self.error.clone())
+            .flatten();
         self.focus(Field::None)?;
         let create = || {
             TextField::new(
@@ -1778,10 +2018,42 @@ impl App {
         self.address = create()?;
         self.search = create()?;
         self.editor = create()?;
-        self.search.set_text(&text)?;
+        self.search.set_text(&search_text)?;
         self.focus(field)?;
+        if let Some(text) = address_text {
+            self.address.set_text(&text)?;
+        }
+        if let Some(text) = editor_text {
+            self.editor.set_text(&text)?;
+        }
+        if let Some(error) = previous_error {
+            self.error = Some(error);
+        }
         self.rebuild_sidebar();
         Ok(())
+    }
+
+    fn invalidate_changed_decorations(&mut self, old: &[FileEntry], new: &[FileEntry]) {
+        if self.decorations.is_empty() || old.is_empty() {
+            return;
+        }
+        let fresh: HashMap<&str, (u64, Option<crate::model::Size>)> = new
+            .iter()
+            .map(|entry| (entry.path.as_str(), (entry.modified, entry.size)))
+            .collect();
+        let mut stale = HashSet::new();
+        for entry in old {
+            if fresh.get(entry.path.as_str()) != Some(&(entry.modified, entry.size)) {
+                stale.insert(entry.path.as_str());
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        self.decorations
+            .retain(|(path, _), _| !stale.contains(path.as_str()));
+        self.image_order
+            .retain(|(path, _)| !stale.contains(path.as_str()));
     }
 
     pub fn replies(&mut self) -> Result<bool> {
@@ -1790,28 +2062,38 @@ impl App {
             while let Ok((ticket, content)) = service.replies.try_recv() {
                 if ticket == self.preview_ticket {
                     self.preview_content = Some(content);
+                    let mut wrapped = self.preview_wrapped.borrow_mut();
+                    wrapped.0 = 0;
+                    wrapped.1.clear();
                     changed = true;
                 }
             }
         }
         while let Ok(reply) = self.backend.replies.try_recv() {
-            changed = true;
             match reply {
                 Reply::DriveSpace { path, space } => {
                     self.drive_spaces.insert(path, space);
+                    changed = true;
                 }
                 Reply::Changed { path } => {
                     self.cache.invalidate(&path);
+                    if let Some((watched, watch)) = &self.watch
+                        && watched.eq_ignore_ascii_case(&path)
+                    {
+                        watch.acknowledge();
+                    }
                     if self
                         .location
                         .as_ref()
                         .is_some_and(|location| location.path.eq_ignore_ascii_case(&path))
                     {
                         self.directory_dirty = true;
+                        changed = true;
                     }
                 }
                 Reply::Folder {
                     epoch,
+                    sort,
                     location,
                     entries,
                     complete,
@@ -1820,31 +2102,23 @@ impl App {
                     if self.refreshing && !complete {
                         continue;
                     }
+                    changed = true;
                     if location.filesystem
                         && self
                             .watch
                             .as_ref()
                             .is_none_or(|(path, _)| path != &location.path)
                     {
-                        self.watch = Some((
-                            location.path.clone(),
-                            self.backend.watch(location.path.clone())?,
-                        ));
+                        match self.backend.watch(location.path.clone()) {
+                            Ok(watch) => self.watch = Some((location.path.clone(), watch)),
+                            Err(error) => log::warn!("Watching {}: {error:#}", location.path),
+                        }
                     }
                     if self.pending_history {
                         self.history.visit(location.path.clone());
                         self.pending_history = false;
                     }
-                    // SAFETY: our live HWND and a terminated HSTRING remain valid through this synchronous call.
-                    let _ = unsafe {
-                        SetWindowTextW(
-                            self.surface.hwnd(),
-                            &windows::core::HSTRING::from(format!(
-                                "{} — Glaze Files",
-                                location.name
-                            )),
-                        )
-                    };
+                    self.set_window_title(&location.name);
                     self.drop_target
                         .destination
                         .lock()
@@ -1853,6 +2127,14 @@ impl App {
                     self.drop_target
                         .enabled
                         .store(!self.busy, std::sync::atomic::Ordering::Relaxed);
+                    let same_location = self
+                        .location
+                        .as_ref()
+                        .is_some_and(|current| current.path.eq_ignore_ascii_case(&location.path));
+                    if complete && same_location {
+                        let old = self.entries.clone();
+                        self.invalidate_changed_decorations(&old, &entries);
+                    }
                     self.location = Some(location);
                     if let Some(location) = &self.location {
                         self.tabs[self.active_tab].path = location.path.clone();
@@ -1860,23 +2142,41 @@ impl App {
                     }
                     self.loading = !complete;
                     if complete {
-                        self.save_session()?;
+                        self.save_session_best_effort();
                         self.refreshing = false;
                     }
                     self.elapsed_ms = elapsed_ms;
                     self.entries = entries.clone();
-                    if complete {
-                        self.remember_folder();
-                    }
-                    if self.query_text.is_empty() {
-                        self.replace_shown(entries)?;
+                    if sort != self.sort {
+                        if self.query_text.is_empty() {
+                            self.query = self.backend.sort(
+                                self.entries.clone(),
+                                self.sort,
+                                self.sizes.clone(),
+                            );
+                        } else {
+                            self.query = self.backend.search(
+                                self.query_text.clone(),
+                                self.entries.clone(),
+                                self.sort,
+                                self.sizes.clone(),
+                            );
+                        }
                     } else {
-                        self.query = self.backend.search(
-                            self.query_text.clone(),
-                            self.entries.clone(),
-                            self.sort,
-                            self.sizes.clone(),
-                        );
+                        if complete {
+                            self.remember_folder();
+                        }
+                        if self.query_text.is_empty() {
+                            self.query = self.backend.cancel_query();
+                            self.replace_shown(entries)?;
+                        } else {
+                            self.query = self.backend.search(
+                                self.query_text.clone(),
+                                self.entries.clone(),
+                                self.sort,
+                                self.sizes.clone(),
+                            );
+                        }
                     }
                     if complete {
                         log::info!("folder: {} entries in {elapsed_ms} ms", self.entries.len());
@@ -1893,18 +2193,24 @@ impl App {
                     entries,
                     indexed,
                 } if epoch == self.epoch && query == self.query => {
+                    changed = true;
                     self.replace_shown(entries)?;
                     self.indexed = indexed;
                     if self.query_text.is_empty() {
                         self.entries = self.shown.clone();
+                        self.remember_folder();
                     }
                 }
                 Reply::Sizes { epoch, sizes } if epoch == self.epoch => {
+                    changed = true;
                     self.sizes = sizes;
                     if self.sort.column == Column::Size {
                         if self.query_text.is_empty() {
-                            self.backend
-                                .sort(self.entries.clone(), self.sort, self.sizes.clone());
+                            self.query = self.backend.sort(
+                                self.entries.clone(),
+                                self.sort,
+                                self.sizes.clone(),
+                            );
                         } else {
                             self.query = self.backend.search(
                                 self.query_text.clone(),
@@ -1913,39 +2219,71 @@ impl App {
                                 self.sizes.clone(),
                             );
                         }
-                    }
-                }
-                Reply::Image {
-                    epoch,
-                    key,
-                    decoration,
-                } if epoch == self.epoch => {
-                    self.pending_images.remove(&key);
-                    self.decorations.insert(key.clone(), decoration);
-                    self.image_order.push_back(key);
-                    while self.image_order.len() > 384
-                        || self
-                            .decorations
-                            .values()
-                            .filter_map(|d| d.as_ref())
-                            .filter_map(|d| d.image.as_ref())
-                            .map(|image| image.pixels.len())
-                            .sum::<usize>()
-                            > 16 * 1024 * 1024
-                    {
-                        if let Some(key) = self.image_order.pop_front() {
-                            self.decorations.remove(&key);
-                        }
+                    } else {
+                        self.remember_folder();
                     }
                 }
                 Reply::Operation(result) => {
+                    changed = true;
                     self.complete_operation(result)?;
                 }
                 Reply::Error { epoch, message } if epoch == self.epoch => {
+                    changed = true;
+                    let was_refreshing = self.refreshing;
                     self.loading = false;
+                    self.refreshing = false;
+                    self.pending_history = false;
                     self.error = Some(message);
+                    let failed_path = self.tabs[self.active_tab].path.clone();
+                    self.cache.invalidate(&failed_path);
+                    if was_refreshing {
+                        self.location = None;
+                        self.tabs[self.active_tab].location = None;
+                        self.entries = Arc::default();
+                        self.replace_shown(Arc::default())?;
+                        self.sizes.clear();
+                        self.drop_target
+                            .enabled
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        self.drop_target
+                            .destination
+                            .lock()
+                            .map(|mut d| *d = None)
+                            .ok();
+                    }
                 }
                 _ => {}
+            }
+        }
+        while let Ok(reply) = self.backend.image_replies.try_recv() {
+            if reply.epoch != self.epoch {
+                continue;
+            }
+            changed = true;
+            let key = reply.key;
+            self.pending_images.remove(&key);
+            if self
+                .decorations
+                .insert(key.clone(), reply.decoration)
+                .is_some()
+            {
+                self.image_order.retain(|existing| existing != &key);
+            }
+            self.image_order.push_back(key);
+            while self.image_order.len() > 384
+                || self
+                    .decorations
+                    .values()
+                    .filter_map(|d| d.as_ref())
+                    .filter_map(|d| d.image.as_ref())
+                    .map(|image| image.pixels.len())
+                    .sum::<usize>()
+                    > 16 * 1024 * 1024
+            {
+                let Some(key) = self.image_order.pop_front() else {
+                    break;
+                };
+                self.decorations.remove(&key);
             }
         }
         while let Ok(operation) = self.drop_target.requests.try_recv() {
@@ -2045,12 +2383,29 @@ impl Drop for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct OleGuard;
+    impl OleGuard {
+        fn init() -> Self {
+            // SAFETY: this test thread initializes OLE once and balances it in Drop after app drop.
+            unsafe {
+                windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            }
+            Self
+        }
+    }
+    impl Drop for OleGuard {
+        fn drop(&mut self) {
+            // SAFETY: balances the successful OleInitialize on this test thread.
+            unsafe {
+                windows::Win32::System::Ole::OleUninitialize();
+            }
+        }
+    }
+
     #[test]
     fn a_finishing_operation_does_not_cancel_a_new_navigation() {
-        // SAFETY: this test thread owns its OLE apartment and releases the app before uninitializing.
-        unsafe {
-            windows::Win32::System::Ole::OleInitialize(None).unwrap();
-        }
+        let _ole = OleGuard::init();
         let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
             .join(format!("navigation-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
@@ -2066,17 +2421,131 @@ mod tests {
         app.busy = true;
         app.navigate("shell:MyComputerFolder".into(), true).unwrap();
         let navigation = app.epoch;
+        assert!(
+            app.location.is_none(),
+            "cache-miss navigation must not leave the old location active"
+        );
         app.complete_operation(Ok(())).unwrap();
         assert_eq!(
             app.epoch, navigation,
             "operation completion replaced the requested folder"
         );
         assert!(app.loading && app.directory_dirty);
+        assert!(app.drop_target.destination.lock().unwrap().is_none());
         drop(app);
-        // SAFETY: balances OleInitialize after the test's OLE objects have been released.
-        unsafe {
-            windows::Win32::System::Ole::OleUninitialize();
-        }
+        let _ = std::fs::remove_dir(path);
+    }
+
+    #[test]
+    fn switching_tabs_preserves_refreshing_snapshot_and_modal_cancel_clears_error() {
+        let _ole = OleGuard::init();
+        let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
+            .join(format!("tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let path_text = path.to_string_lossy().into_owned();
+        let mut app = App::new(path_text.clone(), Some(Scheme::Dark)).unwrap();
+        let entry = FileEntry {
+            path: path.join("notes.txt").to_string_lossy().into_owned(),
+            name: "notes.txt".into(),
+            directory: false,
+            size: Some(crate::model::Size::Exact(12)),
+            modified: 1,
+            kind: "TXT file".into(),
+            hidden: false,
+        };
+        let entries = Arc::new(vec![entry]);
+        app.location = Some(Location {
+            path: path_text.clone(),
+            name: "Scratch".into(),
+            parent: None,
+            filesystem: true,
+        });
+        app.entries = entries.clone();
+        app.shown = entries;
+        app.selection.choose(0, false, false);
+        app.loading = true;
+        app.refreshing = true;
+        app.tabs.push(crate::tabs::Tab::new("shell:MyComputerFolder".into()));
+        // Keep session persistence a no-op during the test.
+        app.saved_session = (app.tabs.iter().map(|t| t.path.clone()).collect(), 1);
+        app.switch_tab(1).unwrap();
+        app.saved_session = (app.tabs.iter().map(|t| t.path.clone()).collect(), 0);
+        app.switch_tab(0).unwrap();
+        assert_eq!(
+            app.location.as_ref().map(|l| l.path.as_str()),
+            Some(path_text.as_str())
+        );
+        assert_eq!(app.shown.len(), 1);
+        assert_eq!(app.selection.focus, Some(0));
+        assert!(app.refreshing);
+
+        app.focus(Field::NewFolder).unwrap();
+        app.error = Some("Choose a valid file name".into());
+        app.focus(Field::None).unwrap();
+        assert!(app.error.is_none());
+
+        drop(app);
+        let _ = std::fs::remove_dir(path);
+    }
+
+    #[test]
+    fn drive_roots_block_mutation_and_completed_operations_invalidate_cache() {
+        let _ole = OleGuard::init();
+        let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
+            .join(format!("ops-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let path_text = path.to_string_lossy().into_owned();
+        let mut app = App::new(path_text.clone(), Some(Scheme::Dark)).unwrap();
+        app.shown = Arc::new(vec![
+            FileEntry {
+                path: r"C:\".into(),
+                name: "Local Disk (C:)".into(),
+                directory: true,
+                size: None,
+                modified: 0,
+                kind: "Drive".into(),
+                hidden: false,
+            },
+            FileEntry {
+                path: path.join("item.txt").to_string_lossy().into_owned(),
+                name: "item.txt".into(),
+                directory: false,
+                size: Some(crate::model::Size::Exact(4)),
+                modified: 0,
+                kind: "TXT file".into(),
+                hidden: false,
+            },
+        ]);
+        app.selection.choose(0, false, false);
+        assert!(!app.can_modify_selection());
+        assert!(!app.can_rename_selection());
+        app.selection.choose(1, false, false);
+        assert!(app.can_modify_selection());
+        assert!(app.can_rename_selection());
+
+        let dest = path.join("sub").to_string_lossy().into_owned();
+        app.cache.insert(crate::tabs::Folder {
+            location: Location {
+                path: dest.clone(),
+                name: "sub".into(),
+                parent: Some(path_text.clone()),
+                filesystem: true,
+            },
+            entries: Arc::default(),
+            sort: Sort::default(),
+            sizes: HashMap::new(),
+        });
+        assert!(app.cache.get(&dest, Sort::default()).is_some());
+        app.operation_dirs = App::operation_directories(&Operation::Copy {
+            paths: vec![path.join("item.txt").to_string_lossy().into_owned()],
+            destination: dest.clone(),
+            moving: true,
+        });
+        app.loading = true;
+        app.complete_operation(Ok(())).unwrap();
+        assert!(app.cache.get(&dest, Sort::default()).is_none());
+
+        drop(app);
         let _ = std::fs::remove_dir(path);
     }
 }

@@ -185,8 +185,11 @@ impl Value {
         if self.target == to {
             return;
         }
+        // Sample any in-flight transition at `now` so mid-flight retargets begin from the live
+        // position instead of snapping back to the previous painted frame.
+        self.step(now);
         self.target = to;
-        if animate && self.settings.enabled {
+        if animate && self.settings.enabled && (self.value - to).abs() > f32::EPSILON {
             self.animation = Some(self.settings.start(self.value, to, now));
         } else {
             self.animation = None;
@@ -195,9 +198,11 @@ impl Value {
     }
     pub fn step(&mut self, now: Instant) -> bool {
         if let Some(animation) = self.animation {
-            self.value = animation.value(now);
             if animation.done(now) {
+                self.value = self.target;
                 self.animation = None;
+            } else {
+                self.value = animation.value(now);
             }
         }
         self.animation.is_some()
@@ -285,6 +290,31 @@ mod tests {
         assert!(!value.step(now + std::time::Duration::from_millis(70)));
         assert_eq!(value.value, 2.0);
         assert!(!value.step(now + std::time::Duration::from_secs(60)));
+    }
+    #[test]
+    fn mid_flight_retarget_starts_from_live_position_and_skips_zero_distance_ticks() {
+        let config: Motion = serde_json::from_str(
+            r#"{"bar":{"dock":{"hover":{"curve":"linear","duration":100}}}}"#,
+        )
+        .unwrap();
+        let mut value = Value::new(0.0);
+        value.configure(resolve(&config, true, Leaf::Hover, true, false));
+        let t0 = Instant::now();
+        // Enter then immediately leave before any time passes: already at 0.0, so no animation.
+        value.target(1.0, true, t0);
+        value.target(0.0, true, t0);
+        assert_eq!(value.value, 0.0);
+        assert!(!value.step(t0 + std::time::Duration::from_millis(10)));
+
+        // Enter, then reverse at 40 ms without an intervening paint: starts from 0.4, not 0.0.
+        value.target(1.0, true, t0);
+        let t40 = t0 + std::time::Duration::from_millis(40);
+        value.target(0.0, true, t40);
+        assert!((value.value - 0.4).abs() < 0.01, "value={}", value.value);
+        assert!(value.step(t40 + std::time::Duration::from_millis(50)));
+        assert!((value.value - 0.2).abs() < 0.01, "value={}", value.value);
+        assert!(!value.step(t40 + std::time::Duration::from_millis(100)));
+        assert_eq!(value.value, 0.0);
     }
     #[test]
     fn crossing_a_gap_does_not_nudge_distant_icons_or_dividers() {

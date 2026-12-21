@@ -306,12 +306,18 @@ enum Pending {
     Redo,
 }
 
+struct LiveDoc {
+    id: DocId,
+    before: Value,
+    preview: Option<Value>,
+}
+
 pub struct Docs {
     docs: Vec<Doc>,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// A drag in progress: the raw documents before it.
-    live: Option<Vec<(DocId, Value)>>,
+    /// Retain the original undo baseline across intermediate previews.
+    live: Option<Vec<LiveDoc>>,
     pending: Option<Pending>,
     failed_live: Option<String>,
     failed_doc: Option<DocId>,
@@ -600,8 +606,8 @@ impl Docs {
         }
         let before = self.live.get_or_insert_with(Vec::new);
         for (id, raw, effective) in checked {
-            if !before.iter().any(|(b, _)| *b == id) {
-                before.push((id, self.docs[id.index()].raw.clone()));
+            if !before.iter().any(|entry| entry.id == id) {
+                before.push(LiveDoc { id, before: self.docs[id.index()].raw.clone(), preview: None });
             }
             let doc = &mut self.docs[id.index()];
             doc.raw = raw;
@@ -617,15 +623,18 @@ impl Docs {
             return Ok(());
         };
         let mut changes = Vec::new();
-        for (id, old) in &before {
-            let new = self.doc(*id).raw.clone();
-            if *old != new {
-                if let Err(error) = self.write(*id, &new) {
-                    self.live = Some(before);
-                    self.failed_live = Some(label.into());
-                    return Err(error);
-                }
-                changes.push((*id, old.clone(), new));
+        for entry in &before {
+            let new = self.doc(entry.id).raw.clone();
+            // A return to the original position still has to overwrite the last preview.
+            if entry.preview.as_ref().unwrap_or(&entry.before) != &new
+                && let Err(error) = self.write(entry.id, &new)
+            {
+                self.live = Some(before);
+                self.failed_live = Some(label.into());
+                return Err(error);
+            }
+            if entry.before != new {
+                changes.push((entry.id, entry.before.clone(), new));
             }
         }
         self.failed_live = None;
@@ -639,10 +648,25 @@ impl Docs {
         Ok(())
     }
 
+    pub fn preview_drag(&mut self) -> Result<()> {
+        let Some(live) = &self.live else { return Ok(()) };
+        let dirty: Vec<_> = live.iter().filter(|entry| {
+            entry.preview.as_ref().unwrap_or(&entry.before) != &self.doc(entry.id).raw
+        }).map(|entry| entry.id).collect();
+        for id in dirty {
+            self.preview_live(id)?;
+        }
+        Ok(())
+    }
+
     /// Publish a draft's live values while retaining the drag's original undo baseline.
     pub fn preview_live(&mut self, id: DocId) -> Result<()> {
         let raw = self.doc(id).raw.clone();
-        self.write(id, &raw)
+        self.write(id, &raw)?;
+        if let Some(entry) = self.live.iter_mut().flatten().find(|entry| entry.id == id) {
+            entry.preview = Some(raw);
+        }
+        Ok(())
     }
 
     /// Takes back the last step; returns its label.
@@ -1257,6 +1281,37 @@ mod tests {
         assert_eq!(docs.get(DocId::Config, "/paused"), Some(&json!(false)));
         docs.redo().unwrap();
         assert_eq!(docs.get(DocId::Config, "/paused"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn live_preview_returns_to_start_and_undo_ignores_intermediate_positions() {
+        let root = folder("slider-preview");
+        let path = root.join("config.json");
+        let pointer = "/look/material/clarity";
+        let mut docs = Docs::fixture(["{}", r#"{ "version": 1 }"#, "{}", "{}"]);
+        docs.docs[0] = Doc::load(DocId::Config, Some(path.clone()));
+        let edit = |v| op(DocId::Config, pointer, Some(json!(v)));
+        docs.edit("Start", &[edit(0.2)]).unwrap();
+        let saved = || {
+            let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            value.pointer(pointer).cloned().unwrap()
+        };
+        docs.live(&[edit(0.6)]).unwrap();
+        docs.preview_drag().unwrap();
+        assert_eq!(saved(), json!(0.6));
+        assert!(!docs.reload(DocId::Config));
+        docs.live(&[edit(0.2)]).unwrap();
+        docs.commit_live("No change").unwrap();
+        assert_eq!(saved(), json!(0.2));
+        docs.live(&[edit(0.4)]).unwrap();
+        docs.preview_drag().unwrap();
+        docs.live(&[edit(0.8)]).unwrap();
+        docs.commit_live("Clarity").unwrap();
+        assert_eq!(saved(), json!(0.8));
+        assert_eq!(docs.undo().unwrap().as_deref(), Some("Clarity"));
+        assert_eq!(saved(), json!(0.2));
+        assert_eq!(docs.undo().unwrap().as_deref(), Some("Start"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

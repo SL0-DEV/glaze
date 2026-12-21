@@ -152,8 +152,22 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                 );
             });
             crate::ui::anchor(app, "presets", c.view, c.y);
-            crate::panel::presets::view(app, b, c);
+            if !app.panel.as_ref().is_some_and(|state| state.windowed) {
+                crate::panel::presets::view(app, b, c);
+            }
             group(b, c, "Your setup", |b, c| {
+                if app.panel.as_ref().is_some_and(|state| state.windowed) {
+                    row(
+                        b,
+                        c,
+                        Some(glyph::LOOK),
+                        "Desktop presets",
+                        "Home",
+                        "Browse starter desktops on Your desktop",
+                        None,
+                        open(Page::Root),
+                    );
+                }
                 notice(b, c, "Wallpaper, look, bars and widgets in one file, to keep or to move to another PC. Connections stay here.");
                 // Two actions of one kind, side by side.
                 let gap = b.px(8.0);

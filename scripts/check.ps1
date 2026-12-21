@@ -20,7 +20,10 @@ function Invoke-Gate {
     Push-Location -LiteralPath $Directory
     try {
         $env:CARGO_TARGET_DIR = Join-Path $Target $BuildDirectory
-        $executable = Get-Command $Command -ErrorAction Stop
+        # All Rust suites share the machine-wide build lock with live deployments.
+        $executable = if ($Command -eq 'cargo') {
+            Join-Path $PSScriptRoot 'cargo1.ps1'
+        } else { Get-Command $Command -ErrorAction Stop }
         # Windows PowerShell turns redirected native warnings into ErrorRecords.
         $ErrorActionPreference = 'Continue'
         & $executable @Arguments
@@ -45,7 +48,7 @@ function Test-CpuImports {
     try {
         $env:CARGO_TARGET_DIR = Join-Path $Target 'stillkit-build'
         $ErrorActionPreference = 'Continue'
-        $messages = & cargo test -p stillkit --features golden,serde --test no_gpu_driver --no-run --message-format=json
+        $messages = & "$PSScriptRoot\cargo1.ps1" test -p stillkit --features golden,serde --test no_gpu_driver --no-run --message-format=json
         if ($LASTEXITCODE) { throw 'Could not build the CPU import-check executable' }
         $artifact = $messages | Where-Object { $_.StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'no_gpu_driver' -and $_.executable } |
@@ -73,8 +76,12 @@ try {
     # Cranelift can abort a whole Windows test binary when one assertion fails.
     $env:CARGO_PROFILE_DEV_CODEGEN_BACKEND = 'llvm'
     $patchFile = Join-Path $Target 'stillkit-patch.toml'
-    $stillkitCrate = (Join-Path $StillkitPath 'crates\stillkit').Replace('\', '/')
-    [IO.File]::WriteAllText($patchFile, "[patch.`"https://github.com/Snowy7/stillkit`"]`nstillkit = { path = `"$stillkitCrate`" }`n")
+    $crates = (Join-Path $StillkitPath 'crates').Replace('\', '/')
+    [IO.File]::WriteAllText($patchFile, @"
+[patch."https://github.com/Snowy7/stillkit"]
+stillkit = { path = "$crates/stillkit" }
+stillkit-glass = { path = "$crates/stillkit-glass" }
+"@)
     $sdk = Join-Path $repo 'packages\plugin-sdk-ts'
     Invoke-Gate 'TypeScript SDK dependencies' $repo 'plugin-build' pnpm @('--dir', $sdk, 'install', '--frozen-lockfile', '--prefer-offline')
     Invoke-Gate 'TypeScript demo dependencies' $repo 'plugin-build' pnpm @('--dir', (Join-Path $repo 'plugins\hello-ts'), 'install', '--frozen-lockfile', '--prefer-offline')

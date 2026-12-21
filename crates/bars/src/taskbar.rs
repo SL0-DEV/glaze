@@ -12,12 +12,13 @@
 //! [`Shell`] trait, so it's tested without touching the real taskbar.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
     COLORREF, CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, WAIT_ABANDONED,
-    WAIT_OBJECT_0, WPARAM,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -53,6 +54,12 @@ impl JournalLease {
         Self::named(w!("Local\\glaze.taskbar.journal"))
     }
 
+    /// Acquires the journal lease if it becomes available within `timeout`. Returns `Ok(None)`
+    /// when another process (for example a live shell or `--restore`) keeps holding it.
+    pub fn try_acquire(timeout: Duration) -> Result<Option<Self>> {
+        Self::named_timeout(w!("Local\\glaze.taskbar.journal"), timeout)
+    }
+
     fn named(name: PCWSTR) -> Result<Self> {
         // SAFETY: owned session-local mutex, held and released on this thread only.
         let handle = unsafe { CreateMutexW(None, false, name)? };
@@ -67,6 +74,28 @@ impl JournalLease {
             handle,
             _thread: std::marker::PhantomData,
         })
+    }
+
+    fn named_timeout(name: PCWSTR, timeout: Duration) -> Result<Option<Self>> {
+        // SAFETY: owned session-local mutex, held and released on this thread only.
+        let handle = unsafe { CreateMutexW(None, false, name)? };
+        let millis = timeout.as_millis().min(u128::from(INFINITE - 1)) as u32;
+        // SAFETY: valid owned mutex; abandoned ownership is safe after a crashed shell.
+        let status = unsafe { WaitForSingleObject(handle, millis) };
+        if status == WAIT_OBJECT_0 || status == WAIT_ABANDONED {
+            Ok(Some(Self {
+                handle,
+                _thread: std::marker::PhantomData,
+            }))
+        } else {
+            // SAFETY: handle is owned, but the mutex was not acquired.
+            let _ = unsafe { CloseHandle(handle) };
+            if status == WAIT_TIMEOUT {
+                Ok(None)
+            } else {
+                bail!("acquiring taskbar journal: {status:?}");
+            }
+        }
     }
 }
 impl Drop for JournalLease {
@@ -251,8 +280,36 @@ impl<S: Shell> Taskbar<S> {
         }
         self.shell.set_hidden(false)?;
         journal.hidden = false;
-        self.save(&journal)?;
+        if journal.is_empty() {
+            match std::fs::remove_file(&self.path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).context("deleting the taskbar journal"),
+            }
+        } else {
+            self.save(&journal)?;
+        }
         Ok(true)
+    }
+
+    /// Recovers an orphaned taskbar after both core and shell died: touches nothing unless
+    /// Glaze's journal is present, reveals Explorer's windows first so they stop being veiled
+    /// immediately, then replays any remaining app-bar/alignment entries.
+    pub fn recover_orphaned(&mut self) -> Result<bool> {
+        if !self.pending() {
+            return Ok(false);
+        }
+        let revealed = match self.restore_visibility() {
+            Ok(revealed) => revealed,
+            Err(error) => {
+                // Fall through to `restore`, which retries visibility alongside any other
+                // journaled entries and returns the combined error.
+                log::warn!("revealing the native taskbar during crash recovery: {error:#}");
+                false
+            }
+        };
+        let replayed = self.restore()?;
+        Ok(revealed || replayed)
     }
 
     /// `None` if there is no journal. An unreadable one is set aside as `taskbar.json.bad`
@@ -853,5 +910,106 @@ mod tests {
         assert!(bar.load().is_err());
         assert!(!bar.pending());
         assert!(bar.path.with_extension("json.bad").exists());
+    }
+
+    #[test]
+    fn journal_lease_try_acquire_returns_none_while_held_and_acquires_after_release() {
+        let name = format!("Local\\glaze.journal.try.test.{}", std::process::id());
+        let wide = windows::core::HSTRING::from(name.clone());
+        let held = JournalLease::named_timeout(PCWSTR(wide.as_ptr()), Duration::ZERO)
+            .unwrap()
+            .expect("uncontended lease should acquire");
+        let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let wide = windows::core::HSTRING::from(name);
+            let busy =
+                JournalLease::named_timeout(PCWSTR(wide.as_ptr()), Duration::from_millis(20))
+                    .unwrap();
+            busy_tx.send(busy.is_none()).unwrap();
+            release_rx.recv().unwrap();
+            let acquired =
+                JournalLease::named_timeout(PCWSTR(wide.as_ptr()), Duration::from_secs(2))
+                    .unwrap();
+            done_tx.send(acquired.is_some()).unwrap();
+        });
+        assert!(busy_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        drop(held);
+        release_tx.send(()).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn recover_orphaned_touches_nothing_without_a_journal() {
+        let mut bar = taskbar("orphaned-empty");
+        assert!(!bar.recover_orphaned().unwrap());
+        assert_eq!(bar.shell.writes, 0);
+        assert!(!bar.shell.hidden);
+        assert!(!bar.pending());
+    }
+
+    #[test]
+    fn recover_orphaned_restores_full_journal_and_clears_hidden_only_journal() {
+        let mut bar = taskbar("orphaned-full");
+        bar.apply(wanted(TaskbarMode::Hide, Some(Alignment::Left)))
+            .unwrap();
+        assert!(bar.recover_orphaned().unwrap());
+        assert!(same_state(&bar.shell, &user_taskbar()));
+        assert!(!bar.pending());
+
+        // When the user already had auto-hide on, only `hidden` is journaled: revealing alone
+        // clears the empty journal so no stale `{}` file remains.
+        let mut hidden_only = taskbar("orphaned-hidden-only");
+        hidden_only.shell.state |= ABS_AUTOHIDE;
+        hidden_only.apply(wanted(TaskbarMode::Hide, None)).unwrap();
+        assert!(hidden_only.restore_visibility().unwrap());
+        assert!(!hidden_only.shell.hidden);
+        assert!(!hidden_only.pending());
+        assert!(!hidden_only.recover_orphaned().unwrap());
+    }
+
+    #[test]
+    fn recover_orphaned_reveals_even_when_appbar_restore_fails() {
+        struct FailingAppbar(Fake);
+        impl Shell for FailingAppbar {
+            fn appbar_state(&self) -> u32 {
+                self.0.appbar_state()
+            }
+            fn set_appbar_state(&mut self, _state: u32) -> Result<()> {
+                bail!("explorer busy")
+            }
+            fn set_hidden(&mut self, hidden: bool) -> Result<()> {
+                self.0.set_hidden(hidden)
+            }
+            fn alignment(&self) -> Result<Option<u32>> {
+                self.0.alignment()
+            }
+            fn set_alignment(&mut self, value: Option<u32>) -> Result<()> {
+                self.0.set_alignment(value)
+            }
+        }
+
+        let mut hidden = taskbar("orphaned-partial");
+        hidden
+            .apply(wanted(TaskbarMode::Hide, Some(Alignment::Left)))
+            .unwrap();
+        let mut recovery = Taskbar::new(FailingAppbar(hidden.shell), hidden.path);
+        assert!(recovery.recover_orphaned().is_err());
+        assert!(
+            !recovery.shell.0.hidden,
+            "taskbar must already be unveiled and shown despite app-bar failure"
+        );
+        assert_eq!(recovery.shell.0.alignment, None);
+        assert_eq!(
+            recovery.load().unwrap().unwrap(),
+            Journal {
+                appbar: Some(Was { was: ALWAYS_ON_TOP }),
+                hidden: false,
+                alignment: None,
+            },
+            "remaining app-bar entry stays journaled for later retry"
+        );
     }
 }

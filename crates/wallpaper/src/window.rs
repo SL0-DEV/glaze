@@ -8,16 +8,16 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, REC
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
-    TIMER_ALL_ACCESS,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThreadId, INFINITE,
+    SetWaitableTimer, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
-    GetWindowLongPtrW, IDC_ARROW, IsIconic, LoadCursorW, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SW_HIDE,
-    SW_SHOWNA, SetWindowLongPtrW, ShowWindow, WM_APP, WM_DESTROY, WM_ERASEBKGND, WNDCLASSEXW,
-    WS_CHILD, WS_EX_NOACTIVATE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GWLP_USERDATA,
+    GetClientRect, GetWindowLongPtrW, IDC_ARROW, IsIconic, LoadCursorW, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PostQuitMessage, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW,
+    SW_HIDE, SW_SHOWNA, SetWindowLongPtrW, ShowWindow, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_ERASEBKGND, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -28,8 +28,11 @@ pub const WM_RELOAD: u32 = WM_APP + 1;
 pub use glaze_desktop::WM_FACT;
 /// Posted to the main thread when `config.json` changes.
 pub const WM_CONFIG: u32 = WM_APP + 3;
+/// Posted to the main thread by [`DisplayWatcher`] when Windows broadcasts `WM_DISPLAYCHANGE`.
+pub const WM_DISPLAY: u32 = WM_APP + 4;
 
 const CLASS: PCWSTR = w!("glaze.wallpaper");
+const DISPLAY_CLASS: PCWSTR = w!("glaze.wallpaper.display");
 /// The window class of the wallpaper's [`glaze_desktop::ControlWindow`].
 pub const CONTROL_CLASS: PCWSTR = w!("glaze.wallpaper.control");
 const DEV_WINDOW: isize = 1;
@@ -138,6 +141,12 @@ impl Window {
         unsafe { IsIconic(self.0) }.as_bool()
     }
 
+    /// True if this window's own `WS_VISIBLE` style bit is set (independent of parent visibility).
+    pub fn visible(&self) -> bool {
+        // SAFETY: read-only style query on our own window.
+        (unsafe { GetWindowLongPtrW(self.0, GWL_STYLE) } as u32 & WS_VISIBLE.0) != 0
+    }
+
     /// Shows or hides the window without activating it. Hidden, the desktop shows what is under
     /// it: Windows' own wallpaper (the theme's still, see `snapshot`).
     pub fn show(&self, visible: bool) {
@@ -145,6 +154,72 @@ impl Window {
         // SAFETY: our own window, on its thread.
         let _ = unsafe { ShowWindow(self.0, how) };
     }
+}
+
+/// Hidden top-level window that receives Windows' `WM_DISPLAYCHANGE` broadcasts (child desktop
+/// windows and message-only windows do not) and forwards them as [`WM_DISPLAY`] to this thread.
+pub struct DisplayWatcher {
+    hwnd: HWND,
+}
+
+impl DisplayWatcher {
+    pub fn new() -> Result<Self> {
+        // SAFETY: static class/wndproc; creates an invisible top-level tool window destroyed on drop.
+        let hwnd = unsafe {
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(display_wndproc),
+                hInstance: GetModuleHandleW(None)?.into(),
+                lpszClassName: DISPLAY_CLASS,
+                ..Default::default()
+            };
+            // Re-registration in tests or restarts fails harmlessly once registered.
+            RegisterClassExW(&class);
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                DISPLAY_CLASS,
+                w!("Glaze display watcher"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .context("creating wallpaper display watcher")?
+        };
+        Ok(Self { hwnd })
+    }
+}
+
+impl Drop for DisplayWatcher {
+    fn drop(&mut self) {
+        // SAFETY: we own this window and drop it on its creating thread.
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+fn is_display_change(msg: u32) -> bool {
+    msg == WM_DISPLAYCHANGE
+}
+
+unsafe extern "system" fn display_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if is_display_change(msg) {
+        // SAFETY: posting to this thread's own queue; fails harmlessly if shutting down.
+        let _ = unsafe {
+            PostThreadMessageW(GetCurrentThreadId(), WM_DISPLAY, WPARAM(0), LPARAM(0))
+        };
+    }
+    // SAFETY: standard default handling for system-delivered messages.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 impl Drop for Window {
@@ -214,5 +289,19 @@ impl Drop for Waiter {
     fn drop(&mut self) {
         // SAFETY: we own the handle.
         let _ = unsafe { CloseHandle(self.timer) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_watcher_filters_display_changes_and_cleans_up() {
+        assert!(is_display_change(WM_DISPLAYCHANGE));
+        assert!(!is_display_change(WM_APP));
+        let watcher = DisplayWatcher::new().unwrap();
+        assert!(!watcher.hwnd.is_invalid());
+        drop(watcher);
     }
 }

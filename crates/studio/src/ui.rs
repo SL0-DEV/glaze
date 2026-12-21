@@ -11,7 +11,7 @@ use crate::theme::glyph;
 
 pub type B<'a> = Builder<'a, Action>;
 
-/// Studio uses One UI geometry independently of the style being edited on the desktop.
+/// Studio uses crisp desktop geometry independently of the style being edited on the desktop.
 pub fn builder<'a>(
     text: &'a mut glaze_ui::Text,
     palette: &'a glaze_ui::controls::Palette,
@@ -22,15 +22,16 @@ pub fn builder<'a>(
     let mut b = Builder::new(text, palette, ty, scale, input)
         .with_style(glaze_ui::Style::OneUi)
         .with_filled_controls();
-    b.kit.metrics.pad = 18.0;
-    b.kit.metrics.row_single = b.kit.metrics.row;
+    b.kit.metrics.pad = 14.0;
+    b.kit.metrics.row = 40.0;
+    b.kit.metrics.row_single = 38.0;
     b.kit.radius.surface = radius::CARD;
     b.kit.radius.card = radius::CARD;
-    // Pills: buttons, segments, fields and dropdowns round to half their height.
-    b.kit.radius.control = None;
+    // Crisp desktop control corners rather than pill-shaped everything.
+    b.kit.radius.control = Some(radius::CONTROL);
     b.kit.radius.small = radius::SMALL;
-    // Kit icons use a 24-unit grid: 2.625 becomes 1.75 at 16 DIP.
-    b.kit.icon_weight = 2.625;
+    // Kit icons use a 24-unit grid: 2.4 gives crisp strokes at 14-16 DIP.
+    b.kit.icon_weight = 2.4;
     b
 }
 

@@ -445,7 +445,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             CUT,
             Icon::Edit,
             "Cut (Ctrl+X)",
-            !app.selection.items.is_empty(),
+            app.can_modify_selection(),
         ),
         (
             COPY,
@@ -463,13 +463,13 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             RENAME,
             Icon::Notes,
             "Rename (F2)",
-            app.selection.items.len() == 1,
+            app.can_rename_selection(),
         ),
         (
             DELETE,
             Icon::Delete,
             "Recycle (Delete)",
-            !app.selection.items.is_empty(),
+            app.can_modify_selection(),
         ),
     ] {
         let (rect, rest) = actions.take_left(px(36.0), px(2.0));
@@ -871,10 +871,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     }
 
     let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
+    let n = app.shown.len();
+    let suffix = if n == 1 { "" } else { "s" };
     let count = if !app.query_text.is_empty() {
         format!(
-            "{} results · {}",
-            app.shown.len(),
+            "{n} result{suffix} · {}",
             if app.indexed {
                 "Indexed files"
             } else {
@@ -882,9 +883,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             }
         )
     } else if app.loading {
-        format!("{} items · Loading…", app.shown.len())
+        format!("{n} item{suffix} · Loading…")
     } else {
-        format!("{} items", app.shown.len())
+        format!("{n} item{suffix}")
     };
     let selected = if app.selection.items.is_empty() {
         String::new()
@@ -1048,6 +1049,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         app.surface
             .present(ui, app.surface.origin(), (width, height), list)?;
     }
+    app.record_window_geometry((width, height), radius, s);
     app.painted();
     app.place_preview_handler();
     app.request_images();
@@ -1125,13 +1127,18 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
         }
         Some(crate::preview::Content::Text { lines, truncated }) => {
             let line = px(20.0);
-            let offset = app.preview_scroll.offset(now);
             let style = TextStyle::new("Cascadia Mono", px(12.0));
             let character = f.text.measure("M", &style).0.max(1.0);
-            let wrapped = crate::preview::wrapped(
-                lines,
-                (body.width() / character).floor().max(1.0) as usize,
-            );
+            let columns = (body.width() / character).floor().max(1.0) as usize;
+            let mut cache = app.preview_wrapped.borrow_mut();
+            if cache.0 != columns || (cache.1.is_empty() && !lines.is_empty()) {
+                cache.1 = crate::preview::wrapped(lines, columns);
+                cache.0 = columns;
+            }
+            let wrapped = &cache.1;
+            app.preview_scroll
+                .set_extent(wrapped.len() as f32 * line, body.height());
+            let offset = app.preview_scroll.offset(now);
             f.scroll(body, &app.preview_scroll, now, |f, origin| {
                 for i in model::visible_range(wrapped.len(), offset, body.height(), line) {
                     f.push(Op::Text {
@@ -1143,6 +1150,7 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
                 }
                 wrapped.len() as f32 * line
             });
+            drop(cache);
             f.text_in(
                 footer,
                 if *truncated {

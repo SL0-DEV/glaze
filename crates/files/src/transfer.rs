@@ -165,7 +165,7 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
-pub fn drag(paths: &[String]) -> Result<()> {
+pub fn drag(paths: &[String]) -> Result<bool> {
     let data = data_object(paths)?;
     let source: IDropSource = Source.into();
     let mut effect = DROPEFFECT_NONE;
@@ -179,7 +179,7 @@ pub fn drag(paths: &[String]) -> Result<()> {
         )
         .ok()?;
     }
-    Ok(())
+    Ok(effect != DROPEFFECT_NONE)
 }
 
 #[implement(IDropTarget)]
@@ -291,6 +291,14 @@ impl IDropTarget_Impl for Target_Impl {
         if let Some(destination) = self.destination_at(point)
             && let Some(data) = data.as_ref()
             && let Ok(paths) = files(data)
+            && !paths.is_empty()
+            && !paths
+                .iter()
+                .any(|path| crate::shell::is_same_or_descendant(path, &destination))
+            && !(chosen == DROPEFFECT_MOVE
+                && paths
+                    .iter()
+                    .all(|path| crate::shell::same_parent(path, &destination)))
             && self
                 .sender
                 .send(Operation::Copy {

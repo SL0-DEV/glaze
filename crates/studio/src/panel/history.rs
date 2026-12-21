@@ -2,6 +2,7 @@
 //! (`docs::paths`, `watch::start`), so it ignores our versioned file beside config.json.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -252,12 +253,81 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 struct File {
     version: u8,
-    entries: Vec<Entry>,
+    entries: Vec<Arc<Entry>>,
+}
+
+// History is secondary to the settings transaction. Never copy or serialize the entire
+// desktop timeline on the input thread. One writer owns the temp file and keeps only
+// the newest pending snapshot, including a clear or an undo during a slow save.
+#[derive(Debug)]
+struct Writer {
+    revision: u64,
+    pending: Arc<Mutex<Option<(u64, File)>>>,
+    wake: Option<mpsc::SyncSender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(path: PathBuf, inbox: mpsc::Sender<crate::app::Msg>, thread: u32) -> std::io::Result<Self> {
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(None::<(u64, File)>));
+        let slot = Arc::clone(&pending);
+        let worker = std::thread::Builder::new().name("studio-history".into()).spawn(move || {
+            while receiver.recv().is_ok() {
+                let next = slot.lock().unwrap().take();
+                let Some((revision, file)) = next else { continue };
+                if let Err(error) = file.save(&path) {
+                    log::warn!("history save: {error:#}");
+                    if inbox.send(crate::app::Msg::HistoryFailed(revision)).is_ok() && thread != 0 {
+                        crate::wake(thread);
+                    }
+                }
+            }
+        })?;
+        Ok(Self { revision: 0, pending, wake: Some(wake), worker: Some(worker) })
+    }
+
+    fn submit(&mut self, file: File) -> anyhow::Result<()> {
+        self.revision += 1;
+        *self.pending.lock().unwrap() = Some((self.revision, file));
+        match self.wake.as_ref().unwrap().try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("history writer stopped"),
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Closing the channel drains its final wake before Studio releases its instance lock.
+        self.wake.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+const MAX_BYTES: usize = 8 << 20;
+
+impl File {
+    fn save(mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        loop {
+            let bytes = serde_json::to_vec(&self)?;
+            if bytes.len() <= MAX_BYTES {
+                return crate::docs::write_atomic(path, &bytes);
+            }
+            // Never replace readable history with a file beyond our own read limit.
+            anyhow::ensure!(self.entries.len() > 1, "desktop snapshot exceeds history limit");
+            let keep = (self.entries.len() * MAX_BYTES / bytes.len()).max(1);
+            self.entries.drain(..self.entries.len() - keep);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct History {
-    pub entries: Vec<Entry>,
+    pub entries: Vec<Arc<Entry>>,
+    writer: Option<Writer>,
     pub selected: Option<usize>,
     pub error: Option<String>,
     last: Option<Desktop>,
@@ -275,6 +345,12 @@ pub struct PictureKey {
 }
 
 impl History {
+    pub fn save_failed(&mut self, revision: u64) {
+        if self.writer.as_ref().is_some_and(|w| w.revision == revision) {
+            self.error = Some("Couldn't save".into());
+        }
+    }
+
     pub fn end_picks(&mut self) {
         self.last_pick = None;
     }
@@ -306,7 +382,7 @@ fn load(app: &App, history: &mut History) {
     history.loaded = true;
     let Some(path) = path(app) else { return };
     let bytes = match std::fs::read(path) {
-        Ok(bytes) if bytes.len() <= 8 << 20 => bytes,
+        Ok(bytes) if bytes.len() <= MAX_BYTES => bytes,
         Ok(_) => {
             history.error =
                 Some("History is too large to read. It has been left unchanged.".into());
@@ -351,19 +427,20 @@ fn persist(app: &App, history: &mut History) {
         return;
     }
     let Some(path) = path(app) else { return };
-    let bytes = serde_json::to_vec(&File {
+    let file = File {
         version: 2,
         entries: history.entries.clone(),
-    });
-    match bytes
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::docs::write_atomic(&path, &bytes))
-    {
-        Ok(()) => {}
-        Err(error) => {
-            log::warn!("history save: {error}");
-            history.error = Some("Couldn't save".into());
+    };
+    let save = || -> anyhow::Result<()> {
+        let Some(inbox) = &app.inbox else { return file.save(&path) };
+        if history.writer.is_none() {
+            history.writer = Some(Writer::start(path, inbox.clone(), app.thread)?);
         }
+        history.writer.as_mut().unwrap().submit(file)
+    };
+    if let Err(error) = save() {
+        log::warn!("history save: {error:#}");
+        history.error = Some("Couldn't save".into());
     }
 }
 
@@ -429,13 +506,13 @@ fn capture(app: &App, label: Option<&str>, merge: bool) {
         .last()
         .is_none_or(|entry| entry.desktop != desktop)
     {
-        history.entries.push(Entry {
+        history.entries.push(Arc::new(Entry {
             title,
             detail,
             summary,
             at: now(),
             desktop: desktop.clone(),
-        });
+        }));
     }
     if history.entries.len() > 100 {
         history.entries.remove(0);
@@ -722,6 +799,7 @@ pub fn clear(app: &App) {
     }
     *history = History {
         loaded: true,
+        writer: history.writer.take(),
         ..Default::default()
     };
     persist(app, &mut history);
@@ -1148,6 +1226,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn closing_after_a_burst_flushes_the_latest_history_even_after_clear() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.panel = Some(super::super::State::default());
+        observe(&app);
+        let path = std::env::temp_dir().join(format!("studio-history-{}.json", std::process::id()));
+        let (tx, rx) = mpsc::channel();
+        let mut writer = Writer::start(path.clone(), tx, 0).unwrap();
+        let entry = app.panel.as_ref().unwrap().history.borrow().entries[0].clone();
+        for n in 1..=100 {
+            writer.submit(File { version: 2, entries: vec![entry.clone(); n] }).unwrap();
+        }
+        writer.submit(File { version: 2, entries: Vec::new() }).unwrap();
+        drop(writer);
+        assert!(rx.try_recv().is_err());
+        let saved: File = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(saved.entries.is_empty());
+    }
+
+    #[test]
     fn undo_and_redo_end_snapshot_preview_and_keep_now_current() {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
@@ -1275,7 +1374,7 @@ mod tests {
         let mut app = crate::goldens::app(true, &ui);
         app.panel = Some(super::super::State::default());
         observe(&app);
-        app.panel.as_ref().unwrap().history.borrow_mut().entries[0]
+        Arc::make_mut(&mut app.panel.as_ref().unwrap().history.borrow_mut().entries[0])
             .desktop
             .dark = Some(false);
         app.run(crate::actions::Action::Preset("islands"));

@@ -11,9 +11,17 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, GetWindowRect, IsIconic, IsWindowVisible},
 };
 
+#[derive(Clone, Copy)]
+struct State {
+    shape: Shape,
+    radius: f32,
+    scale: f32,
+    material: GlassMaterial,
+}
+
 pub struct Client {
     system: Rc<SystemBackdrop>,
-    current: Option<(Shape, f32, GlassMaterial)>,
+    current: Option<State>,
 }
 
 impl Client {
@@ -36,29 +44,37 @@ impl Client {
 
     /// Windows already moves the layered bitmap. On a pure move, keep that
     /// bitmap and reposition only the frost, even inside the modal drag loop.
-    pub fn follow_move(&mut self, hwnd: HWND, size: (u32, u32)) -> bool {
-        let Some((mut shape, radius, material)) = self.current else {
+    pub fn follow_move(&mut self, hwnd: HWND, size: (u32, u32), scale: f32) -> bool {
+        let Some(mut state) = self.current else {
             return false;
         };
         // SAFETY: the client belongs to this UI thread. These calls only read its state.
-        if size != (shape.width as u32, shape.height as u32)
+        if size != (state.shape.width as u32, state.shape.height as u32)
+            || state.scale != scale
             || unsafe { IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() }
-            || radius != glaze_ui::app_window::corner_radius(hwnd)
+            || state.radius != glaze_ui::app_window::corner_radius(hwnd)
         {
             return false;
         }
-        (shape.x, shape.y) = crate::native::origin(hwnd);
-        self.sync(hwnd, shape, radius, material)
+        (state.shape.x, state.shape.y) = crate::native::origin(hwnd);
+        self.sync(hwnd, state.shape, state.radius, state.scale, state.material)
     }
 
     /// The first frame, failed composition and an interrupted move all use
     /// the opaque face. Never reveal an uncovered area of the desktop.
-    pub fn sync(&mut self, hwnd: HWND, shape: Shape, radius: f32, material: GlassMaterial) -> bool {
-        if let Some((prior, r, tint)) = self.current {
-            if prior != shape || r != radius {
+    pub fn sync(
+        &mut self,
+        hwnd: HWND,
+        shape: Shape,
+        radius: f32,
+        scale: f32,
+        material: GlassMaterial,
+    ) -> bool {
+        if let Some(prior) = self.current {
+            if prior.shape != shape || prior.radius != radius {
                 self.system.place(hwnd, shape, radius);
             }
-            if tint != material {
+            if prior.material != material {
                 self.system.material(hwnd, &material);
             }
         } else if !self.system.open(hwnd, shape, radius, &material) {
@@ -67,7 +83,12 @@ impl Client {
             self.system.close(hwnd);
             return false;
         }
-        self.current = Some((shape, radius, material));
+        self.current = Some(State {
+            shape,
+            radius,
+            scale,
+            material,
+        });
         self.system.follow(hwnd);
         if self
             .system

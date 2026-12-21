@@ -667,8 +667,11 @@ pub fn as_shown(
         return Vec::new();
     };
     let home = |i: &Instance| devices.contains(&i.monitor);
-    let mut taken: Vec<([u32; 2], [u32; 2])> =
-        instances.iter().filter(|i| &i.monitor == main).map(|i| (i.cell, i.size)).collect();
+    let mut taken: Vec<([u32; 2], [u32; 2])> = instances
+        .iter()
+        .filter(|i| &i.monitor == main)
+        .map(|i| grid.clamp(i.cell, fit(i)))
+        .collect();
     let free = |taken: &[([u32; 2], [u32; 2])], cell: [u32; 2], size: [u32; 2]| {
         grid.clamp(cell, size) == (cell, size)
             && !taken.iter().any(|&(c, s)| (0..2).all(|k| cell[k] < c[k] + s[k] && c[k] < cell[k] + size[k]))
@@ -709,8 +712,13 @@ impl Layout {
         last: &BTreeMap<String, String>,
         now: &[(String, String)],
     ) -> Option<BTreeMap<String, String>> {
+        let mut seen_names = HashSet::new();
+        let mut seen_paths = HashSet::new();
         let mut renames = BTreeMap::new();
         for (name, path) in now {
+            if !seen_names.insert(name.as_str()) || !seen_paths.insert(path.as_str()) {
+                return None;
+            }
             if let Some(old) = last.get(path)
                 && old != name
                 && renames.insert(old, name).is_some()
@@ -1227,6 +1235,65 @@ mod tests {
         );
         let full = as_shown(&[instances[0].clone(), instances[1].clone(), instances[2].clone(), instances[3].clone(), at("fifth", "gone", [0, 0], [4, 2])], &devices, 0, &grid, |i| i.size);
         assert!(!full.iter().any(|i| i.instance == "fifth"), "no room left: hidden, not stacked");
+    }
+
+    #[test]
+    fn fallback_widgets_avoid_clamped_home_widgets_and_follow_primary_changes() {
+        let grid = Grid { origin: [0.0; 2], cell: [10.0; 2], gap: 0.0, cols: 8, rows: 4 };
+        let devices = ["d1".to_owned(), "d2".to_owned()];
+        // `clamped-home` was saved at [10, 0] on a wider DPI/resolution, so it clamps to [4, 0] here.
+        let instances = [
+            at("clamped-home", "d1", [10, 0], [4, 2]),
+            at("offline", "d3", [4, 0], [4, 2]),
+            at("side-home", "d2", [0, 0], [4, 2]),
+        ];
+        // When d1 is primary, `offline` must not land on `clamped-home`'s clamped spot [4, 0].
+        let on_d1 = as_shown(&instances, &devices, 0, &grid, |i| i.size);
+        let offline = on_d1.iter().find(|i| i.instance == "offline").unwrap();
+        assert_eq!(offline.monitor, "d1");
+        assert_ne!(offline.cell, [4, 0]);
+        assert_eq!(offline.cell, [0, 0]);
+        // When primary switches to d2, `offline` migrates to d2 without touching saved assignments.
+        let on_d2 = as_shown(&instances, &devices, 1, &grid, |i| i.size);
+        let offline = on_d2.iter().find(|i| i.instance == "offline").unwrap();
+        assert_eq!((offline.monitor.as_str(), offline.cell), ("d2", [4, 0]));
+        assert_eq!(instances[1].monitor, "d3");
+        // When d3 reconnects, `offline` returns to its saved display and cell.
+        let all = ["d1".to_owned(), "d2".to_owned(), "d3".to_owned()];
+        let restored = as_shown(&instances, &all, 1, &grid, |i| i.size);
+        let offline = restored.iter().find(|i| i.instance == "offline").unwrap();
+        assert_eq!((offline.monitor.as_str(), offline.cell), ("d3", [4, 0]));
+    }
+
+    #[test]
+    fn duplicate_display_snapshots_are_rejected_and_disconnected_memory_survives_renumbering() {
+        let mut layout = Layout {
+            instances: vec![
+                at("a", "D1", [0, 0], [2, 2]),
+                at("b", "D2", [0, 0], [2, 2]),
+                at("c", "D3", [0, 0], [2, 2]),
+            ],
+            ..Layout::default()
+        };
+        let last = BTreeMap::from([
+            ("p1".to_owned(), "D1".to_owned()),
+            ("p2".to_owned(), "D2".to_owned()),
+            ("p3".to_owned(), "D3".to_owned()),
+        ]);
+        // Duplicate display name or duplicate device path in a transient snapshot must do nothing.
+        let dup_name = [("D4".to_owned(), "p1".to_owned()), ("D4".to_owned(), "p2".to_owned())];
+        let dup_path = [("D4".to_owned(), "p1".to_owned()), ("D5".to_owned(), "p1".to_owned())];
+        let before = layout.clone();
+        assert!(layout.follow_renamed_displays(&last, &dup_name).is_none());
+        assert!(layout.follow_renamed_displays(&last, &dup_path).is_none());
+        assert_eq!(layout, before);
+        // p3 stays disconnected while p1 and p2 renumber to D4 and D5.
+        let renumbered = [("D4".to_owned(), "p1".to_owned()), ("D5".to_owned(), "p2".to_owned())];
+        let next = layout.follow_renamed_displays(&last, &renumbered).unwrap();
+        assert_eq!(layout.get("a").unwrap().monitor, "D4");
+        assert_eq!(layout.get("b").unwrap().monitor, "D5");
+        assert_eq!(layout.get("c").unwrap().monitor, "D3");
+        assert_eq!(next.get("p3").map(String::as_str), Some("D3"));
     }
 
     #[test]

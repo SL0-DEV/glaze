@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glaze_bars::audio::Volume;
+use super::slider::{self, Latest, Readback};
 use glaze_bars::flyouts::mixer::Device;
 use glaze_bars::flyouts::quick::{PowerMode, RadioKind};
 use glaze_bars::network::{self, Kind as Link, NetworkInfo};
@@ -84,8 +85,11 @@ pub struct Quick {
     media_revision: u64,
     media: Option<MediaCard>,
     artwork: Option<Arc<Image>>,
-    /// The brightness being dragged (applied when the drag ends: DDC/CI is slow).
-    brightness: Option<u32>,
+    brightness_drag: bool,
+    brightness_writes: Latest<u32>,
+    brightness_read: Readback,
+    volume_drag: bool,
+    volume_dirty: bool,
     error: Option<String>,
     /// Quick-lane jobs answering with `QuickControl`, oldest first: `true` for a change. The
     /// lane runs them in order, so each reply pops the front. Tiles wait only while a change is
@@ -129,11 +133,11 @@ impl Drop for Quick {
 impl Quick {
     pub fn new(cx: &mut Cx) -> Self {
         let switch_output = cx.look.switch_output;
-        cx.lanes.quick(|lane| Reply::Quick(lane.read()));
+        let mut brightness_read = Readback::default();
+        brightness_read.request();
         cx.lanes
             .quick(|_| Reply::QuickControl(controls::read(), None));
-        cx.lanes
-            .mixer(move |lane| Reply::Mixer(lane.read(switch_output)));
+        cx.lanes.mixer(|lane| Reply::Outputs(lane.devices()));
         let media_lease = crate::integrations::acquire(Provider::Media).ok();
         // A reopen starts from what was last shown, so its first frame has its final layout;
         // the reads that follow update it in place.
@@ -152,7 +156,11 @@ impl Quick {
             media_revision: u64::MAX,
             media: None,
             artwork: None,
-            brightness: None,
+            brightness_drag: false,
+            brightness_writes: Latest::default(),
+            brightness_read,
+            volume_drag: false,
+            volume_dirty: false,
             error: None,
             jobs: VecDeque::from([false]),
             poll_due: Instant::now() + POLL,
@@ -200,7 +208,11 @@ impl Quick {
             media_revision: 0,
             media,
             artwork: None,
-            brightness: None,
+            brightness_drag: false,
+            brightness_writes: Latest::default(),
+            brightness_read: Readback::default(),
+            volume_drag: false,
+            volume_dirty: false,
             error: None,
             jobs: VecDeque::new(),
             poll_due: Instant::now() + POLL,
@@ -553,7 +565,7 @@ impl Panel for Quick {
 
     fn view(&self, kit: &mut Kit) {
         let tiles = self.tiles();
-        let brightness = self.brightness.or(self.display);
+        let brightness = self.display;
         let volume = self.volume;
         let battery = self.battery;
         let error = self.error.as_deref();
@@ -751,9 +763,8 @@ impl Panel for Quick {
                 if !self.switch_output {
                     return settings("ms-settings:sound");
                 }
-                let switchable = self.switch_output;
                 cx.lanes.mixer(move |lane| match lane.set_output(&id) {
-                    Ok(()) => Reply::Mixer(lane.read(switchable)),
+                    Ok(()) => Reply::Outputs(lane.devices()),
                     Err(e) => Reply::Failed(e),
                 });
                 Effect::Redraw
@@ -763,25 +774,32 @@ impl Panel for Quick {
         }
     }
 
+    fn slider_current(&self, id: HitId) -> Option<f32> {
+        match id {
+            VOLUME => self.volume.map(slider::level),
+            BRIGHTNESS => self.display.map(|v| v as f32 / 100.0),
+            _ => None,
+        }
+    }
+
     fn slide(&mut self, id: HitId, value: f32, done: bool, cx: &mut Cx) -> Effect {
         match id {
             VOLUME => {
-                let unmute = self.volume.is_some_and(|v| v.muted).then_some(false);
-                self.volume = cx
-                    .lanes
-                    .audio()
-                    .and_then(|a| a.change(Some(value), unmute, None));
+                self.volume_drag = !done;
+                slider::master(cx.lanes, &mut self.volume, value, done);
                 Effect::Redraw
             }
             BRIGHTNESS => {
+                self.brightness_drag = !done;
                 let level = (value * 100.0).round() as u32;
-                self.brightness = Some(level);
-                if done {
-                    cx.lanes
-                        .quick(move |lane| match lane.set_brightness(level) {
-                            Ok(()) => Reply::Quick(lane.read()),
-                            Err(e) => Reply::Failed(e),
-                        });
+                self.brightness_read.request();
+                if self.display.replace(level) != Some(level)
+                    && let Some(latest) = self.brightness_writes.push(level)
+                {
+                    cx.lanes.quick(move |lane| match lane.set_brightness(latest()) {
+                        Ok(()) => Reply::Done,
+                        Err(e) => Reply::Failed(e),
+                    });
                 }
                 Effect::Redraw
             }
@@ -791,11 +809,12 @@ impl Panel for Quick {
 
     fn reply(&mut self, reply: &Reply, cx: &mut Cx) -> bool {
         match reply {
-            Reply::Quick(state) => {
-                // Only the display comes from here; the switches from `QuickControl`.
-                let changed = self.brightness.is_some() || self.display != state.brightness;
+            Reply::Quick(ticket, state) => {
+                if !self.brightness_read.accept(*ticket) {
+                    return false;
+                }
+                let changed = self.display != state.brightness;
                 self.display = state.brightness;
-                self.brightness = None;
                 changed
             }
             Reply::QuickControl(live, error) => {
@@ -807,11 +826,11 @@ impl Panel for Quick {
                 self.live = Some(live.clone());
                 changed
             }
-            Reply::Mixer(state) => {
-                let changed = self.devices != state.devices;
+            Reply::Outputs(devices) => {
+                let changed = self.devices != *devices;
                 let switched = self.devices.iter().find(|d| d.default).map(|d| &d.id)
-                    != state.devices.iter().find(|d| d.default).map(|d| &d.id);
-                self.devices = state.devices.clone();
+                    != devices.iter().find(|d| d.default).map(|d| &d.id);
+                self.devices.clone_from(devices);
                 if switched && let Some(audio) = cx.lanes.audio.as_mut() {
                     audio.follow_default();
                     self.volume = audio.read();
@@ -821,8 +840,7 @@ impl Panel for Quick {
             Reply::Failed(e) => {
                 log::warn!("quick settings: {e}");
                 self.error = Some(e.clone());
-                self.brightness = None;
-                cx.lanes.quick(|lane| Reply::Quick(lane.read()));
+                self.brightness_read.request();
                 true
             }
             _ => false,
@@ -837,10 +855,19 @@ impl Panel for Quick {
     fn refresh(&mut self, cx: &mut Cx) -> bool {
         // Device changes can arrive in bursts. Submit one read per loop pass.
         if std::mem::take(&mut self.mixer_dirty) {
-            let switchable = self.switch_output;
-            cx.lanes.mixer(move |lane| Reply::Mixer(lane.read(switchable)));
+            cx.lanes.mixer(|lane| Reply::Outputs(lane.devices()));
         }
-        self.sync_media(cx)
+        if !self.brightness_drag && let Some(ticket) = self.brightness_read.start() {
+            cx.lanes.quick(move |lane| Reply::Quick(ticket, lane.read()));
+        }
+        let previous = self.volume;
+        if !self.volume_drag && std::mem::take(&mut self.volume_dirty)
+            && let Some(a) = cx.lanes.audio.as_mut()
+        {
+            a.follow_default();
+            self.volume = a.read();
+        }
+        self.sync_media(cx) || previous != self.volume
     }
 
     fn context(&mut self, id: HitId, _: &mut Cx) -> Effect {
@@ -865,25 +892,24 @@ impl Panel for Quick {
                 cx.lanes
                     .quick(|_| Reply::QuickControl(controls::read(), None));
             }
-            if self.brightness.is_none() {
-                cx.lanes.quick(|lane| Reply::Quick(lane.read()));
+            if !self.brightness_drag && let Some(ticket) = {
+                self.brightness_read.request();
+                self.brightness_read.start()
+            } {
+                cx.lanes.quick(move |lane| Reply::Quick(ticket, lane.read()));
             }
         }
         (false, Some(self.poll_due))
     }
 
-    fn changed(&mut self, msg: &Msg, cx: &mut Cx) -> bool {
+    fn changed(&mut self, msg: &Msg, _: &mut Cx) -> bool {
         if matches!(msg, Msg::Flyout(super::Done::Changed(super::Watched::Mixer))) {
             self.mixer_dirty = true;
             return false;
         }
         if matches!(msg, Msg::Volume) {
-            let audio = cx.lanes.audio.as_mut();
-            if let Some(a) = audio {
-                a.follow_default();
-                self.volume = a.read();
-            }
-            return true;
+            self.volume_dirty = true;
+            return false;
         }
         if matches!(msg, Msg::Network) {
             let network = network::read(None);

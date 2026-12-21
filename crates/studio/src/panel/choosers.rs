@@ -212,9 +212,9 @@ struct Metrics {
 }
 
 fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option<&[&str]>, strip: bool) -> Metrics {
-    let columns = if b.t.text_scale > 1.0 || w < b.px(if strip { 514.0 } else { 290.0 }) {
+    let columns = if b.t.text_scale > 1.0 || w < b.px(if strip { 300.0 } else { 290.0 }) {
         1
-    } else if w >= b.px(if strip { 800.0 } else { 670.0 }) {
+    } else if w >= b.px(if strip { 620.0 } else { 670.0 }) {
         3
     } else {
         2
@@ -222,7 +222,7 @@ fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option
     let gap = b.px(10.0);
     let width = (w - (columns - 1) as f32 * gap) / columns as f32;
     let picture_height = if strip {
-        (width * 0.38).clamp(b.px(88.0), b.px(158.0))
+        (width * 0.42).clamp(b.px(72.0), b.px(128.0))
     } else if captions.is_some() {
         (width * 10.0 / 16.0).max(b.px(72.0))
     } else {
@@ -872,6 +872,7 @@ mod tests {
             super::super::specimens::Drawing {
                 size: (200.0, 100.0),
                 ops: std::sync::Arc::from([]),
+                hits: std::sync::Arc::from([]),
             },
             None,
         );
@@ -897,6 +898,7 @@ mod tests {
             super::super::specimens::Drawing {
                 size: (200.0, 100.0),
                 ops: std::sync::Arc::from([]),
+                hits: std::sync::Arc::from([]),
             },
             None,
         );

@@ -1,6 +1,8 @@
 //! App-bar registration and work-area reservations, independent of visible surface geometry.
 //! A floating bar reserves its complete band; auto-hide reserves nothing.
 
+use std::time::{Duration, Instant};
+
 use glaze_desktop::Rect;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -10,6 +12,85 @@ use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
     APPBARDATA, SHAppBarMessage,
 };
+
+/// Maximum consecutive re-registrations when Explorer keeps returning a work area that overlaps
+/// the granted band (for example, an interior multi-monitor edge Windows will not carve).
+const MAX_REPAIR_ATTEMPTS: u32 = 3;
+
+/// Grace/backoff schedule after `ABM_SETPOS` leaves `rcWork` overlapping the granted band:
+/// initial set gets a 1 s settle grace; consecutive repairs back off and then stop churning.
+fn repair_backoff(attempts: u32) -> Option<Duration> {
+    match attempts {
+        0 => Some(Duration::from_secs(1)),
+        1 => Some(Duration::from_secs(2)),
+        2 => Some(Duration::from_secs(8)),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RepairState {
+    attempts: u32,
+    next_at: Option<Instant>,
+    /// Overlapping work area already seen after exhausting retries; any change re-arms repair.
+    exhausted_work: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlapDecision {
+    Defer,
+    Repair,
+}
+
+impl RepairState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn on_overlap(&mut self, work: Rect, now: Instant) -> OverlapDecision {
+        if self.exhausted_work.is_some_and(|seen| seen == work) {
+            return OverlapDecision::Defer;
+        }
+        if self.exhausted_work.is_some() {
+            self.reset();
+        }
+        if self.next_at.is_some_and(|at| now < at) {
+            return OverlapDecision::Defer;
+        }
+        OverlapDecision::Repair
+    }
+
+    fn record_post_set(&mut self, work: Rect, was_repair: bool, now: Instant) {
+        let attempts = if was_repair {
+            self.attempts.saturating_add(1)
+        } else {
+            0
+        };
+        if let Some(delay) = repair_backoff(attempts) {
+            self.attempts = attempts;
+            self.next_at = Some(now + delay);
+            self.exhausted_work = None;
+        } else {
+            self.attempts = MAX_REPAIR_ATTEMPTS;
+            self.next_at = None;
+            self.exhausted_work = Some(work);
+        }
+    }
+
+    fn can_repair(&self, work: Rect, now: Instant) -> bool {
+        if self.exhausted_work.is_some_and(|seen| seen == work) {
+            return false;
+        }
+        self.next_at.is_none_or(|at| now >= at)
+    }
+
+    fn next_repair(&self) -> Option<Instant> {
+        self.exhausted_work
+            .is_none()
+            .then_some(self.next_at)
+            .flatten()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -123,9 +204,13 @@ pub struct AppBar {
     edge: Edge,
     callback: u32,
     registered: bool,
+    /// The monitor rectangle for which `band` was granted.
+    monitor: Option<Rect>,
     /// The band last granted, so an unchanged band isn't set again (each set notifies every app
     /// bar, ours included).
     band: Option<Rect>,
+    /// Bounded retry/backoff state when Explorer accepts `ABM_SETPOS` without carving `rcWork`.
+    repair: RepairState,
 }
 
 impl AppBar {
@@ -140,7 +225,9 @@ impl AppBar {
             edge,
             callback,
             registered: true,
+            monitor: None,
             band: None,
+            repair: RepairState::default(),
         })
     }
 
@@ -153,35 +240,46 @@ impl AppBar {
 
     /// As [`reserve`](Self::reserve), but exposes an Explorer refusal so the shell can retry.
     pub fn try_reserve(&mut self, monitor: Rect, thickness: i32) -> Option<Rect> {
+        let now = Instant::now();
         // Explorer can forget a registration without changing the queried band. A cached
         // rectangle alone is not evidence that Windows still excludes it from the work area.
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: read-only monitor queries with initialized storage.
-        let lost = unsafe {
-            GetMonitorInfoW(
-                MonitorFromRect(&to_rect(monitor), MONITOR_DEFAULTTONEAREST),
-                &mut info,
-            )
-        }
-        .as_bool()
-            && self.needs_repair(info.rcWork.into());
-        if lost {
-            log::warn!(
-                "app bar {:?}: work area overlaps reserved band; registering again",
-                self.edge
-            );
-            let mut data = APPBARDATA {
-                cbSize: size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                ..Default::default()
-            };
-            // SAFETY: removes only our own reservation; the HWND remains alive.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
-            self.registered = false;
-            self.band = None;
+        let mut was_repair = false;
+        if self.monitor != Some(monitor) {
+            self.repair.reset();
+        } else if let Some(band) = self.band
+            && let Some(work) = monitor_work(monitor)
+        {
+            if work_excludes_band(work, band, self.edge) {
+                self.repair.reset();
+            } else {
+                match self.repair.on_overlap(work, now) {
+                    OverlapDecision::Defer => return Some(band),
+                    OverlapDecision::Repair => {
+                        was_repair = true;
+                        if self.repair.attempts == 0 {
+                            log::warn!(
+                                "app bar {:?}: work area overlaps reserved band; registering again",
+                                self.edge
+                            );
+                        } else {
+                            log::debug!(
+                                "app bar {:?}: retry {} for overlapping work area",
+                                self.edge,
+                                self.repair.attempts + 1
+                            );
+                        }
+                        let mut data = APPBARDATA {
+                            cbSize: size_of::<APPBARDATA>() as u32,
+                            hWnd: self.hwnd,
+                            ..Default::default()
+                        };
+                        // SAFETY: removes only our own reservation; the HWND remains alive.
+                        unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+                        self.registered = false;
+                        self.band = None;
+                    }
+                }
+            }
         }
         if !self.registered {
             self.registered = register_hwnd(self.hwnd, self.callback);
@@ -199,32 +297,103 @@ impl AppBar {
         // SAFETY: `data` is a valid APPBARDATA for our registered window.
         if unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut data) } == 0 {
             self.band = None;
+            self.monitor = None;
             return None;
         }
         let band = settle(data.rc.into(), self.edge, thickness);
-        if self.band == Some(band) {
+        if !band_on_monitor(band, monitor) {
+            self.band = None;
+            self.monitor = None;
+            return None;
+        }
+        if self.monitor == Some(monitor) && self.band == Some(band) {
             return Some(band);
         }
         data.rc = to_rect(band);
         // SAFETY: as above.
         if unsafe { SHAppBarMessage(ABM_SETPOS, &mut data) } == 0 {
             self.band = None;
+            self.monitor = None;
             return None;
         }
         let granted: Rect = data.rc.into();
+        if !band_on_monitor(granted, monitor) {
+            self.band = None;
+            self.monitor = None;
+            return None;
+        }
+        self.monitor = Some(monitor);
         self.band = Some(granted);
+        if let Some(work) = monitor_work(monitor) {
+            if work_excludes_band(work, granted, self.edge) {
+                self.repair.reset();
+            } else {
+                self.repair.record_post_set(work, was_repair, now);
+            }
+        }
         Some(granted)
     }
 
     /// Forgets the last band (Explorer restarted): the next [`reserve`](Self::reserve) sets it.
     pub fn invalidate(&mut self) {
+        self.monitor = None;
         self.band = None;
+        self.repair.reset();
     }
 
     pub fn needs_repair(&self, work: Rect) -> bool {
         self.band
             .is_some_and(|band| !work_excludes_band(work, band, self.edge))
     }
+
+    /// Whether a work-area overlap repair is currently eligible to run (not in settle backoff
+    /// or exhausted for this unchanged work area).
+    pub fn repair_due(&self, work: Rect, now: Instant) -> bool {
+        self.needs_repair(work) && self.repair.can_repair(work, now)
+    }
+
+    /// When a deferred overlap check/repair should next run, if any.
+    pub fn next_repair(&self) -> Option<Instant> {
+        self.repair.next_repair()
+    }
+
+    /// Clears pending repair backoff once `work` excludes the granted band.
+    pub fn observe_work(&mut self, work: Rect) {
+        if self
+            .band
+            .is_some_and(|band| work_excludes_band(work, band, self.edge))
+        {
+            self.repair.reset();
+        }
+    }
+}
+
+/// Queries the work area of `monitor`, returning `None` if `MonitorFromRect` resolved a
+/// different monitor (for example, mid-topology change after a disconnect).
+fn monitor_work(monitor: Rect) -> Option<Rect> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: read-only monitor queries with initialized storage.
+    let ok = unsafe {
+        GetMonitorInfoW(
+            MonitorFromRect(&to_rect(monitor), MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+    }
+    .as_bool();
+    (ok && Rect::from(info.rcMonitor) == monitor).then(|| info.rcWork.into())
+}
+
+/// Rejects empty or wrong-monitor rectangles returned by `ABM_QUERYPOS` / `ABM_SETPOS`.
+fn band_on_monitor(band: Rect, monitor: Rect) -> bool {
+    band.width > 0
+        && band.height > 0
+        && band.x >= monitor.x
+        && band.y >= monitor.y
+        && band.x + band.width <= monitor.x + monitor.width
+        && band.y + band.height <= monitor.y + monitor.height
 }
 
 /// Registers `hwnd` with Explorer, removing any stale registration for `hwnd` and retrying once
@@ -450,5 +619,63 @@ mod tests {
             window_rect(rect(0, 0, 64, 300), Edge::Left, 1000, tiny),
             rect(0, 0, 800, 300)
         );
+    }
+
+    #[test]
+    fn overlap_repair_backs_off_stops_churning_and_rearms_when_work_changes() {
+        let t0 = Instant::now();
+        let mut state = RepairState::default();
+        // Initial ABM_SETPOS left rcWork overlapping: defer immediate ABN_POSCHANGED for 1 s.
+        state.record_post_set(SCREEN, false, t0);
+        assert_eq!(
+            state.on_overlap(SCREEN, t0 + Duration::from_millis(50)),
+            OverlapDecision::Defer
+        );
+        assert!(!state.can_repair(SCREEN, t0 + Duration::from_millis(50)));
+        assert_eq!(state.next_repair(), Some(t0 + Duration::from_secs(1)));
+
+        // After 1 s grace, attempt 1 runs and backs off 2 s.
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(state.on_overlap(SCREEN, t1), OverlapDecision::Repair);
+        state.record_post_set(SCREEN, true, t1);
+        assert_eq!(
+            state.on_overlap(SCREEN, t1 + Duration::from_secs(1)),
+            OverlapDecision::Defer
+        );
+
+        // Attempt 2 backs off 8 s.
+        let t2 = t1 + Duration::from_secs(2);
+        assert_eq!(state.on_overlap(SCREEN, t2), OverlapDecision::Repair);
+        state.record_post_set(SCREEN, true, t2);
+        assert_eq!(
+            state.on_overlap(SCREEN, t2 + Duration::from_secs(7)),
+            OverlapDecision::Defer
+        );
+
+        // Attempt 3 exhausts retries for this exact work area (no timer, no further churn).
+        let t3 = t2 + Duration::from_secs(8);
+        assert_eq!(state.on_overlap(SCREEN, t3), OverlapDecision::Repair);
+        state.record_post_set(SCREEN, true, t3);
+        assert_eq!(state.next_repair(), None);
+        assert_eq!(
+            state.on_overlap(SCREEN, t3 + Duration::from_secs(3600)),
+            OverlapDecision::Defer
+        );
+
+        // A changed work area re-arms repair cleanly.
+        let changed = rect(0, 0, 2560, 1400);
+        assert!(state.can_repair(changed, t3 + Duration::from_secs(3600)));
+        assert_eq!(
+            state.on_overlap(changed, t3 + Duration::from_secs(3600)),
+            OverlapDecision::Repair
+        );
+    }
+
+    #[test]
+    fn band_on_monitor_rejects_empty_and_cross_monitor_rects() {
+        assert!(band_on_monitor(settle(SCREEN, Edge::Top, 40), SCREEN));
+        assert!(band_on_monitor(settle(LEFT_SCREEN, Edge::Bottom, 70), LEFT_SCREEN));
+        assert!(!band_on_monitor(rect(0, 0, 2560, 0), SCREEN));
+        assert!(!band_on_monitor(settle(SCREEN, Edge::Top, 40), LEFT_SCREEN));
     }
 }

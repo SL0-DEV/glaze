@@ -556,8 +556,97 @@ pub enum Operation {
     },
 }
 
+fn normalized_path(path: &str) -> String {
+    let normalized = path.replace('/', "\\");
+    if drive_root(&normalized) {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized.trim_end_matches('\\').to_ascii_lowercase()
+    }
+}
+
+/// True when `destination` is `source` itself or lies inside `source`.
+pub fn is_same_or_descendant(source: &str, destination: &str) -> bool {
+    let src = normalized_path(source);
+    let dst = normalized_path(destination);
+    if src.is_empty() || dst.is_empty() {
+        return false;
+    }
+    if dst == src {
+        return true;
+    }
+    if src.ends_with('\\') {
+        dst.starts_with(&src)
+    } else {
+        dst.strip_prefix(&src)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
+}
+
+/// True when `path`'s immediate parent directory matches `destination`.
+pub fn same_parent(path: &str, destination: &str) -> bool {
+    let path = path.replace('/', "\\");
+    let Some(parent) = Path::new(&path).parent().and_then(|p| p.to_str()) else {
+        return false;
+    };
+    !parent.is_empty() && normalized_path(parent) == normalized_path(destination)
+}
+
 /// Windows owns progress, elevation, conflict handling, recycle semantics and the undo record.
 pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
+    let operation = match operation {
+        Operation::Copy {
+            paths,
+            destination,
+            moving,
+        } => {
+            for path in &paths {
+                ensure!(
+                    !is_same_or_descendant(path, &destination),
+                    "Cannot copy or move a folder into itself"
+                );
+            }
+            let paths: Vec<String> = if moving {
+                paths
+                    .into_iter()
+                    .filter(|path| !same_parent(path, &destination))
+                    .collect()
+            } else {
+                paths
+            };
+            if paths.is_empty() {
+                return Ok(());
+            }
+            Operation::Copy {
+                paths,
+                destination,
+                moving,
+            }
+        }
+        Operation::Delete { paths, permanent } => {
+            for path in &paths {
+                ensure!(!drive_root(path), "Cannot delete a drive");
+            }
+            Operation::Delete { paths, permanent }
+        }
+        Operation::Rename { path, name } => {
+            ensure!(!drive_root(&path), "Cannot rename a drive");
+            validate_name(&name)?;
+            Operation::Rename { path, name }
+        }
+        Operation::NewFolder { destination, name } => {
+            validate_name(&name)?;
+            Operation::NewFolder { destination, name }
+        }
+    };
+    let rename_on_collision = matches!(
+        &operation,
+        Operation::Copy {
+            paths,
+            destination,
+            moving: false,
+        } if paths.iter().any(|path| same_parent(path, destination))
+    );
     // SAFETY: this STA owns each COM interface; shell items and terminated names remain live until operations finish.
     unsafe {
         let file: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -570,11 +659,14 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
                 ..
             }
         );
-        let flags = if permanent {
+        let mut flags = if permanent {
             FILEOPERATION_FLAGS(0)
         } else {
             FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE
         };
+        if rename_on_collision {
+            flags |= FOF_RENAMEONCOLLISION;
+        }
         file.SetOperationFlags(flags)
             .context("setting operation flags")?;
         match operation {
@@ -600,11 +692,9 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
                 }
             }
             Operation::Rename { path, name } => {
-                validate_name(&name)?;
                 file.RenameItem(&item(&path)?, &HSTRING::from(name), None)?;
             }
             Operation::NewFolder { destination, name } => {
-                validate_name(&name)?;
                 file.NewItem(
                     &item(&destination)?,
                     FILE_ATTRIBUTE_DIRECTORY.0,
@@ -625,10 +715,37 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
+    let stem = name.split('.').next().unwrap_or("");
+    let reserved = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
     ensure!(
         !name.is_empty()
             && name != "."
             && name != ".."
+            && !reserved
             && !name.ends_with(['.', ' '])
             && !name.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c)),
         "Choose a valid file name"
@@ -735,9 +852,72 @@ mod tests {
             "a:b",
             "a\0b",
             "trailing.",
+            "CON",
+            "nul.txt",
+            "Com1",
+            "lpt9.md",
         ] {
             assert!(validate_name(name).is_err(), "{name:?}");
         }
         assert!(validate_name("資料 — notes.txt").is_ok());
+        assert!(validate_name("console.txt").is_ok());
+        assert!(validate_name(".gitignore").is_ok());
+    }
+
+    #[test]
+    fn path_containment_and_same_parent_guards_respect_boundaries_and_casing() {
+        assert!(is_same_or_descendant(r"C:\Work\Dir", r"c:\work\dir"));
+        assert!(is_same_or_descendant(r"C:\Work\Dir", r"C:\Work\Dir\Sub"));
+        assert!(!is_same_or_descendant(r"C:\Work\Dir", r"C:\Work\Dir2"));
+        assert!(is_same_or_descendant(r"C:\", r"C:\Sub"));
+        assert!(same_parent(r"C:\Work\a.txt", r"c:\work"));
+        assert!(same_parent(r"C:\Work\a.txt", r"C:\Work\"));
+        assert!(same_parent(r"C:\a.txt", r"C:\"));
+        assert!(!same_parent(r"C:\Work\a.txt", r"C:\Work\Sub"));
+    }
+
+    #[test]
+    fn operate_rejects_self_copy_and_drive_mutation_before_touching_shell() {
+        assert!(
+            operate(
+                Operation::Copy {
+                    paths: vec![r"C:\Work\Dir".into()],
+                    destination: r"C:\Work\Dir\Nested".into(),
+                    moving: false,
+                },
+                HWND::default(),
+            )
+            .is_err()
+        );
+        assert!(
+            operate(
+                Operation::Delete {
+                    paths: vec![r"C:\".into()],
+                    permanent: false,
+                },
+                HWND::default(),
+            )
+            .is_err()
+        );
+        assert!(
+            operate(
+                Operation::Rename {
+                    path: r"C:\".into(),
+                    name: "Other".into(),
+                },
+                HWND::default(),
+            )
+            .is_err()
+        );
+        // Moving an item into its own parent is a clean no-op.
+        operate(
+            Operation::Copy {
+                paths: vec![r"C:\Work\a.txt".into()],
+                destination: r"C:\Work".into(),
+                moving: true,
+            },
+            HWND::default(),
+        )
+        .unwrap();
     }
 }

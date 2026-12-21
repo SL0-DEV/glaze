@@ -27,6 +27,7 @@ mod restart;
 mod restore;
 mod styling;
 mod system;
+mod taskbar_guard;
 mod tray;
 
 use std::path::PathBuf;
@@ -151,6 +152,13 @@ fn run() -> Result<()> {
     let mut wallpaper = Supervised::new("wallpaper", wallpaper_exe, wallpaper_args);
     wallpaper.start()?;
     startup::ready("core", "spawn_ms");
+    // Detached guard outside core's live process tree: restores Explorer's taskbar from Glaze's
+    // journal if both core and shell are killed together (docs/restore.md).
+    let mut taskbar_guard = shell.as_ref().and_then(|_| {
+        taskbar_guard::Guard::start(&exe)
+            .inspect_err(|e| log::warn!("taskbar recovery guard unavailable: {e:#}"))
+            .ok()
+    });
     log::info!("running; panic hotkey: Ctrl+Alt+Shift+Backspace");
 
     // Failing to show a tray icon must not stop the wallpaper.
@@ -355,6 +363,11 @@ fn run() -> Result<()> {
         child.stop_gracefully(bars::ask_to_close, bars::GRACE);
     }
     bars::replay_journal();
+    // Shell is gone and any taskbar journal has been replayed: disarm the detached guard before
+    // exiting so no guard process lingers past quit, deploy, or uninstall.
+    if let Some(guard) = taskbar_guard.take() {
+        guard.disarm();
+    }
     wallpaper.stop();
     if let Some(child) = &mut file_index {
         child.stop();

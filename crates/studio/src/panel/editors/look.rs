@@ -15,6 +15,7 @@ pub(super) const STYLES: [(Style, &str, &str); 5] = [
 ];
 
 pub fn view(app: &App, b: &mut B, c: &mut Col) {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let wallpaper = crate::panel::wallpaper_look::target(app);
     let subtitle = if app.nav.look_theme {
         format!(
@@ -24,47 +25,49 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     } else {
         "Your look".into()
     };
-    // Reset says what it does, at the scope switch's height (or the title's, without one).
-    let reset_label = if app.nav.look_theme { "Reset to style defaults" } else { "Reset to wallpaper's look" };
-    let reset_w = b.measure(reset_label, &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
-    let reset_y = if wallpaper.is_some() { c.y + b.px(6.0) } else { c.y };
-    crate::panel::controls::button(
-        b,
-        Rect::new(c.right() - reset_w, reset_y, reset_w, b.px(30.0)),
-        reset_label,
-        Some(glyph::RESET),
-        false,
-        !app.nav.look_theme || wallpaper.is_some_and(|wallpaper| wallpaper.editable()),
-        if app.nav.look_theme {
-            wallpaper.map_or(Action::None, |wallpaper| {
-                crate::panel::wallpaper_look::style_action(
-                    wallpaper,
-                    crate::panel::wallpaper_look::selected(&crate::panel::saving::theme_value(
-                        app, wallpaper,
-                    ))
-                    .unwrap_or_default(),
-                )
-            })
-        } else {
-            Action::LookReset
-        },
-    );
-    page_title(app, b, c, "Look", &subtitle);
-    if wallpaper.is_some() {
-        let labels = ["Your look", "This wallpaper's"];
-        let w = b.segmented_width(&labels).max(b.px(260.0)).min(c.w);
-        let r = Rect::new(c.x, c.y + b.px(6.0), w, b.px(30.0));
-        b.segmented(
-            key("panel-look-scope"),
-            r,
-            &labels,
-            Some(usize::from(app.nav.look_theme)),
-            "Look scope",
-            true,
-            |i| Action::Panel(Command::Scope(i == 1)),
+    // In standalone mode, Scope and Reset live in the Look stage header beside this inspector.
+    if !windowed {
+        let reset_label = if app.nav.look_theme { "Reset to style defaults" } else { "Reset to wallpaper's look" };
+        let reset_w = b.measure(reset_label, &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
+        let reset_y = if wallpaper.is_some() { c.y + b.px(6.0) } else { c.y };
+        crate::panel::controls::button(
+            b,
+            Rect::new(c.right() - reset_w, reset_y, reset_w, b.px(30.0)),
+            reset_label,
+            Some(glyph::RESET),
+            false,
+            !app.nav.look_theme || wallpaper.is_some_and(|wallpaper| wallpaper.editable()),
+            if app.nav.look_theme {
+                wallpaper.map_or(Action::None, |wallpaper| {
+                    crate::panel::wallpaper_look::style_action(
+                        wallpaper,
+                        crate::panel::wallpaper_look::selected(&crate::panel::saving::theme_value(
+                            app, wallpaper,
+                        ))
+                        .unwrap_or_default(),
+                    )
+                })
+            } else {
+                Action::LookReset
+            },
         );
-        b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
-        c.y = r.bottom + b.px(4.0);
+        page_title(app, b, c, "Look", &subtitle);
+        if wallpaper.is_some() {
+            let labels = ["Your look", "This wallpaper's"];
+            let w = b.segmented_width(&labels).max(b.px(260.0)).min(c.w);
+            let r = Rect::new(c.x, c.y + b.px(6.0), w, b.px(30.0));
+            b.segmented(
+                key("panel-look-scope"),
+                r,
+                &labels,
+                Some(usize::from(app.nav.look_theme)),
+                "Look scope",
+                true,
+                |i| Action::Panel(Command::Scope(i == 1)),
+            );
+            b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
+            c.y = r.bottom + b.px(4.0);
+        }
     }
     if app.nav.look_theme {
         if wallpaper.is_none() {

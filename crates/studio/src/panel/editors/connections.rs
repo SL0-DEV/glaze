@@ -76,7 +76,39 @@ pub fn summary(app: &App) -> String {
     format!("{connected} connected")
 }
 
+/// Human-readable one-line fallback when a plugin manifest omits face names.
+fn plugin_fallback_caption(id: &str) -> Option<&'static str> {
+    match id {
+        "discord" => Some("Voice status, mute controls, and unread notifications"),
+        "grok" => Some("Quick AI chat and desktop prompts"),
+        "obs" => Some("Stream and recording status, scene switching"),
+        "tailscale" => Some("Mesh VPN status and connected tailnet peers"),
+        "rss" => Some("Live headlines from your RSS feeds"),
+        "weather" => Some("Current conditions and multi-day forecast"),
+        "docker" => Some("Running containers and quick controls"),
+        "t3" => Some("Active AI coding threads and agent status"),
+        _ => None,
+    }
+}
+
+/// First valid connection index when the current selection is empty or replaced.
+fn resolved_index(app: &App) -> Option<usize> {
+    let index = app.nav.integration;
+    let all: Vec<usize> = ["Connected", "Built in", "Available"]
+        .into_iter()
+        .flat_map(|g| members(app, g))
+        .collect();
+    if all.contains(&index) {
+        Some(index)
+    } else {
+        all.into_iter().next()
+    }
+}
+
 pub fn list(app: &App, b: &mut B, c: &mut Col) {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    let selected = resolved_index(app);
+    let dark = b.p.dark;
     page_title(app, b, c, "Connections", "Your apps and built-in data sources");
     for name in ["Connected", "Built in", "Available"] {
         let members = members(app, name);
@@ -85,16 +117,19 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
         }
         group(b, c, name, |b, c| {
             for index in members {
+                let row_selected = windowed.then_some(selected == Some(index));
                 if let Some(item) = legacy::LIST.get(index) {
                     let on = legacy::enabled(app, item);
-                    crate::panel::controls::artwork_row(
+                    crate::panel::controls::connection_row(
                         b,
                         c,
                         item.glyph,
                         None,
+                        on.then(|| crate::panel::tokens::status_ok(dark)),
                         item.name,
                         if on { "On" } else { "Off" },
                         item.adds,
+                        row_selected,
                         Action::Panel(Command::Connection(index)),
                     );
                     continue;
@@ -104,6 +139,12 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
                 let (status, reason) = match plugin_status(app, &item.id).split_once(": ") {
                     Some((word, reason)) => (word, Some(reason)),
                     None => (plugin_status(app, &item.id), None),
+                };
+                let dot = match status {
+                    "Live" => Some(crate::panel::tokens::status_ok(dark)),
+                    "Starting" | "Restarting" => Some(crate::panel::tokens::status_warn(dark)),
+                    "Stopped" => Some(crate::panel::tokens::status_err(dark)),
+                    _ => None,
                 };
                 // One vocabulary with the built-ins: running reads On. Under "Available" the heading
                 // already says it, so the row needs no status.
@@ -121,15 +162,17 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
                         .map(|f| f.name.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    if faces.is_empty() {
-                        [item.version.as_deref(), item.author.as_deref()]
+                    if !faces.is_empty() {
+                        faces
+                    } else if let Some(fallback) = plugin_fallback_caption(&item.id) {
+                        fallback.to_owned()
+                    } else {
+                        [item.author.as_deref(), item.version.as_deref()]
                             .into_iter()
                             .flatten()
                             .filter(|text| !text.is_empty())
                             .collect::<Vec<_>>()
                             .join(" · ")
-                    } else {
-                        faces
                     }
                 };
                 let image = crate::panel::icons::plugin_image(app, &format!("custom:{}", item.id));
@@ -138,14 +181,16 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
                     "weather" => glaze_ui::icons::Icon::CloudSun.into(),
                     _ => glyph::INTEGRATIONS,
                 };
-                crate::panel::controls::artwork_row(
+                crate::panel::controls::connection_row(
                     b,
                     c,
                     icon,
                     image.as_ref(),
+                    dot,
                     &item.name,
                     status,
                     &detail,
+                    row_selected,
                     Action::Panel(Command::Connection(index)),
                 );
             }
@@ -166,13 +211,23 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
 }
 
 pub fn details(app: &App, b: &mut B, c: &mut Col) {
-    let index = app.nav.integration;
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    let Some(index) = resolved_index(app) else {
+        return;
+    };
     if let Some(plugin) = index
         .checked_sub(legacy::LIST.len())
         .and_then(|i| app.plugins.installed.get(i))
     {
         let status = plugin_status(app, &plugin.id);
-        page_title(app, b, c, &plugin.name, status);
+        if windowed {
+            text(b, Rect::new(c.x, c.y, c.w, height(b, 26.0)), &plugin.name, 18.0, 600, b.p.ink1, Align::Start);
+            c.y += height(b, 26.0);
+            text(b, Rect::new(c.x, c.y, c.w, height(b, 18.0)), status, 12.0, 400, b.p.ink3, Align::Start);
+            c.y += height(b, 24.0);
+        } else {
+            page_title(app, b, c, &plugin.name, status);
+        }
         crate::panel::controls::displays(app, b, c);
         let disabled = app.plugins.preferences.disabled.contains(&plugin.id);
         let needs_attention = status.starts_with("Stopped") || status.starts_with("Restarting");
@@ -344,16 +399,15 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
         return;
     };
     let on = legacy::enabled(app, item);
-    page_title(app,
-        b,
-        c,
-        item.name,
-        if on {
-            "Built in · On"
-        } else {
-            "Built in · Off"
-        },
-    );
+    let status_text = if on { "Built in · On" } else { "Built in · Off" };
+    if windowed {
+        text(b, Rect::new(c.x, c.y, c.w, height(b, 26.0)), item.name, 18.0, 600, b.p.ink1, Align::Start);
+        c.y += height(b, 26.0);
+        text(b, Rect::new(c.x, c.y, c.w, height(b, 18.0)), status_text, 12.0, 400, b.p.ink3, Align::Start);
+        c.y += height(b, 24.0);
+    } else {
+        page_title(app, b, c, item.name, status_text);
+    }
     crate::panel::controls::displays(app, b, c);
     group(b, c, "Connection", |b, c| {
         notice(b, c, item.adds);

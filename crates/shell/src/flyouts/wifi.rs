@@ -525,7 +525,7 @@ impl Panel for Wifi {
                 }
                 changed
             }
-            Reply::Quick(quick) => {
+            Reply::Quick(_, quick) => {
                 let radio = quick
                     .radios
                     .iter()

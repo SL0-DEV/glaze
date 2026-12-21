@@ -42,6 +42,29 @@ if ((Get-Content -LiteralPath "$install\local-test.txt") -ne 'local file' -or
     [Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
     throw 'In-place repair did not preserve data.'
 }
+$installedDoc = Join-Path $install 'docs\release-test.md'
+$docOriginal = [IO.File]::ReadAllBytes($installedDoc)
+$docModified = [Text.Encoding]::UTF8.GetBytes("user edited release doc`n")
+try {
+    [IO.File]::WriteAllBytes($installedDoc, $docModified)
+    Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } 'locally modified tracked file'
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($installedDoc)) -ne [Convert]::ToBase64String($docModified) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
+        throw 'Refused upgrade did not preserve locally modified content.'
+    }
+} finally { [IO.File]::WriteAllBytes($installedDoc, $docOriginal) }
+$upgradeLock = [IO.File]::OpenRead($installedDoc)
+try {
+    Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } 'locked file during in-place upgrade'
+    if ((Get-Content -LiteralPath "$install\local-test.txt") -ne 'local file' -or
+        -not (Test-Path -LiteralPath "$install\glaze-core.exe" -PathType Leaf) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
+        throw 'Failed in-place upgrade did not preserve the existing installation.'
+    }
+    if (@(Get-ChildItem -LiteralPath (Split-Path $install -Parent) -Filter '.glaze-update-*' -Force).Count) {
+        throw 'Failed in-place upgrade left a temporary staging folder behind.'
+    }
+} finally { $upgradeLock.Dispose() }
 $record = Read-InstallState $install
 $record.version = '99.0.0'
 $record | ConvertTo-Json | Set-Content -LiteralPath "$install\glaze-install.json" -Encoding UTF8

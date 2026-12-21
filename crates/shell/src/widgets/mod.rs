@@ -112,14 +112,17 @@ pub struct WorkCosts {
 struct Drag {
     id: String,
     start: (i32, i32),
+    pointer: (i32, i32),
     original: Rect,
     pending: Rect,
     resize: bool,
     edges: [bool; 4],
     monitor: usize,
+    dpi_scale: f32,
     cell: [u32; 2],
     size: [u32; 2],
     target: Option<(usize, [u32; 2], [u32; 2])>,
+    ghost_state: Option<(usize, [u32; 2], [u32; 2], bool)>,
 }
 struct Settle {
     from: Rect,
@@ -181,8 +184,6 @@ pub struct Widgets {
     monitors: Vec<Monitor>,
     /// The display names the saved layout was last checked against ([`Self::follow_display_names`]).
     names_checked: Vec<String>,
-    /// A partial wake-up can put a different physical display under a saved name.
-    display_names_stable: bool,
     covered: Vec<bool>,
     windows: WindowEvents,
     _control: control::Control,
@@ -339,7 +340,6 @@ impl Widgets {
             desktop_events,
             monitors,
             names_checked: Vec::new(),
-            display_names_stable: false,
             covered: Vec::new(),
             windows: WindowEvents::install(),
             _control,
@@ -402,15 +402,19 @@ impl Widgets {
     /// other widget notifications use the shell inbox so COM modal waits preserve them.
     pub fn raw_message(&mut self, msg: &MSG) {
         self.plugin_events.message(msg);
-        if (msg.message == WM_DISPLAY && msg.hwnd.is_invalid()) || msg.message == WM_TIMECHANGE {
+        if msg.message == WM_DISPLAY && msg.hwnd.is_invalid() {
             // The same display numbers may now refer to different monitor paths.
             self.names_checked.clear();
             self.cancel_drag();
             self.settling.clear();
-            self.edit_geometry_dirty = true;
+            self.finish_fields();
             self.monitors = monitor_infos();
+            self.refresh_covered();
+            self.plates.clear();
+            self.edit_geometry_dirty = true;
             self.stats.refresh_devices();
             self.reconcile_needed = true;
+        } else if msg.message == WM_TIMECHANGE {
             for entry in self.entries.values_mut() {
                 entry.model.dirty = true;
                 entry.model.next = Some(Instant::now());
@@ -487,6 +491,9 @@ impl Widgets {
                         self.settling.clear();
                         self.finish_fields();
                         self.layout = layout;
+                        if self.selected.as_deref().is_some_and(|id| self.layout.get(id).is_none()) {
+                            self.select(None);
+                        }
                         self.reconcile_needed = true;
                         // Undo would revert the other writer's change too.
                         self.history.clear();
@@ -513,6 +520,8 @@ impl Widgets {
                     self.cancel_drag();
                     self.settling.clear();
                     self.monitors = monitor_infos();
+                    self.refresh_covered();
+                    self.plates.clear();
                     self.edit_geometry_dirty = true;
                     self.reconcile_needed = true;
                 }
@@ -662,9 +671,11 @@ impl Widgets {
             let label = self.registry.get(&e.model.placed.widget)
                 .map_or(e.model.placed.widget.as_str(), |w| w.manifest.name.as_str());
             let screen = self.monitors.get(e.monitor)?;
+            let effective = self.studio_layout.as_ref().unwrap_or(&self.layout);
+            let bars = self.studio_bars.as_ref().unwrap_or(&self.bars);
             let resize = self.registry.get(&e.model.placed.widget).map(|w| crate::studio_pick::resize::Spec {
                 resizable: w.manifest.resizable,
-                grid: grid_for_bars(&self.layout, screen, &self.bars),
+                grid: grid_for_bars(effective, screen, bars),
                 cell: e.model.placed.cell, size: e.model.placed.size,
                 saved_cell: self.layout.get(id).map_or(e.model.placed.cell, |i| i.cell),
                 saved_size: self.layout.get(id).map_or(e.model.placed.size, |i| i.size),
@@ -831,7 +842,11 @@ impl Widgets {
                 Ok(host) => {
                     self.host = Some(host);
                     self.desktop_events.set_host(Some(host));
+                    self.names_checked.clear();
                     self.monitors = monitor_infos();
+                    self.refresh_covered();
+                    self.plates.clear();
+                    self.edit_geometry_dirty = true;
                     self.reconcile_needed = true;
                 }
                 Err(e) => log::warn!("widget desktop: {e:#}"),
@@ -1198,46 +1213,42 @@ impl Widgets {
         self.costs.poll_us += instant.elapsed().as_micros() as u64;
     }
 
+    fn refresh_covered(&mut self) {
+        self.covered =
+            if std::env::var_os("GLAZE_WIDGETS_IGNORE_COVERED").is_some_and(|v| v == "1") {
+                vec![false; self.monitors.len()]
+            } else {
+                covered_monitors(&self.monitors.iter().map(|m| m.rect).collect::<Vec<_>>())
+            };
+    }
+
+    /// Computes each monitor's widget grid once per layout pass (reading Windows' icon spacing
+    /// once rather than per monitor and per widget).
+    fn grids_for(&self, layout: &Layout, bars: &BarsConfig) -> Vec<Grid> {
+        let icon = icon_cell();
+        self.monitors
+            .iter()
+            .map(|monitor| Grid::new(&layout.grid, icon, usable_for(monitor, bars)))
+            .collect()
+    }
+
     fn reconcile(&mut self, ui: &mut Ui, now: Stamp, instant: Instant) -> Result<()> {
         let Some(host) = self.host else {
             return Ok(());
         };
         let devices: Vec<_> = self.monitors.iter().map(|m| m.device.clone()).collect();
         let primary = self.monitors.iter().position(|m| m.primary).unwrap_or(0);
-        if self.studio_layout.is_none() && self.names_checked != devices {
-            self.display_names_stable = self.follow_display_names(&devices);
+        if self.studio_layout.is_none()
+            && self.names_checked != devices
+            && self.follow_display_names(&devices)
+        {
             self.names_checked = devices.clone();
         }
-        let mut effective = self.studio_layout.clone().unwrap_or_else(|| self.layout.clone());
-        let mut constrained = effective.clone();
-        for monitor in &self.monitors {
-            let grid = grid_for_bars(&effective, monitor, self.studio_bars.as_ref().unwrap_or(&self.bars));
-            constrained.instances = edit::constrain(
-                &grid,
-                &constrained.instances,
-                &monitor.device,
-                &self.registry,
-            );
-        }
-        if constrained != effective {
-            if self.studio_layout.is_none() && self.display_names_stable {
-                self.commit_layout(constrained.clone());
-            }
-            effective = constrained;
-        }
-        // Widgets whose display is gone show on the main one, never over another widget.
-        let shown = match self.monitors.get(primary) {
-            Some(main) => {
-                let grid = grid_for_bars(&effective, main, self.studio_bars.as_ref().unwrap_or(&self.bars));
-                layout::as_shown(&effective.instances, &devices, primary, &grid, |i| {
-                    self.registry
-                        .get(&i.widget)
-                        .and_then(|w| w.manifest.fit_size(i.size.map(f64::from), [grid.cols, grid.rows]))
-                        .unwrap_or(i.size)
-                })
-            }
-            None => effective.instances.clone(),
-        };
+        let effective = self.studio_layout.clone().unwrap_or_else(|| self.layout.clone());
+        let grids = self.grids_for(&effective, self.studio_bars.as_ref().unwrap_or(&self.bars));
+        // Constrain per display and place offline-display widgets on primary without mutating
+        // the saved layout, so custom placement and monitor assignments return intact.
+        let shown = edit::shown_instances(&effective.instances, &self.monitors, &grids, &self.registry);
         let installed: BTreeSet<_> = shown.iter().map(|i| i.instance.clone()).collect();
         let removed: Vec<_> = self
             .entries
@@ -1245,7 +1256,22 @@ impl Widgets {
             .filter(|id| !installed.contains(*id))
             .cloned()
             .collect();
+        // SAFETY: read-only focus/foreground queries on the owning UI thread.
+        let (focused, foreground) = unsafe {
+            (
+                windows::Win32::UI::Input::KeyboardAndMouse::GetFocus(),
+                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            )
+        };
+        let mut focus_lost = false;
         for id in removed {
+            if self
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.surface.hwnd() == focused || e.surface.hwnd() == foreground)
+            {
+                focus_lost = true;
+            }
             self.forget(&id);
             self.entries.remove(&id);
         }
@@ -1259,7 +1285,7 @@ impl Widgets {
             };
             let monitor = devices.iter().position(|d| d == device).unwrap();
             let screen = &self.monitors[monitor];
-            let grid = grid_for_bars(&effective, screen, self.studio_bars.as_ref().unwrap_or(&self.bars));
+            let grid = grids[monitor];
             let base = effective
                 .appearance
                 .over(&look::base(self.studio_skin.as_ref().unwrap_or(&self.skin)));
@@ -1327,13 +1353,43 @@ impl Widgets {
             }
             entry.surface.set_no_activate(self.studio_active);
             let was_visible = entry.model.visible;
+            let mut next_tokens = surface_tokens(
+                &placed,
+                self.studio_skin.as_ref().unwrap_or(&self.skin),
+                &self.knobs,
+                screen.dpi as f32 / 96.0,
+                rect,
+            );
+            next_tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
+            let corner_override = instance
+                .appearance
+                .radius
+                .or(self.desktop_look.shape.corners)
+                .or(effective.appearance.radius)
+                .or(self.studio_skin.as_ref().unwrap_or(&self.skin).appearance.radius);
+            let edge_override = instance
+                .appearance
+                .border
+                .or(self.desktop_look.shape.edge)
+                .or(effective.appearance.border);
             // Cell/size changes do not invalidate content, decoded art, or service subscriptions.
             let changed = entry.model.placed.widget != placed.widget
                 || entry.model.placed.settings != placed.settings;
+            let dragging = self
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.id == instance.instance);
+            let settling = self.settling.contains_key(&instance.instance);
             let restyled = entry.model.placed.appearance != placed.appearance
-                || entry.rect.width().round() != rect.width().round()
-                || entry.rect.height().round() != rect.height().round()
-                || entry.dpi_scale != screen.dpi as f32 / 96.0;
+                || entry.tokens.colors.text != next_tokens.colors.text
+                || entry.tokens.colors.text_dim != next_tokens.colors.text_dim
+                || entry.tokens.icon_set != next_tokens.icon_set
+                || entry.model.corner_override != corner_override
+                || entry.model.edge_override != edge_override
+                || (!dragging
+                    && (entry.rect.width().round() != rect.width().round()
+                        || entry.rect.height().round() != rect.height().round()
+                        || entry.dpi_scale != screen.dpi as f32 / 96.0));
             entry.model.dirty |= restyled;
             entry.painted &= !restyled;
             if changed {
@@ -1346,26 +1402,17 @@ impl Widgets {
                 entry.model.photo = model::Photo::default();
                 entry.model.dirty = true;
             }
-            entry.tokens = surface_tokens(&placed, self.studio_skin.as_ref().unwrap_or(&self.skin), &self.knobs, screen.dpi as f32 / 96.0, rect);
-            entry.tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
-            entry.model.corner_override = instance.appearance.radius.or(self.desktop_look.shape.corners).or(effective.appearance.radius).or(self.studio_skin.as_ref().unwrap_or(&self.skin).appearance.radius);
-            entry.model.edge_override = instance.appearance.border.or(self.desktop_look.shape.edge).or(effective.appearance.border);
+            entry.tokens = next_tokens;
+            entry.model.corner_override = corner_override;
+            entry.model.edge_override = edge_override;
             entry.model.placed = placed;
-            if !self.settling.contains_key(&instance.instance)
-                && !self
-                    .drag
-                    .as_ref()
-                    .is_some_and(|d| d.id == instance.instance)
-            {
-                entry.rect = rect;
-                if visible && entry.surface.is_visible() {
-                    entry
-                        .surface
-                        .move_to((rect.left.round() as i32, rect.top.round() as i32))?;
+            if !dragging {
+                if !settling {
+                    entry.rect = rect;
                 }
+                entry.monitor = monitor;
+                entry.dpi_scale = screen.dpi as f32 / 96.0;
             }
-            entry.monitor = monitor;
-            entry.dpi_scale = screen.dpi as f32 / 96.0;
             entry.model.visible = visible;
             let selected = self.editing && self.selected.as_deref() == Some(instance.instance.as_str());
             if entry.model.edit_selected != selected {
@@ -1429,6 +1476,15 @@ impl Widgets {
                 entry.model.next = None;
                 entry.model.fetch_at = None;
             }
+            // Skip duplicate Win32 moves: only move if the pixel origin changed and paint() won't
+            // already present at the new origin in this same poll turn.
+            if !settling && !dragging && visible && entry.surface.is_visible() {
+                let will_paint = entry.model.dirty && (!self.held || !entry.painted);
+                let origin = (rect.left.round() as i32, rect.top.round() as i32);
+                if !will_paint && entry.surface.origin() != origin {
+                    entry.surface.move_to(origin)?;
+                }
+            }
         }
         self.audio.set_visible(
             self.entries
@@ -1451,6 +1507,13 @@ impl Widgets {
         self.refresh_activity();
         if self.editing {
             self.make_edit_surfaces(ui)?;
+            if focus_lost && self.picker.is_none() {
+                if let Some(entry) = self.selected.as_ref().and_then(|id| self.entries.get(id)) {
+                    entry.surface.take_focus();
+                } else if let Some(palette) = &self.palette {
+                    palette.surface.take_focus();
+                }
+            }
         } else {
             self.picker = None;
         }
@@ -1820,6 +1883,8 @@ impl Widgets {
                 return;
             }
             self.monitors = monitors;
+            self.refresh_covered();
+            self.plates.clear();
             self.edit_geometry_dirty = true;
             if self.drag.as_ref().is_none_or(|drag| drag.resize) {
                 self.cancel_drag();
@@ -1827,6 +1892,7 @@ impl Widgets {
                 self.finish_fields();
                 self.reconcile_needed = true;
             } else {
+                self.reconcile_needed = true;
                 self.motion_frame = true;
             }
             return;
@@ -1965,14 +2031,17 @@ impl Widgets {
                     self.drag = Some(Drag {
                         id,
                         start: p.screen,
+                        pointer: p.screen,
                         original: entry.rect,
                         pending: entry.rect,
                         resize: hit.is_some_and(|h| view::resize_edges(h).is_some()),
                         edges: hit.and_then(view::resize_edges).unwrap_or([false; 4]),
                         monitor: entry.monitor,
+                        dpi_scale: entry.dpi_scale,
                         cell: entry.model.placed.cell,
                         size: entry.model.placed.size,
                         target: None,
+                        ghost_state: None,
                     });
                 }
                 Event::Move(p) => {
@@ -2848,11 +2917,16 @@ impl Widgets {
         self.reconcile_needed = true;
     }
     /// An unused id for a new `widget` instance that this session has not used either (a removed
-    /// instance's data waits for the session's end under its id).
+    /// instance's data waits for the session's end under its id, and Studio may leave removed
+    /// instance data on disk for its own undo stack).
     fn fresh_id(&self, widget: &str) -> String {
+        let root = files::user("widget-data").ok();
         self.layout.new_id_avoiding(widget, |id| {
             self.doomed.contains(id)
                 || self.history.iter().chain(&self.redo).any(|l| l.get(id).is_some())
+                || root
+                    .as_ref()
+                    .is_some_and(|dir| dir.join(id).exists() || dir.join(format!("{id}.json")).exists())
         })
     }
     /// The widget's name as its menu and the pill say it.
@@ -2880,6 +2954,7 @@ impl Widgets {
         let Some(host) = self.host else {
             return Ok(());
         };
+        let grids = self.grids_for(&self.layout, &self.bars);
         for (index, monitor) in self.monitors.iter().enumerate() {
             let mut surface = Surface::new(
                 Kind::DesktopChild {
@@ -2897,7 +2972,7 @@ impl Widgets {
                 (bounds.bottom.round() as i32 - origin.1).max(1) as u32,
             );
             let scale = monitor.dpi as f32 / 96.0;
-            let mut grid = grid_for_bars(&self.layout, monitor, &self.bars);
+            let mut grid = grids[index];
             grid.origin[0] -= f64::from(origin.0 - monitor.rect.x) / f64::from(scale);
             grid.origin[1] -= f64::from(origin.1 - monitor.rect.y) / f64::from(scale);
             let theme = edit::chrome_look(&self.desktop_look, &ui.text);
@@ -3397,6 +3472,7 @@ impl Widgets {
         if next.remove(id).is_err() || !self.commit_edit(next) {
             return self.edit_feedback(id, "Couldn't remove it: the layout could not be saved");
         }
+        self.settling.remove(id);
         self.doomed.insert(id.to_owned());
         if self.selected.as_deref() == Some(id) {
             self.select(None);
@@ -3405,14 +3481,18 @@ impl Widgets {
         self.pill_dirty = true;
         self.reconcile_needed = true;
     }
-    /// Space on this display includes widgets temporarily shown here while
-    /// their own monitor is offline. Never save those temporary positions.
+    /// Space on this display includes widgets temporarily shown here (from an
+    /// offline monitor or constrained by the current grid). Never save those
+    /// temporary positions for untouched neighbours.
     fn occupied_on(&self, monitor: usize, device: &str) -> std::borrow::Cow<'_, Layout> {
         let mut occupied = std::borrow::Cow::Borrowed(&self.layout);
         for (index, saved) in self.layout.instances.iter().enumerate() {
-            if saved.monitor != device
-                && let Some(entry) = self.entries.get(&saved.instance)
-                && entry.monitor == monitor && entry.model.visible
+            if let Some(entry) = self.entries.get(&saved.instance)
+                && entry.monitor == monitor
+                && entry.model.visible
+                && (saved.monitor != device
+                    || saved.cell != entry.model.placed.cell
+                    || saved.size != entry.model.placed.size)
             {
                 let shown = &mut occupied.to_mut().instances[index];
                 shown.monitor = device.to_owned();
@@ -3546,16 +3626,22 @@ impl Widgets {
         resize: bool,
     ) {
         let Some(screen) = self.monitors.get(monitor) else { return };
+        let device = screen.device.clone();
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
-        let Some(instances) = edit::resolve(
-            &grid,
-            &self.layout.instances,
-            id,
-            &screen.device,
-            cell,
-            size,
-            resize,
-        ) else {
+        let instances = {
+            let occupied = self.occupied_on(monitor, &device);
+            edit::resolve_preserving(
+                &grid,
+                &self.layout.instances,
+                &occupied.instances,
+                id,
+                &device,
+                cell,
+                size,
+                resize,
+            )
+        };
+        let Some(instances) = instances else {
             self.edit_feedback(
                 id,
                 if resize {
@@ -3576,59 +3662,56 @@ impl Widgets {
             }
         }
     }
-    /// Springs every widget whose rectangle differs from the layout to its place.
+    /// Springs every widget whose rectangle differs from the displayed layout to its place.
     fn settle_to_layout(&mut self) {
         let start = Instant::now();
-        for instance in &self.layout.instances {
-            if let Some(entry) = self.entries.get(&instance.instance) {
-                // Missing displays have a temporary, collision-free placement
-                // chosen by as_shown. Never animate them to their saved cell
-                // on a different screen when editing a neighbour.
-                let Some(screen) = self.monitors.iter().find(|m| m.device == instance.monitor) else {
-                    self.settling.remove(&instance.instance);
-                    continue;
-                };
-                let grid = grid_for_bars(&self.layout, screen, &self.bars);
-                let target = screen_rect(&grid, instance.cell, instance.size, screen);
-                if entry.rect != target {
-                    self.settling.insert(
-                        instance.instance.clone(),
-                        Settle {
-                            from: entry.rect,
-                            to: target,
-                            start,
-                        },
-                    );
-                }
+        let grids = self.grids_for(&self.layout, &self.bars);
+        let shown = edit::shown_instances(&self.layout.instances, &self.monitors, &grids, &self.registry);
+        let mut visible_ids = BTreeSet::new();
+        for instance in &shown {
+            visible_ids.insert(instance.instance.as_str());
+            let Some(entry) = self.entries.get(&instance.instance) else {
+                continue;
+            };
+            let Some(monitor) = self.monitors.iter().position(|m| m.device == instance.monitor) else {
+                self.settling.remove(&instance.instance);
+                continue;
+            };
+            let target = screen_rect(&grids[monitor], instance.cell, instance.size, &self.monitors[monitor]);
+            if entry.rect != target {
+                self.settling.insert(
+                    instance.instance.clone(),
+                    Settle {
+                        from: entry.rect,
+                        to: target,
+                        start,
+                    },
+                );
             }
         }
+        self.settling.retain(|id, _| visible_ids.contains(id.as_str()));
         self.motion_frame |= !self.settling.is_empty();
     }
     fn edit_key(&mut self, id: &str, key: u16) {
-        let Some(instance) = self.layout.get(id) else {
+        let Some(widget) = self.layout.get(id).map(|i| i.widget.clone()) else {
             return;
         };
-        let monitor = self.entries[id].monitor;
+        let Some(entry) = self.entries.get(id) else {
+            return;
+        };
+        let monitor = entry.monitor;
+        let (mut cell, mut size) = (entry.model.placed.cell, entry.model.placed.size);
         let Some(screen) = self.monitors.get(monitor) else { return };
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let shift = shift_down();
         let axis = if key == 37 || key == 39 { 0 } else { 1 };
         let delta = if key == 37 || key == 38 { -1 } else { 1 };
-        let (mut cell, mut size) = if instance.monitor == screen.device {
-            (instance.cell, instance.size)
-        } else {
-            let shown = &self.entries[id].model.placed;
-            (shown.cell, shown.size)
+        let Some(manifest) = self.registry.get(&widget).map(|w| &w.manifest) else {
+            return;
         };
         if shift {
             let limits = [grid.cols.saturating_sub(cell[0]), grid.rows.saturating_sub(cell[1])];
-            let Some(next) = edit::nudge_size(
-                &self.registry.get(&instance.widget).unwrap().manifest,
-                size,
-                axis,
-                delta,
-                limits,
-            ) else {
+            let Some(next) = edit::nudge_size(manifest, size, axis, delta, limits) else {
                 return;
             };
             size = next;
@@ -3639,6 +3722,11 @@ impl Widgets {
                 let rects: Vec<_> = self.monitors.iter().map(|m| m.rect).collect();
                 let Some(next) = edit::beyond(&rects, monitor, axis, delta) else { return };
                 let target = grid_for_bars(&self.layout, &self.monitors[next], &self.bars);
+                let Some(fitted) = manifest.fit_size(size.map(f64::from), [target.cols, target.rows]) else {
+                    self.edit_feedback(id, "This display is too small for it");
+                    return;
+                };
+                size = fitted;
                 cell[axis] = if delta < 0 { [target.cols, target.rows][axis].saturating_sub(size[axis]) } else { 0 };
                 let (cell, size) = target.clamp(cell, size);
                 return self.place_edit(id, next, cell, size, false);
@@ -3650,6 +3738,7 @@ impl Widgets {
     }
     fn update_drag_pointer(&mut self, point: (i32, i32)) {
         let Some(drag) = &mut self.drag else { return };
+        drag.pointer = point;
         let dx = (point.0 - drag.start.0) as f32;
         let dy = (point.1 - drag.start.1) as f32;
         if drag.target.is_none() && dx.abs().max(dy.abs()) < 4.0 {
@@ -3686,18 +3775,26 @@ impl Widgets {
     }
     fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
-            if let Some(entry) = self.entries.get(&drag.id)
-                && entry.rect != drag.original
-            {
-                self.settling.insert(
-                    drag.id,
-                    Settle {
-                        from: entry.rect,
-                        to: drag.original,
-                        start: Instant::now(),
-                    },
-                );
-                self.motion_frame = true;
+            if let Some(entry) = self.entries.get_mut(&drag.id) {
+                let monitor_changed = entry.monitor != drag.monitor || entry.dpi_scale != drag.dpi_scale;
+                entry.monitor = drag.monitor;
+                entry.dpi_scale = drag.dpi_scale;
+                if monitor_changed {
+                    entry.model.dirty = true;
+                    entry.painted = false;
+                    self.reconcile_needed = true;
+                }
+                if entry.rect != drag.original {
+                    self.settling.insert(
+                        drag.id,
+                        Settle {
+                            from: entry.rect,
+                            to: drag.original,
+                            start: Instant::now(),
+                        },
+                    );
+                    self.motion_frame = true;
+                }
             }
             if let Some(ghost) = &self.ghost {
                 ghost.surface.hide();
@@ -3710,98 +3807,133 @@ impl Widgets {
         }
     }
     fn drag_frame(&mut self, ui: &mut Ui, now: Stamp, instant: Instant) {
-        let Some(drag) = &mut self.drag else { return };
-        let Some(entry) = self.entries.get_mut(&drag.id) else {
+        let (
+            id,
+            start,
+            pointer,
+            original,
+            pending,
+            resize,
+            edges,
+            drag_monitor_orig,
+            drag_cell,
+            drag_size,
+            had_target,
+            prev_ghost,
+        ) = {
+            let Some(drag) = &self.drag else { return };
+            (
+                drag.id.clone(),
+                drag.start,
+                drag.pointer,
+                drag.original,
+                drag.pending,
+                drag.resize,
+                drag.edges,
+                drag.monitor,
+                drag.cell,
+                drag.size,
+                drag.target.is_some(),
+                drag.ghost_state,
+            )
+        };
+        let Some((entry_widget, entry_monitor)) = self
+            .entries
+            .get(&id)
+            .map(|e| (e.model.placed.widget.clone(), e.monitor))
+        else {
             return;
         };
         // A plain press selects. It must never commit a temporary fallback
         // position from a disconnected display as the widget's new home.
-        if drag.target.is_none() && drag.pending == drag.original {
+        if !had_target && pending == original {
             return;
         }
-        drag.target = None;
-        let monitor = if drag.resize {
-            drag.monitor
+        if let Some(drag) = &mut self.drag {
+            drag.target = None;
+        }
+        let monitor = if resize {
+            drag_monitor_orig
         } else {
-            let center = (
-                (drag.pending.left + drag.pending.width() / 2.0) as i32,
-                (drag.pending.top + drag.pending.height() / 2.0) as i32,
-            );
-            self.monitors
-                .iter()
-                .position(|m| m.rect.contains_point(center.0, center.1))
-                .unwrap_or(entry.monitor)
+            edit::drag_monitor(&self.monitors, pointer, entry_monitor)
         };
         let Some(screen) = self.monitors.get(monitor) else {
             return;
         };
+        let screen_device = screen.device.clone();
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let scale = screen.dpi as f32 / 96.0;
-        let local = drag
-            .pending
-            .offset(-screen.rect.x as f32, -screen.rect.y as f32);
-        let target = if drag.resize {
+        let bounds = usable_screen(screen, &self.bars);
+        let Some(manifest) = self.registry.get(&entry_widget).map(|w| &w.manifest) else {
+            return;
+        };
+        let target_and_live = if resize {
+            let local = pending.offset(-screen.rect.x as f32, -screen.rect.y as f32);
             edit::resize_target(
                 &grid,
-                &self
-                    .registry
-                    .get(&entry.model.placed.widget)
-                    .unwrap()
-                    .manifest,
-                drag.cell,
-                drag.size,
+                manifest,
+                drag_cell,
+                drag_size,
                 RectF {
                     x: f64::from(local.left / scale),
                     y: f64::from(local.top / scale),
                     width: f64::from(local.width() / scale),
                     height: f64::from(local.height() / scale),
                 },
-                drag.edges,
+                edges,
             )
-        } else {
-            // Keep cell size on a DPI transition, rather than inferring it from old pixels.
-            let size = self
-                .registry
-                .get(&entry.model.placed.widget)
-                .unwrap()
-                .manifest
-                .fit_size(drag.size.map(f64::from), [grid.cols, grid.rows]);
-            size.map(|size| {
-                let mut live = drag.pending;
-                let span = grid.rect([0, 0], size);
-                live.right = live.left + span.width as f32 * scale;
-                live.bottom = live.top + span.height as f32 * scale;
-                let live = edit::clamp_rect(live, usable_screen(screen, &self.bars));
-                let local = live.offset(-screen.rect.x as f32, -screen.rect.y as f32);
-                let (cell, _) = edit::snapped(&grid, local, f64::from(scale));
-                (grid.clamp(cell, size).0, size)
+            .map(|(cell, size)| {
+                let rect = screen_rect(&grid, cell, size, screen);
+                (cell, size, rect, rect)
             })
-        };
-        let Some((cell, size)) = target else { return };
-        drag.target = Some((monitor, cell, size));
-        let target_rect = screen_rect(&grid, cell, size, screen);
-        let valid = edit::resolve(
-            &grid,
-            &self.layout.instances,
-            &drag.id,
-            &screen.device,
-            cell,
-            size,
-            drag.resize,
-        )
-        .is_some();
-        let live = if drag.resize {
-            target_rect
         } else {
-            edit::clamp_rect(
-                Rect::new(
-                    drag.pending.left,
-                    drag.pending.top,
-                    target_rect.width(),
-                    target_rect.height(),
-                ),
-                usable_screen(screen, &self.bars),
+            // Keep cell size on a DPI transition, anchored to the pointer's grab point.
+            manifest
+                .fit_size(drag_size.map(f64::from), [grid.cols, grid.rows])
+                .map(|size| {
+                    let span = grid.rect([0, 0], size);
+                    let live = edit::drag_move_rect(
+                        original,
+                        start,
+                        pointer,
+                        (span.width as f32 * scale, span.height as f32 * scale),
+                        bounds,
+                    );
+                    let local = live.offset(-screen.rect.x as f32, -screen.rect.y as f32);
+                    let (cell, _) = edit::snapped(&grid, local, f64::from(scale));
+                    let cell = grid.clamp(cell, size).0;
+                    let target_rect = screen_rect(&grid, cell, size, screen);
+                    (cell, size, target_rect, live)
+                })
+        };
+        let Some((cell, size, target_rect, live)) = target_and_live else {
+            if let Some(ghost) = &self.ghost {
+                ghost.surface.hide();
+            }
+            if let Some(drag) = &mut self.drag {
+                drag.ghost_state = None;
+            }
+            return;
+        };
+        let valid = {
+            let occupied = self.occupied_on(monitor, &screen_device);
+            edit::resolve_preserving(
+                &grid,
+                &self.layout.instances,
+                &occupied.instances,
+                &id,
+                &screen_device,
+                cell,
+                size,
+                resize,
             )
+            .is_some()
+        };
+        if let Some(drag) = &mut self.drag {
+            drag.target = Some((monitor, cell, size));
+        }
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
         };
         let redraw = entry.rect.width().round() != live.width().round()
             || entry.rect.height().round() != live.height().round()
@@ -3813,12 +3945,17 @@ impl Widgets {
             if let Err(e) = paint(entry, ui, now, instant, true, self.host) {
                 log::warn!("widget resize: {e:#}");
             }
-        } else if let Err(e) = entry
-            .surface
-            .move_to((live.left.round() as i32, live.top.round() as i32))
-        {
-            log::warn!("widget drag: {e:#}");
+        } else {
+            let origin = (live.left.round() as i32, live.top.round() as i32);
+            if entry.surface.origin() != origin
+                && let Err(e) = entry.surface.move_to(origin)
+            {
+                log::warn!("widget drag: {e:#}");
+            }
         }
+        let ghost_radius = view::plate_radius(&entry.model, target_rect, scale);
+        let ghost_key = (monitor, cell, size, valid);
+        let need_ghost = self.ghost.is_none() || prev_ghost != Some(ghost_key);
         if self.ghost.is_none()
             && let Some(host) = self.host
         {
@@ -3840,7 +3977,7 @@ impl Widgets {
                 Err(e) => log::warn!("widget target: {e:#}"),
             }
         }
-        if let Some(ghost) = &mut self.ghost {
+        if need_ghost && let Some(ghost) = &mut self.ghost {
             ghost.monitor = monitor;
             let size = (
                 target_rect.width().round() as u32,
@@ -3853,12 +3990,20 @@ impl Widgets {
                     target_rect.top.round() as i32,
                 ),
                 size,
-                edit::ghost_view(&edit::chrome_look(&self.desktop_look, &ui.text), size, view::plate_radius(&entry.model, target_rect, scale), valid),
+                edit::ghost_view(
+                    &edit::chrome_look(&self.desktop_look, &ui.text),
+                    size,
+                    ghost_radius,
+                    valid,
+                ),
             ) {
                 log::warn!("widget target: {e:#}");
             }
             ghost.surface.show();
             let _ = ghost.surface.raise_in_desktop_band();
+            if let Some(drag) = &mut self.drag {
+                drag.ghost_state = Some(ghost_key);
+            }
         }
     }
     fn settle_frame(&mut self, ui: &mut Ui, now: Stamp, instant: Instant) {
@@ -3889,9 +4034,10 @@ impl Widgets {
                 if redraw {
                     let _ = paint(entry, ui, now, instant, self.editing, self.host);
                 } else {
-                    let _ = entry
-                        .surface
-                        .move_to((rect.left.round() as i32, rect.top.round() as i32));
+                    let origin = (rect.left.round() as i32, rect.top.round() as i32);
+                    if entry.surface.origin() != origin {
+                        let _ = entry.surface.move_to(origin);
+                    }
                 }
             }
             if done {
@@ -3916,24 +4062,36 @@ impl Widgets {
             self.place_edit(&drag.id, monitor, cell, size, drag.resize);
         }
         if self.layout == before
-            && let Some(entry) = self.entries.get(&drag.id)
-            && entry.rect != drag.original
+            && let Some(entry) = self.entries.get_mut(&drag.id)
         {
-            self.settling.insert(
-                drag.id,
-                Settle {
-                    from: entry.rect,
-                    to: drag.original,
-                    start: Instant::now(),
-                },
-            );
+            let monitor_changed = entry.monitor != drag.monitor || entry.dpi_scale != drag.dpi_scale;
+            entry.monitor = drag.monitor;
+            entry.dpi_scale = drag.dpi_scale;
+            if monitor_changed {
+                entry.model.dirty = true;
+                entry.painted = false;
+                self.reconcile_needed = true;
+            }
+            if entry.rect != drag.original {
+                self.settling.insert(
+                    drag.id,
+                    Settle {
+                        from: entry.rect,
+                        to: drag.original,
+                        start: Instant::now(),
+                    },
+                );
+            }
         }
-        self.motion_frame = true;
-        self.poll(ui);
+        if self.layout != before || !self.settling.is_empty() || self.reconcile_needed {
+            self.motion_frame = !self.settling.is_empty();
+            self.poll(ui);
+        }
     }
     /// Windows renumbers displays (`\\.\DISPLAY39` becomes `\\.\DISPLAY1`) after driver
     /// resets and some reboots. `displays.json` remembers which name each monitor had;
     /// widgets saved under a name that moved follow their monitor to its new one.
+    /// Returns false only when the snapshot or save was transiently incomplete and should retry.
     fn follow_display_names(&mut self, devices: &[String]) -> bool {
         let now = glaze_desktop::display_paths();
         if now.is_empty()
@@ -3949,7 +4107,7 @@ impl Widgets {
         let mut next = self.layout.clone();
         let Some(remembered) = next.follow_renamed_displays(&last, &now) else {
             log::debug!("deferring widget display remap while a saved name is occupied");
-            return false;
+            return true;
         };
         if next != self.layout {
             log::info!("displays renamed: moving widgets with their monitors");
@@ -4321,7 +4479,7 @@ fn paint(
     );
     let drawn = entry.surface.present_sparse(
         ui,
-        (entry.rect.left as i32, entry.rect.top as i32),
+        (entry.rect.left.round() as i32, entry.rect.top.round() as i32),
         size,
         list,
     )?;

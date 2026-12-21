@@ -25,7 +25,7 @@ const DEFAULTS: &[&str] = &[
     "**/pnpm-store",
     "**/.cargo/registry",
     "**/.rustup/toolchains",
-    "c:/glaze-targets",
+    "?:/glaze-targets",
 ];
 
 #[derive(Clone)]
@@ -293,6 +293,7 @@ mod tests {
             "C:/Users/me/AppData/Local/Browser/Cache_Data/x",
             "D:/secret/a",
             "C:/glaze-targets/index/a",
+            "D:/Glaze-Targets/tests/debug/wallpaper.exe",
         ] {
             assert_eq!(
                 rules.decide(Path::new(path), false),
@@ -317,6 +318,8 @@ mod tests {
             Decision::Index
         );
         assert!(!rules.notify(Path::new("C:/cache/x")));
+        assert!(!rules.notify(Path::new("D:/glaze-targets/tests/example.obj")));
+        assert!(rules.notify(Path::new("D:/projects/glaze-targets/readme.txt")));
         assert!(rules.notify(Path::new("D:/other/node_modules")));
         assert!(!rules.notify(Path::new("D:/other/node_modules/file.js")));
     }

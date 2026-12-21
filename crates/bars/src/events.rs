@@ -1,6 +1,9 @@
 //! Broadcasts and app-bar reservations. The visible windows belong to `glaze-ui`;
 //! these hidden windows only receive Windows' notifications and reserve work area.
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use anyhow::Result;
 use glaze_desktop::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -90,6 +93,22 @@ impl Reservation {
             .as_ref()
             .is_none_or(|appbar| appbar.needs_repair(work))
     }
+
+    pub fn repair_due(&self, work: Rect, now: Instant) -> bool {
+        self.appbar
+            .as_ref()
+            .is_none_or(|appbar| appbar.repair_due(work, now))
+    }
+
+    pub fn next_repair(&self) -> Option<Instant> {
+        self.appbar.as_ref().and_then(AppBar::next_repair)
+    }
+
+    pub fn observe_work(&mut self, work: Rect) {
+        if let Some(appbar) = &mut self.appbar {
+            appbar.observe_work(work);
+        }
+    }
 }
 
 impl Drop for Reservation {
@@ -138,6 +157,55 @@ fn window(broadcast: bool) -> Result<HWND> {
     }
 }
 
+const DBT_DEVNODES_CHANGED: usize = 0x0007;
+const DBT_CONFIGCHANGED: usize = 0x0018;
+const DBT_DEVICEARRIVAL: usize = 0x8000;
+const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+
+fn taskbar_created_msg() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    // SAFETY: static registered window message name.
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+fn shell_hook_msg() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    // SAFETY: static registered window message name.
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) })
+}
+
+/// Maps a system broadcast on the hidden broadcast window to our thread notification message.
+fn broadcast_notification(msg: u32, wp: usize, taskbar_created: u32, shell_hook: u32) -> u32 {
+    match msg {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => DISPLAY,
+        WM_DEVICECHANGE
+            if matches!(
+                wp,
+                DBT_DEVNODES_CHANGED
+                    | DBT_CONFIGCHANGED
+                    | DBT_DEVICEARRIVAL
+                    | DBT_DEVICEREMOVECOMPLETE
+            ) =>
+        {
+            DISPLAY
+        }
+        WM_POWERBROADCAST => POWER,
+        WM_TIMECHANGE => TIME,
+        WM_SETTINGCHANGE if wp as u32 == SPI_SETWORKAREA.0 => DISPLAY,
+        WM_SETTINGCHANGE => SETTINGS,
+        crate::trash::WM_TRASH_NOTIFY => TRASH,
+        _ if taskbar_created != 0 && msg == taskbar_created => EXPLORER,
+        // Only what the bars act on: a window flashing (HSHELL_FLASH) and the input language
+        // (HSHELL_LANGUAGE). The rest arrives for every window any app creates, moves or
+        // retitles; re-posting it would wake the loop a second time for nothing.
+        _ if shell_hook != 0 && msg == shell_hook => match wp {
+            0x8006 | 8 => SHELL,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: registered message names are static; thread posts never run app code.
     unsafe {
@@ -145,30 +213,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let _ = PostThreadMessageW(GetCurrentThreadId(), APPBAR, wp, lp);
             return LRESULT(0);
         }
-        if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
-            let notification = match msg {
-                WM_DISPLAYCHANGE | WM_DPICHANGED => DISPLAY,
-                WM_POWERBROADCAST => POWER,
-                WM_TIMECHANGE => TIME,
-                WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => DISPLAY,
-                WM_SETTINGCHANGE => SETTINGS,
-                crate::trash::WM_TRASH_NOTIFY => TRASH,
-                _ if msg == RegisterWindowMessageW(w!("TaskbarCreated")) => EXPLORER,
-                // Only what the bars act on: a window flashing (HSHELL_FLASH) and the input language
-                // (HSHELL_LANGUAGE). The rest arrives for every window any app creates, moves or
-                // retitles; re-posting it would wake the loop a second time for nothing.
-                _ if msg == RegisterWindowMessageW(w!("SHELLHOOK")) => match wp.0 {
-                    0x8006 | 8 => SHELL,
-                    _ => return LRESULT(0),
-                },
-                _ => 0,
-            };
+        let is_broadcast = GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0;
+        if is_broadcast {
+            let shell_hook = shell_hook_msg();
+            let notification = broadcast_notification(msg, wp.0, taskbar_created_msg(), shell_hook);
             if notification != 0 {
                 let _ = PostThreadMessageW(GetCurrentThreadId(), notification, wp, lp);
                 return LRESULT(0);
             }
-        }
-        if msg == WM_WINDOWPOSCHANGED {
+            if shell_hook != 0 && msg == shell_hook {
+                return LRESULT(0);
+            }
+        } else if msg == WM_WINDOWPOSCHANGED {
             let mut data = APPBARDATA {
                 cbSize: size_of::<APPBARDATA>() as u32,
                 hWnd: hwnd,
@@ -177,5 +233,33 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             SHAppBarMessage(ABM_WINDOWPOSCHANGED, &mut data);
         }
         DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_maps_device_and_display_changes_to_display_reconciliation() {
+        for wp in [
+            DBT_DEVNODES_CHANGED,
+            DBT_CONFIGCHANGED,
+            DBT_DEVICEARRIVAL,
+            DBT_DEVICEREMOVECOMPLETE,
+        ] {
+            assert_eq!(broadcast_notification(WM_DEVICECHANGE, wp, 0xC001, 0xC002), DISPLAY);
+        }
+        assert_eq!(broadcast_notification(WM_DEVICECHANGE, 0x0019, 0xC001, 0xC002), 0);
+        assert_eq!(broadcast_notification(WM_DISPLAYCHANGE, 0, 0xC001, 0xC002), DISPLAY);
+        assert_eq!(broadcast_notification(WM_DPICHANGED, 0, 0xC001, 0xC002), DISPLAY);
+        assert_eq!(
+            broadcast_notification(WM_SETTINGCHANGE, SPI_SETWORKAREA.0 as usize, 0xC001, 0xC002),
+            DISPLAY
+        );
+        assert_eq!(broadcast_notification(WM_SETTINGCHANGE, 0, 0xC001, 0xC002), SETTINGS);
+        assert_eq!(broadcast_notification(0xC001, 0, 0xC001, 0xC002), EXPLORER);
+        assert_eq!(broadcast_notification(0xC002, 0x8006, 0xC001, 0xC002), SHELL);
+        assert_eq!(broadcast_notification(0xC002, 1, 0xC001, 0xC002), 0);
     }
 }

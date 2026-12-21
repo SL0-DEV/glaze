@@ -410,9 +410,22 @@ impl Services {
             let front = GetForegroundWindow();
             let mut pid = 0;
             GetWindowThreadProcessId(front, Some(&mut pid));
-            if pid != std::process::id() && !front.is_invalid() {
+            if front.is_invalid() {
+                self.model.foreground = None;
+            } else if pid != std::process::id() {
                 self.model.foreground = Some(apps::root_owner(front.0 as isize));
             }
+        }
+        if let Some(front) = self.model.foreground
+            && self
+                .apps
+                .groups
+                .iter()
+                .flat_map(|g| &g.windows)
+                .find(|w| w.hwnd == front)
+                .is_some_and(|w| w.minimized)
+        {
+            self.model.foreground = None;
         }
         self.attention.retain(|w| {
             self.apps
@@ -487,7 +500,7 @@ impl Services {
                     .and_then(|exe| self.apps.executable_id(exe))
                     .map(str::to_owned)
                     .or(d.aumid)
-                    .or_else(|| p.path.strip_prefix("shell:AppsFolder\\").map(str::to_owned));
+                    .or_else(|| apps_folder_aumid(&p.path));
                 Pin {
                     name: p
                         .name
@@ -567,6 +580,16 @@ impl Services {
             })
             .collect()
     }
+}
+
+/// Extracts the AUMID from a `shell:AppsFolder\<AUMID>` pin path case-insensitively.
+pub(crate) fn apps_folder_aumid(path: &str) -> Option<String> {
+    const PREFIX: &str = r"shell:AppsFolder\";
+    (path.len() > PREFIX.len()
+        && path
+            .get(..PREFIX.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX)))
+    .then(|| path[PREFIX.len()..].to_owned())
 }
 
 /// Match the integer percentages in the stats item, including formatting's rounding.
@@ -650,5 +673,19 @@ mod stats_tests {
         stats.cpu = 3.1;
         stats.memory.used = 706;
         assert_ne!(before, displayed_stats(&stats));
+    }
+
+    #[test]
+    fn apps_folder_aumid_extracts_case_insensitively() {
+        assert_eq!(
+            apps_folder_aumid(r"shell:AppsFolder\Vendor.App!Main").as_deref(),
+            Some("Vendor.App!Main")
+        );
+        assert_eq!(
+            apps_folder_aumid(r"SHELL:appsfolder\Vendor.App!Main").as_deref(),
+            Some("Vendor.App!Main")
+        );
+        assert_eq!(apps_folder_aumid(r"shell:AppsFolder\"), None);
+        assert_eq!(apps_folder_aumid(r"C:\Apps\app.exe"), None);
     }
 }

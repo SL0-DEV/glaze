@@ -145,6 +145,16 @@ impl Audio {
         }
     }
 
+    /// Absolute slider samples already have a target. Avoid two endpoint reads per move.
+    pub fn set_level(&self, level: f32, unmute: bool) -> bool {
+        let Some((_, volume, _)) = self.endpoint.as_ref() else { return false };
+        // SAFETY: the endpoint remains bound for the duration of these calls.
+        unsafe {
+            volume.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()).is_ok()
+                && (!unmute || volume.SetMute(false, std::ptr::null()).is_ok())
+        }
+    }
+
     /// Sets the level (`set`, or `delta` from the current one, clamped to 0–1) and the mute.
     pub fn change(
         &self,

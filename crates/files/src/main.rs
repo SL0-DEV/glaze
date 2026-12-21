@@ -106,10 +106,7 @@ fn run() -> anyhow::Result<()> {
             let (app, ui) = &mut *state;
             match change {
                 native::GeometryChange::Window => {
-                    if app
-                        .backdrop
-                        .follow_move(app.surface.hwnd(), app.surface.client_size())
-                    {
+                    if !app.handle_window_geometry() {
                         return;
                     }
                 }
@@ -136,6 +133,7 @@ fn run() -> anyhow::Result<()> {
     let mut message = MSG::default();
     while !state.borrow().0.closing {
         let mut redraw = false;
+        let mut reload_look = false;
         // SAFETY: message storage is live and each retrieved message is dispatched on its owning UI thread.
         unsafe {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -144,12 +142,16 @@ fn run() -> anyhow::Result<()> {
                     break;
                 }
                 if message.message == reload {
-                    state.borrow_mut().0.reload_look()?;
-                    redraw = true;
+                    reload_look = true;
+                    continue;
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+        if reload_look && !state.borrow().0.closing {
+            state.borrow_mut().0.reload_look()?;
+            redraw = true;
         }
         while let Some((id, event)) = next_event() {
             let mut borrowed = state.borrow_mut();
@@ -167,8 +169,14 @@ fn run() -> anyhow::Result<()> {
                 drop(borrowed);
                 let result = transfer::drag(&paths);
                 let mut state = state.borrow_mut();
-                if let Err(error) = result.and_then(|()| state.0.refresh()) {
-                    state.0.error = Some(format!("{error:#}"));
+                match result {
+                    Ok(true) => {
+                        if let Err(error) = state.0.refresh() {
+                            state.0.error = Some(format!("{error:#}"));
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => state.0.error = Some(format!("{error:#}")),
                 }
                 redraw = true;
             }

@@ -216,15 +216,37 @@ impl Library {
         {
             items.insert(0, entry(dir, Origin::External, &Catalog::default(), Some(dir)));
         }
+        let mut library = Self { items };
+        library.sort();
+        library
+    }
+
+    fn sort(&mut self) {
         // Yours first, then the catalogue's order of categories; broken ones sink.
-        items.sort_by_key(|w| {
+        self.items.sort_by_key(|w| {
             (
                 CATEGORIES.iter().position(|c| *c == w.category()).unwrap_or(CATEGORIES.len()),
                 w.error.is_some(),
                 w.name.to_lowercase(),
             )
         });
-        Self { items }
+    }
+
+    /// A manifest or asset edit only affects its own entry. New and removed folders
+    /// can shadow bundled themes by name and need a fresh catalogue.
+    pub fn refresh_user(&mut self, dir: &Path) -> Option<PathBuf> {
+        let item = self.items.iter_mut().find(|w| {
+            w.editable() && (w.dir == dir || canonical(&w.dir) == dir)
+        })?;
+        if !item.dir.join(MANIFEST).is_file() {
+            return None;
+        }
+        let key = item.dir.clone();
+        let active = item.active;
+        *item = entry(&item.dir, Origin::User, &Catalog::default(), None);
+        item.active = active;
+        self.sort();
+        Some(key)
     }
 
     pub fn active(&self) -> Option<usize> {
@@ -233,6 +255,11 @@ impl Library {
 
     /// Marks the wallpaper the config now names as on the desktop.
     pub fn set_active(&mut self, theme: Option<&str>) {
+        if let Some(current) = self.active()
+            && theme == Some(self.items[current].apply_as.as_str())
+        {
+            return;
+        }
         let dir = theme
             .and_then(|t| glaze_theme::locate(Some(t)).ok())
             .map(|d| canonical(&d));

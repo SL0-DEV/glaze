@@ -290,10 +290,12 @@ fn missing(error: &anyhow::Error) -> bool {
         })
 }
 
-/// Reopen after failed I/O. Transient failures back off from 25 ms to 1 s; an absent directory
-/// sleeps on its nearest surviving ancestor instead, with no timed existence checks.
+/// Reopen after failed I/O. Transient failures back off from 25 ms to 1 s. For a missing
+/// directory, verify the first ancestor watch once after the deletion burst settles,
+/// then block on directory changes or cancellation without polling.
 fn recover(root: &Path, stop: HANDLE, recursive: bool, buffer_bytes: usize) -> Option<Read> {
     let mut delay = 25;
+    let verify_at = Instant::now() + MAX_LATENCY;
     loop {
         // SAFETY: the worker owns a live stop event throughout recovery.
         if unsafe { WaitForMultipleObjects(&[stop], false, 0) } != WAIT_TIMEOUT {
@@ -306,7 +308,9 @@ fn recover(root: &Path, stop: HANDLE, recursive: bool, buffer_bytes: usize) -> O
         match opened {
             Ok(read) => return Some(read),
             Err(error) if missing(&error) => {
-                match wait_for_directory(root, stop, buffer_bytes) {
+                let verify = verify_at.checked_duration_since(Instant::now())
+                    .map_or(INFINITE, |left| left.as_millis() as u32 + 1);
+                match wait_for_directory(root, stop, buffer_bytes, verify) {
                     Ok(true) => continue,
                     Ok(false) => return None,
                     Err(_) => {} // Ancestor vanished or is inaccessible; retry with backoff.
@@ -322,25 +326,34 @@ fn recover(root: &Path, stop: HANDLE, recursive: bool, buffer_bytes: usize) -> O
     }
 }
 
-/// Arm before rechecking existence so a recreation cannot fall between the check and wait.
-/// Recursive watching also covers the case where several levels of parent were removed.
-fn wait_for_directory(root: &Path, stop: HANDLE, buffer_bytes: usize) -> Result<bool> {
+/// Follow one missing path component at a time. Arming before rechecking the child
+/// covers recreation between opens, without recursively watching a whole drive.
+fn wait_for_directory(root: &Path, stop: HANDLE, buffer_bytes: usize, verify: u32) -> Result<bool> {
+    let mut child = root;
     for ancestor in root.ancestors().skip(1) {
         let mut parent = match Read::open(ancestor, buffer_bytes).and_then(|mut read| {
-            read.arm(true)?;
+            read.arm(false)?;
             Ok(read)
         }) {
             Ok(read) => read,
-            Err(error) if missing(&error) => continue,
+            Err(error) if missing(&error) => {
+                child = ancestor;
+                continue;
+            }
             Err(error) => return Err(error),
         };
-        if root.is_dir() {
+        if child.is_dir() || !ancestor.is_dir() {
             return Ok(true);
         }
         // SAFETY: both events are owned throughout this wait; Drop drains the parent read.
-        let result = unsafe { WaitForMultipleObjects(&[stop, raw(&parent.done)], false, INFINITE) };
+        let result = unsafe { WaitForMultipleObjects(&[stop, raw(&parent.done)], false, verify) };
         if result == WAIT_OBJECT_0 {
             return Ok(false);
+        }
+        // The first parent may itself have been unlinked while its handle was open.
+        // Reopen by path once rather than waiting forever on that detached directory.
+        if result == WAIT_TIMEOUT {
+            return Ok(true);
         }
         if result.0 == WAIT_OBJECT_0.0 + 1 {
             parent.complete()?;

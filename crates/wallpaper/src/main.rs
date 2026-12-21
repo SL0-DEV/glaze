@@ -36,6 +36,7 @@ mod parent;
 mod preview;
 mod snapshot;
 mod sources;
+mod status;
 mod timing;
 mod trim;
 mod window;
@@ -50,6 +51,7 @@ use glaze_desktop::{
     monitors, startup,
 };
 use glaze_theme::LoadedTheme;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
 };
@@ -58,8 +60,11 @@ use crate::control::Live;
 use crate::desktop_events::DesktopEvents;
 use crate::engine::{Engine, Flow};
 use crate::hold::Fact;
+use crate::status::StatusPublisher;
 use crate::trim::Trimmer;
-use crate::window::{CONTROL_CLASS, WM_CONFIG, WM_FACT, WM_RELOAD, Waiter, Window};
+use crate::window::{
+    CONTROL_CLASS, DisplayWatcher, WM_CONFIG, WM_DISPLAY, WM_FACT, WM_RELOAD, Waiter, Window,
+};
 
 const USAGE: &str = "usage: glaze-wallpaper [--windowed] [--parent PID] [THEME]
        glaze-wallpaper --preview DIR --out FILE.jpg [--size WxH] [--fps N]";
@@ -175,6 +180,8 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
     };
     window::init_com_apartment()?;
     window::register_class()?;
+    // SAFETY: plain read of the current thread's id.
+    gpu::set_wake_thread(unsafe { GetCurrentThreadId() });
 
     let host = if args.windowed {
         None
@@ -184,7 +191,7 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
     let (windows, monitors) = match &host {
         Some(host) => {
             log::info!("desktop host: {host:?}");
-            let monitors = monitors();
+            let monitors = wait_for_monitors(Duration::from_secs(3));
             let windows = monitors
                 .iter()
                 .map(|m| Window::desktop(host, *m))
@@ -200,14 +207,25 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
         ),
     };
     let desktop_events = host.map(DesktopEvents::new).transpose()?;
+    let _display_watcher = host
+        .is_some()
+        .then(DisplayWatcher::new)
+        .transpose()
+        .inspect_err(|e| log::warn!("display change watcher unavailable: {e:#}"))
+        .ok()
+        .flatten();
 
     let _control = ControlWindow::new(CONTROL_CLASS)?;
     startup::ready("wallpaper", "windows_ms");
-    let mut engine = Engine::new(theme, gpu, windows, monitors, config.engine.clone())?;
+    let mut engine = Engine::new(theme, gpu, windows, host, monitors, config.engine.clone())?;
     // Facts first, so the initial hold is logged once.
     engine.set_fact(Fact::OnBattery, glaze_desktop::on_battery());
     engine.apply_config(&config);
     engine.set_static_snapshot(config.static_snapshot);
+    let mut status_pub = StatusPublisher::new();
+    if let Some(status_pub) = &mut status_pub {
+        status_pub.publish(engine.status(false, false));
+    }
     let mut live = Live::new(config, engine.theme_dir())?;
     let events = host.is_some().then(WindowEvents::install);
     let waiter = Waiter::new()?;
@@ -262,6 +280,9 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
                 }
             }
             if gpu_retry_at.is_some() {
+                if let Some(status_pub) = &mut status_pub {
+                    status_pub.publish(engine.status(true, desktop_lost));
+                }
                 waiter.wait(gpu_retry_at, &parent_handle);
                 continue;
             }
@@ -288,6 +309,9 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
                 }
             }
             if desktop_lost {
+                if let Some(status_pub) = &mut status_pub {
+                    status_pub.publish(engine.status(false, true));
+                }
                 // Keep the GPU away from orphaned HWNDs until the replacement shell is ready.
                 waiter.wait(desktop_at, &parent_handle);
                 continue;
@@ -297,6 +321,9 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
         let trim_at = trimmer.poll(engine.theme_dir());
         match tick(&mut engine, events.as_ref()) {
             Flow::Wait(deadline) => {
+                if let Some(status_pub) = &mut status_pub {
+                    status_pub.publish(engine.status(false, false));
+                }
                 // Plates over a web or app wallpaper are drawn as overlays (P14): after the tick,
                 // which read the latest plates and what is covered or held.
                 let warm_at = overlays.as_mut().and_then(|o| {
@@ -318,12 +345,26 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
         }
     };
 
+    drop(status_pub);
     drop(overlays);
     drop(engine); // destroys our windows
     if let Some(host) = host {
         host.restore();
     }
     Ok(code)
+}
+
+/// Waits briefly for active displays if restarted mid-display-switch so startup does not fail
+/// immediately on an empty monitor list.
+fn wait_for_monitors(timeout: Duration) -> Vec<glaze_desktop::Rect> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let found = monitors();
+        if !found.is_empty() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
@@ -340,6 +381,7 @@ fn pump(engine: &mut Engine, live: &mut Live) -> Option<u8> {
                 WM_QUIT => return Some(msg.wParam.0 as u8),
                 WM_RELOAD => engine.schedule_reload(),
                 WM_CONFIG => live.schedule(),
+                WM_DISPLAY => engine.on_display_change(),
                 WM_FACT => {
                     if let Some(fact) = Fact::from_wparam(msg.wParam.0) {
                         engine.set_fact(fact, msg.lParam.0 != 0);

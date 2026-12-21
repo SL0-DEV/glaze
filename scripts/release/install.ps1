@@ -31,10 +31,13 @@ $InstallDirectory = Assert-ChildPath $InstallDirectory $(if ($Isolated) { $Profi
 $payload = Join-Path $PSScriptRoot 'payload'
 Assert-PlainTree $payload
 $inventory = Get-Content -LiteralPath (Join-Path $payload 'release-files.json') -Raw | ConvertFrom-Json
-if ($inventory.version -ne $GlazeVersion) { throw 'Unexpected release version.' }
+if ($inventory.product -ne 'Glaze' -or $inventory.architecture -ne 'x64' -or $inventory.version -ne $GlazeVersion) {
+    throw 'Unexpected release version.'
+}
 foreach ($file in $inventory.files) {
     $path = Assert-ChildPath (Join-Path $payload $file.path) $payload
-    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $file.sha256) {
         throw "Release file is missing or damaged: $($file.path). Extract the zip again."
     }
 }
@@ -45,16 +48,37 @@ function Install-NewGlaze {
     if (-not $Isolated -and (Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glaze')) {
         throw 'An existing Glaze uninstall entry exists. Uninstall that copy first.'
     }
-    New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
-    Copy-Item -Path (Join-Path $payload '*') -Destination $InstallDirectory -Recurse -Force
+    $parent = Split-Path $InstallDirectory -Parent
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    $work = Assert-ChildPath (Join-Path $parent ('.glaze-install-' + [guid]::NewGuid().ToString('N'))) $parent
+    $staged = Join-Path $work 'next'
     $state = [ordered]@{
         product = 'Glaze'; version = $GlazeVersion; directory = $InstallDirectory; isolated = [bool]$Isolated
         profileRoot = $ProfileRoot; roaming = $env:APPDATA; local = $env:LOCALAPPDATA
         identity = $false; certificate = ''; certificateImported = $false; shortcut = ''
     }
+    try {
+        New-Item -ItemType Directory -Path $work | Out-Null
+        # Stage in a sibling folder before moving into place so an interrupted copy never blocks retry.
+        Copy-Item -LiteralPath $payload -Destination $staged -Recurse -Force
+        Write-JsonFile (Join-Path $staged 'glaze-install.json') $state
+        if (Test-Path -LiteralPath $InstallDirectory -PathType Container) {
+            if (Get-ChildItem -LiteralPath $InstallDirectory -Force | Select-Object -First 1) {
+                throw "Install directory is no longer empty: $InstallDirectory"
+            }
+            [IO.Directory]::Delete($InstallDirectory)
+        }
+        Move-DirectoryWithRetry $staged $InstallDirectory
+    } finally {
+        if (Test-Path -LiteralPath $work) {
+            $work = Assert-ChildPath $work $parent
+            Assert-PlainTree $work
+            try { Remove-DirectoryWithRetry $work }
+            catch { Write-Warning "Could not remove temporary install folder ${work}: $($_.Exception.Message)" }
+        }
+    }
     $statePath = Join-Path $InstallDirectory 'glaze-install.json'
-    function Save-State { $state | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8 }
-    Save-State
+    function Save-State { Write-JsonFile $statePath $state }
     # An empty document is the config crate's canonical default input. Never replace user data.
     $configDirectory = Join-Path $env:APPDATA 'glaze'
     New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
@@ -105,8 +129,12 @@ function Install-NewGlaze {
             } catch {
                 Write-Warning "Package identity unavailable: $($_.Exception.Message) Glaze will run with notification snapshot fallback; live notification access is unavailable. See docs\release.md."
                 if ($state.certificateImported) {
-                    Remove-Item -LiteralPath "Cert:\CurrentUser\TrustedPeople\$($state.certificate)" -Force
-                    $state.certificateImported = $false
+                    Remove-Item -LiteralPath "Cert:\CurrentUser\TrustedPeople\$($state.certificate)" -Force -ErrorAction SilentlyContinue
+                    if (-not (Test-Path -LiteralPath "Cert:\CurrentUser\TrustedPeople\$($state.certificate)")) {
+                        $state.certificateImported = $false
+                    } else {
+                        Write-Warning "Could not remove imported certificate $($state.certificate) from CurrentUser\TrustedPeople."
+                    }
                 }
             }
             Save-State
@@ -125,6 +153,9 @@ function Install-NewGlaze {
 }
 
 function Install-Glaze {
+    if (Test-Path -LiteralPath $InstallDirectory -PathType Leaf) {
+        throw "Install path already exists as a file: $InstallDirectory"
+    }
     if ((Test-Path -LiteralPath $InstallDirectory) -and
         (Get-ChildItem -LiteralPath $InstallDirectory -Force | Select-Object -First 1)) {
         $previous = Read-InstallState $InstallDirectory
@@ -149,17 +180,5 @@ function Install-Glaze {
 if ($Isolated) {
     Install-Glaze
 } else {
-    $root = Join-Path $env:LOCALAPPDATA 'Temp\glaze-tools'
-    New-Item -ItemType Directory -Path $root -Force | Out-Null
-    $lock = Join-Path $root 'desktop.lock'
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    while ($true) {
-        try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null; break }
-        catch {
-            if (-not (Test-Path -LiteralPath $lock -PathType Container)) { throw }
-            if ([DateTime]::UtcNow -gt $deadline) { throw 'Glaze is busy with another desktop operation. Please try again later.' }
-            Start-Sleep -Milliseconds 500
-        }
-    }
-    try { Install-Glaze } finally { Remove-Item -LiteralPath $lock }
+    Invoke-WithDesktopLock { Install-Glaze }
 }

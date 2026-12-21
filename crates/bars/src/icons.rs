@@ -236,18 +236,22 @@ fn describe(
                 let item = shell_item(&path)?;
                 Some(Described {
                     name: display_name(&item),
-                    icon: wic.and_then(|wic| icon(&item, &path, wic, dir)),
+                    icon: wic.and_then(|wic| icon(&item, &path.to_lowercase(), wic, dir)),
                     path: Some(path),
                     aumid: Some(aumid.clone()),
                     exe: exe.clone(),
                 })
             });
-            // A browser's non-default profiles often have no AppsFolder entry. Explorer
-            // keeps their icon, display name and launch arguments in per-AppID shortcuts.
+            // Non-default browser profiles and packaged shortcuts may have no AppsFolder entry.
+            // Explorer keeps their icon, display name and launch arguments in per-AppID shortcuts.
             let via_profile = || {
                 let id = aumid.as_ref()?.to_lowercase();
                 if !implicit.contains_key(&id) {
-                    *implicit = shortcut_ids(known_folder(&FOLDERID_ImplicitAppShortcuts));
+                    *implicit = shortcut_ids(
+                        known_folder(&FOLDERID_ImplicitAppShortcuts)
+                            .into_iter()
+                            .chain(start_menu_dirs()),
+                    );
                 }
                 let path = implicit.get(&id)?;
                 let profile = describe_path(&path.to_string_lossy(), wic, dir, resolver);
@@ -281,7 +285,7 @@ fn describe_path(
     } else if lower.ends_with(".lnk") {
         let (target, aumid) = resolve_link(path);
         described.exe = target.filter(|t| t.ends_with(".exe"));
-        described.aumid = item.as_ref().and_then(|item| resolver.shortcut(item)).or(aumid);
+        described.aumid = aumid.or_else(|| item.as_ref().and_then(|item| resolver.shortcut(item)));
     } else if lower.ends_with(".exe") {
         described.aumid = resolver.executable(path);
         described.exe = Some(lower.clone());
@@ -354,20 +358,32 @@ pub(crate) fn resolve_link(path: &str) -> (Option<String>, Option<String>) {
             })
             .filter(|t| !t.is_empty());
         // The file's shell property handler also supplies implicit identities (Explorer's
-        // namespace shortcut has no filesystem target or stored ShellLink AppID).
+        // namespace shortcut has no filesystem target or stored ShellLink AppID). Fall back
+        // to the loaded ShellLink's own property store when the parsing-name store has none.
         let aumid = SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(
-                &HSTRING::from(path), None, GPS_DEFAULT,
-            )
-            .or_else(|_| link.cast::<IPropertyStore>())
-            .ok()
-            .and_then(|store| {
-                let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
-                let text: PWSTR = PropVariantToStringAlloc(&value).ok()?;
-                let id = text.to_string().ok();
-                CoTaskMemFree(Some(text.0.cast()));
-                id.filter(|id| !id.is_empty())
-            });
+            &HSTRING::from(path),
+            None,
+            GPS_DEFAULT,
+        )
+        .ok()
+        .and_then(|store| store_aumid(&store))
+        .or_else(|| {
+            link.cast::<IPropertyStore>()
+                .ok()
+                .and_then(|store| store_aumid(&store))
+        });
         (target, aumid)
+    }
+}
+
+fn store_aumid(store: &IPropertyStore) -> Option<String> {
+    // SAFETY: COM call on a valid property store; the allocated string is freed after copying.
+    unsafe {
+        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let text: PWSTR = PropVariantToStringAlloc(&value).ok()?;
+        let id = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast()));
+        id.filter(|id| !id.is_empty())
     }
 }
 

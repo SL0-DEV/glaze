@@ -14,6 +14,7 @@ use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, Frame, HitId, Lead, ListRow, Op, Rect, Scroll, TextRole};
 
 use super::filter::TypeFilter;
+use super::slider::{self, Latest, Readback};
 use super::kit::{
     CARD_INSET, Kit, device_icon, footer, header, header_button, list_card, row_separator,
     slider_card_height, slider_card_labeled, volume_icon,
@@ -50,7 +51,9 @@ pub struct Mixer {
     icons: Vec<Option<std::sync::Arc<glaze_ui::Image>>>,
     error: Option<String>,
     dragging: bool,
-    pending: Option<MixerState>,
+    volume_dirty: bool,
+    writes: Latest<f32>,
+    readback: Readback,
     /// Type-to-filter for long app lists.
     filter: TypeFilter,
     /// The apps list's scroll position (only it scrolls).
@@ -60,8 +63,8 @@ pub struct Mixer {
 impl Mixer {
     pub fn new(cx: &mut Cx) -> Self {
         let switchable = cx.look.switch_output;
-        cx.lanes
-            .mixer(move |lane| Reply::Mixer(lane.read(switchable)));
+        let mut readback = Readback::default();
+        readback.request();
         Self {
             state: LAST.with_borrow(|l| l.0.clone()),
             volume: LAST.with_borrow(|l| l.1),
@@ -69,7 +72,9 @@ impl Mixer {
             icons: Vec::new(),
             error: None,
             dragging: false,
-            pending: None,
+            volume_dirty: false,
+            writes: Latest::default(),
+            readback,
             filter: TypeFilter::default(),
             scroll: Scroll::new(&cx.look.theme().motion),
         }
@@ -84,17 +89,14 @@ impl Mixer {
             volume,
             error: None,
             dragging: false,
-            pending: None,
+            volume_dirty: false,
+            writes: Latest::default(),
+            readback: Readback::default(),
             filter: TypeFilter::default(),
             scroll: Scroll::default(),
         }
     }
 
-    fn reread(&self, cx: &mut Cx) {
-        let switchable = self.switchable;
-        cx.lanes
-            .mixer(move |lane| Reply::Mixer(lane.read(switchable)));
-    }
 
     fn session(&mut self, id: HitId) -> Option<(usize, &mut Session)> {
         let index = id.checked_sub(SESSIONS)? as usize / 2;
@@ -312,10 +314,10 @@ impl Panel for Mixer {
                     system::open("ms-settings:sound".into());
                     return Effect::Close;
                 }
-                let switchable = self.switchable;
+                self.readback.request();
                 cx.lanes
                     .mixer(move |lane| match lane.set_output(&device.id) {
-                        Ok(()) => Reply::Mixer(lane.read(switchable)),
+                        Ok(()) => Reply::Done,
                         Err(e) => Reply::Failed(e),
                     });
                 Effect::None
@@ -326,6 +328,7 @@ impl Panel for Mixer {
                 };
                 session.muted = !session.muted;
                 let (sid, mute) = (session.id.clone(), session.muted);
+                self.readback.request();
                 cx.lanes
                     .mixer(move |lane| match lane.set_session(&sid, None, Some(mute)) {
                         Ok(()) => Reply::Done,
@@ -337,33 +340,58 @@ impl Panel for Mixer {
         }
     }
 
+    fn slider_current(&self, id: HitId) -> Option<f32> {
+        if id == MASTER {
+            return self.volume.map(slider::level);
+        }
+        let index = id.checked_sub(SESSIONS)? as usize / 2;
+        let session = self.state.as_ref()?.sessions.get(index)?;
+        Some(if session.muted { 0.0 } else { session.level })
+    }
+
     fn slide(&mut self, id: HitId, value: f32, done: bool, cx: &mut Cx) -> Effect {
         self.dragging = !done;
-        if done && self.pending.take().is_some() {
-            self.reread(cx);
-        }
         if id == MASTER {
-            let unmute = self.volume.is_some_and(|v| v.muted).then_some(false);
-            self.volume = cx
-                .lanes
-                .audio()
-                .and_then(|a| a.change(Some(value), unmute, None));
+            slider::master(cx.lanes, &mut self.volume, value, done);
             return Effect::Redraw;
         }
         let Some((_, session)) = self.session(id) else {
+            self.dragging = false;
             return Effect::None;
         };
-        session.level = value;
+        let changed = session.level != value || session.muted;
         let unmute = session.muted.then_some(false);
+        session.level = value;
         session.muted = false;
         let sid = session.id.clone();
-        cx.lanes.mixer(
-            move |lane| match lane.set_session(&sid, Some(value), unmute) {
+        self.readback.request();
+        if changed && let Some(latest) = self.writes.push(value) {
+            cx.lanes.mixer(move |lane| match lane.set_session(&sid, Some(latest()), unmute) {
                 Ok(()) => Reply::Done,
                 Err(e) => Reply::Failed(e),
-            },
-        );
+            });
+        }
+        if done {
+            // The queued closure still owns its value. The next gesture may target a different app.
+            self.writes = Latest::default();
+        }
         Effect::Redraw
+    }
+
+    fn refresh(&mut self, cx: &mut Cx) -> bool {
+        if self.dragging {
+            return false;
+        }
+        if let Some(ticket) = self.readback.start() {
+            let switchable = self.switchable;
+            cx.lanes.mixer(move |lane| Reply::Mixer(ticket, lane.read(switchable)));
+        }
+        let previous = self.volume;
+        if std::mem::take(&mut self.volume_dirty) && let Some(a) = cx.lanes.audio.as_mut() {
+            a.follow_default();
+            self.volume = a.read();
+        }
+        previous != self.volume
     }
 
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {
@@ -393,9 +421,12 @@ impl Panel for Mixer {
 
     fn reply(&mut self, reply: &Reply, cx: &mut Cx) -> bool {
         match reply {
-            Reply::Mixer(state) => {
+            Reply::Mixer(ticket, state) => {
+                if !self.readback.accept(*ticket) {
+                    return false;
+                }
                 if self.dragging {
-                    self.pending = Some(state.clone());
+                    self.readback.request();
                     return false;
                 }
                 let icons: Vec<_> = state
@@ -415,7 +446,7 @@ impl Panel for Mixer {
             Reply::Failed(e) => {
                 log::warn!("mixer: {e}");
                 self.error = Some(e.clone());
-                self.reread(cx);
+                self.readback.request();
                 true
             }
             _ => false,
@@ -427,19 +458,16 @@ impl Panel for Mixer {
         self.volume.is_some()
     }
 
-    fn changed(&mut self, msg: &Msg, cx: &mut Cx) -> bool {
+    fn changed(&mut self, msg: &Msg, _: &mut Cx) -> bool {
         match msg {
             Msg::Flyout(Done::Changed(Watched::Mixer)) => {
-                self.reread(cx);
+                self.readback.request();
                 false
             }
             Msg::Volume => {
-                if let Some(a) = cx.lanes.audio.as_mut() {
-                    a.follow_default();
-                    self.volume = a.read();
-                }
-                self.reread(cx);
-                true
+                // The device watcher separately reports changes to the output list.
+                self.volume_dirty = true;
+                false
             }
             _ => false,
         }

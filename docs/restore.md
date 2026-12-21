@@ -54,7 +54,7 @@ Some cells share a ★ marker:
 
 | Change (journal) | Quit | Off | Crash/kill | Uninstall/`--restore` | Reboot without Glaze |
 |---|---|---|---|---|---|
-| Native taskbar hidden: `SW_HIDE` and an alpha-0 click-through layered style on Explorer's taskbar windows (`taskbar.json`) | The shell undoes it on exit | Restored live | **Shell killed**: core unveils and shows the taskbar at once, replays the rest of the journal, then restarts the shell. **Core killed**: the shell sees its parent exit and restores. **Both killed**: the taskbar stays hidden until the next start | Restored | Shown again (★ Explorer). The journal entry is stale and harmless |
+| Native taskbar hidden via `SW_HIDE` and layered styles (`taskbar.json`) | Shell restores on exit | Restored live | If shell dies, core restores the journal before restarting shell. If core dies, shell restores it. If both die, `glaze-guard.exe` restores Explorer once both owners are gone. Killing all three requires a restart or `--restore` | Restored | Shown again (★ Explorer). The journal entry is stale and harmless |
 | Taskbar auto-hide via `ABM_SETSTATE`, which Explorer persists (`taskbar.json`) | Restored | Restored | As above | Restored | **Still auto-hidden** until ★ next start |
 | Taskbar alignment, HKCU `Explorer\Advanced\TaskbarAl` (`taskbar.json`) | Restored | Restored | As above | Restored | **Persists** until ★ next start |
 | App-bar work-area reservations for the top bar and dock (`ABM_NEW`) | `ABM_REMOVE` | Removed | Explorer drops the reservation when the window dies with its process | Nothing to undo | Gone |
@@ -79,16 +79,21 @@ brightness and volume.
 
 ### What is still left behind
 
-**Core and shell killed together** (for example, Task Manager's "End process tree"). Nothing
-survives to restore the taskbar:
+**Core and shell killed together** (for example, Task Manager's "End process tree" on
+`glaze-core.exe`, or killing both PIDs together):
 
-- **What breaks.** Explorer shows its taskbar windows again, but the veil stays on them, so the
-  taskbar is invisible and click-through. Auto-hide also stays on. This was measured; see the
-  evidence below.
-- **How long.** It lasts until the next start, `--restore`, or an Explorer restart. Every
-  journal is intact, and `--restore` puts it all back.
-- **What still works.** The panic hotkey needs core, so it doesn't help here. The Start menu (Win
-  key) still works.
+- **Taskbar recovery.** Core starts `glaze-guard.exe` through a short-lived launcher.
+  The guard waits on a pipe. After normal shell cleanup and taskbar replay, core writes one
+  byte and the guard exits. If core dies, Windows closes the pipe. The guard waits up to
+  five seconds for shell cleanup and checks the session state and both instance mutexes
+  under the journal lock. It skips active replacements, restores visibility first and
+  replays any remaining taskbar entries. It leaves styling and system preferences to
+  the next start or `--restore`.
+- **Limits.** If the guard is killed too, the shell is hung, the journal is locked or
+  Windows is shutting down, recovery may need the next start or `--restore`. The
+  `kill-both.jsonl` evidence below predates this guard.
+- **What still works.** If the guard is also gone, the panic hotkey needs core so it cannot run,
+  but the Start menu (Win key) and `glaze-core --restore` still work.
 
 **A wallpaper journal whose original file is gone.** One example is a picture the user has
 since deleted; another is a pre-rename `mypaper` path.

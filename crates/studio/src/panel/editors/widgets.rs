@@ -42,6 +42,27 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
         return;
     };
     let manifest = &installed.manifest;
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    if windowed {
+        // Inline quick actions beside the widget title in the right inspector.
+        let btn = b.px(26.0);
+        crate::panel::controls::icon_button(
+            b,
+            Rect::new(c.right() - btn, c.y, btn, btn),
+            glyph::DELETE,
+            "Remove widget",
+            true,
+            Action::RemoveWidget,
+        );
+        crate::panel::controls::icon_button(
+            b,
+            Rect::new(c.right() - btn * 2.0 - b.px(4.0), c.y, btn, btn),
+            glyph::COPY,
+            "Duplicate widget",
+            true,
+            Action::DuplicateWidget,
+        );
+    }
     page_title(app,
         b,
         c,
@@ -264,27 +285,29 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
             manifest_control(app, b, c, &mut later, &base, &resolved, setting, instance, manifest);
         }
     });
-    let half = (c.w - b.px(8.0)) / 2.0;
-    for (n, label, icon, action) in [
-        (0, "Duplicate", glyph::COPY, Action::DuplicateWidget),
-        (1, "Remove", glyph::DELETE, Action::RemoveWidget),
-    ] {
-        button(
-            b,
-            Rect::new(
-                c.x + n as f32 * (half + b.px(8.0)),
-                c.y + b.px(6.0),
-                half,
-                height(b, 30.0),
-            ),
-            label,
-            Some(icon),
-            false,
-            true,
-            action,
-        );
+    if !windowed {
+        let half = (c.w - b.px(8.0)) / 2.0;
+        for (n, label, icon, action) in [
+            (0, "Duplicate", glyph::COPY, Action::DuplicateWidget),
+            (1, "Remove", glyph::DELETE, Action::RemoveWidget),
+        ] {
+            button(
+                b,
+                Rect::new(
+                    c.x + n as f32 * (half + b.px(8.0)),
+                    c.y + b.px(6.0),
+                    half,
+                    height(b, 30.0),
+                ),
+                label,
+                Some(icon),
+                false,
+                true,
+                action,
+            );
+        }
+        c.y += height(b, 30.0) + b.px(14.0);
     }
-    c.y += height(b, 30.0) + b.px(14.0);
     for draw in later {
         draw(b, c);
     }
@@ -298,21 +321,23 @@ fn widget_radius(app: &App, instance: &Instance, shared: &glaze_theme::Appearanc
 
 /// Width and Height in grid cells: one row each, the value between its − and + buttons.
 fn size_controls(b: &mut B, c: &mut Col, instance: &Instance) {
-    let h = height(b, 44.0);
-    let button = b.px(28.0);
-    let value_w = b.px(64.0);
+    let h = height(b, 40.0);
+    let button = b.px(26.0);
+    let value_w = b.px(60.0);
+    let rad = b.px(radius::CONTROL);
     for (axis, label) in ["Width", "Height"].into_iter().enumerate() {
         let r = Rect::new(c.x, c.y, c.w, h);
-        text(b, Rect::new(r.left, r.top, r.width() - b.px(140.0), h), label, 13.0, 500, b.p.ink1, Align::Start);
-        let pill = Rect::new(r.right - button * 2.0 - value_w, r.top + (h - button) / 2.0, button * 2.0 + value_w, button);
-        b.fill(pill, button / 2.0, b.p.fill);
+        text(b, Rect::new(r.left, r.top, r.width() - b.px(136.0), h), label, 13.0, 500, b.p.ink1, Align::Start);
+        let box_rect = Rect::new(r.right - button * 2.0 - value_w, r.top + (h - button) / 2.0, button * 2.0 + value_w, button);
+        b.fill(box_rect, rad, b.p.fill);
+        b.stroke(box_rect, rad, b.px(1.0), b.p.line);
         let cells = instance.size[axis];
-        text(b, Rect::new(pill.left + button, pill.top, value_w, button), &format!("{cells} {}", if cells == 1 { "cell" } else { "cells" }), 13.0, 500, b.p.ink1, Align::Center);
+        text(b, Rect::new(box_rect.left + button, box_rect.top, value_w, button), &format!("{cells} {}", if cells == 1 { "cell" } else { "cells" }), 12.5, 500, b.p.ink1, Align::Center);
         for (i, delta) in [-1, 1].into_iter().enumerate() {
             let action = if axis == 0 { Action::ResizeWidget(delta, 0) } else { Action::ResizeWidget(0, delta) };
             crate::panel::controls::icon_button(
                 b,
-                Rect::new(if i == 0 { pill.left } else { pill.right - button }, pill.top, button, button),
+                Rect::new(if i == 0 { box_rect.left } else { box_rect.right - button }, box_rect.top, button, button),
                 if delta < 0 { glaze_ui::icons::Icon::Remove.into() } else { glyph::ADD },
                 &format!("{label}: {}", if delta < 0 { "one cell less" } else { "one cell more" }),
                 cells > 1 || delta > 0,
@@ -324,7 +349,7 @@ fn size_controls(b: &mut B, c: &mut Col, instance: &Instance) {
         }
         c.y += h;
     }
-    c.y += b.px(6.0);
+    c.y += b.px(4.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -383,29 +408,27 @@ fn manifest_control<'a>(
                     )
                 })
                 .collect();
-            // The pictures outlive this function: the popover draws them after the page.
             let (setting_name, shown) = (name.clone(), current.to_owned());
             let values: Vec<String> = options.iter().map(|(value, _)| (*value).to_owned()).collect();
-            crate::panel::choosers::current(
-                app,
-                b,
-                c,
-                later,
-                key(("panel-faces", &instance.instance, name)),
-                label,
-                &tiles,
-                move |b, index, rect| {
-                    face(
-                        app,
-                        b,
-                        instance,
-                        manifest,
-                        &setting_name,
-                        index.map_or(shown.as_str(), |index| values[index].as_str()),
-                        rect,
-                    )
-                },
-            );
+            let id = key(("panel-faces", &instance.instance, name));
+            let draw_face = move |b: &mut B, index: Option<usize>, rect: Rect| {
+                face(
+                    app,
+                    b,
+                    instance,
+                    manifest,
+                    &setting_name,
+                    index.map_or(shown.as_str(), |index| values[index].as_str()),
+                    rect,
+                )
+            };
+            if app.panel.as_ref().is_some_and(|state| state.windowed) {
+                text(b, Rect::new(c.x, c.y, c.w, height(b, 20.0)), label, 12.0, 600, b.p.ink3, Align::Start);
+                c.y += height(b, 24.0);
+                crate::panel::choosers::draw(app, b, c, id, 0.0, &tiles, draw_face);
+            } else {
+                crate::panel::choosers::current(app, b, c, later, id, label, &tiles, draw_face);
+            }
         }
         Setting::Number {
             key: name,
@@ -1096,6 +1119,7 @@ pub(crate) fn face(
         let drawing = crate::panel::specimens::Drawing {
             size: (width as f32 * scale, height as f32 * scale),
             ops: list.ops.into(),
+            hits: std::sync::Arc::new([]),
         };
         crate::panel::choosers::remember_drawing(app, cache_key, drawing.clone(), None);
         Some(drawing)

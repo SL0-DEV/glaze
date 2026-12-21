@@ -23,18 +23,34 @@ fn device(app: &App) -> String {
     app.display().map_or_else(String::new, |m| m.device.clone())
 }
 
-/// The instances showing on the stage's display.
+/// The instances showing on the stage's display, with offline-display widgets placed on
+/// the primary grid without colliding with home widgets.
 pub(crate) fn here(app: &App, layout: &Layout) -> Vec<Instance> {
     let devices: Vec<String> = app.monitors.iter().map(|m| m.device.clone()).collect();
     let primary = app.monitors.iter().position(|m| m.primary).unwrap_or(0);
     let device = device(app);
-    layout
-        .instances
-        .iter()
-        .filter(|i| {
-            glaze_widgets::layout::show_on(&i.monitor, &devices, primary) == Some(device.as_str())
+    if device.is_empty() {
+        return Vec::new();
+    }
+    let shown = match app.monitors.get(primary) {
+        Some(main) => {
+            let grid = crate::stage::grid_for(layout, main);
+            glaze_widgets::layout::as_shown(&layout.instances, &devices, primary, &grid, |i| i.size)
+        }
+        None => layout.instances.clone(),
+    };
+    let grid = display_grid(app, layout);
+    shown
+        .into_iter()
+        .filter(|i| i.monitor == device)
+        .map(|mut i| {
+            if let Some(grid) = &grid {
+                let (cell, size) = grid.clamp(i.cell, i.size);
+                i.cell = cell;
+                i.size = size;
+            }
+            i
         })
-        .cloned()
         .collect()
 }
 
@@ -708,12 +724,45 @@ fn variant_tile(
         .extend(crate::stage::offset(&list.ops, x.round(), y.round()));
 }
 
-/// The instance's index in the file.
-fn index_of(app: &App, instance: &str) -> Option<usize> {
-    layout(app)
-        .instances
+/// The instance's index in the raw JSON `instances` array (which may differ from the parsed
+/// layout if the file contains skipped invalid entries).
+fn raw_index_of(app: &App, instance: &str) -> Option<usize> {
+    app.docs
+        .doc(DocId::Widgets)
+        .raw
+        .get("instances")?
+        .as_array()?
         .iter()
-        .position(|i| i.instance == instance)
+        .position(|i| i.get("instance").and_then(Value::as_str) == Some(instance))
+}
+
+/// Appends an instance to `widgets.json`, creating the `instances` array when the file is empty.
+fn append_instance_op(raw: &Value, value: Value) -> Op {
+    match raw.get("instances").and_then(Value::as_array) {
+        Some(items) => Op {
+            doc: DocId::Widgets,
+            path: format!("/instances/{}", items.len()),
+            value: Some(value),
+        },
+        None => Op {
+            doc: DocId::Widgets,
+            path: "/instances".into(),
+            value: Some(Value::Array(vec![value])),
+        },
+    }
+}
+
+fn instance_at<'a>(app: &App, layout: &'a Layout, index: usize) -> Option<&'a Instance> {
+    app.docs
+        .doc(DocId::Widgets)
+        .raw
+        .get("instances")
+        .and_then(Value::as_array)
+        .and_then(|items| items.get(index))
+        .and_then(|item| item.get("instance"))
+        .and_then(Value::as_str)
+        .and_then(|id| layout.get(id))
+        .or_else(|| layout.instances.get(index))
 }
 
 /// This display's widget grid, as the shell computes it.
@@ -721,31 +770,41 @@ fn display_grid(app: &App, layout: &Layout) -> Option<glaze_widgets::layout::Gri
     app.display().map(|monitor| crate::stage::grid_for(layout, monitor))
 }
 
-/// Whether `cell`+`size` is free on this display (inside `grid`), apart from `except`.
-fn free(app: &App, layout: &Layout, grid: Option<&glaze_widgets::layout::Grid>, cell: [u32; 2], size: [u32; 2], except: &str) -> bool {
+/// Whether `cell`+`size` fits in `grid` without overlapping `occupied` (apart from `except`).
+fn spot_free(
+    grid: Option<&glaze_widgets::layout::Grid>,
+    occupied: &[Instance],
+    cell: [u32; 2],
+    size: [u32; 2],
+    except: &str,
+) -> bool {
+    if size[0] == 0 || size[1] == 0 {
+        return false;
+    }
     if let Some(g) = grid
-        && (cell[0] + size[0] > g.cols || cell[1] + size[1] > g.rows)
+        && (cell[0].saturating_add(size[0]) > g.cols || cell[1].saturating_add(size[1]) > g.rows)
     {
         return false;
     }
-    here(app, layout)
-        .iter()
-        .filter(|i| i.instance != except)
-        .all(|i| {
-            cell[0] + size[0] <= i.cell[0]
-                || i.cell[0] + i.size[0] <= cell[0]
-                || cell[1] + size[1] <= i.cell[1]
-                || i.cell[1] + i.size[1] <= cell[1]
-        })
+    occupied.iter().filter(|i| i.instance != except).all(|i| {
+        cell[0].saturating_add(size[0]) <= i.cell[0]
+            || i.cell[0].saturating_add(i.size[0]) <= cell[0]
+            || cell[1].saturating_add(size[1]) <= i.cell[1]
+            || i.cell[1].saturating_add(i.size[1]) <= cell[1]
+    })
 }
 
 /// The first free cell for `size` on this display, row by row.
 fn first_free(app: &App, layout: &Layout, size: [u32; 2]) -> Option<[u32; 2]> {
     let grid = display_grid(app, layout);
     let (cols, rows) = grid.as_ref().map_or((24, 12), |g| (g.cols, g.rows));
-    (0..rows.saturating_sub(size[1] - 1))
-        .flat_map(|r| (0..cols.saturating_sub(size[0] - 1)).map(move |c| [c, r]))
-        .find(|&cell| free(app, layout, grid.as_ref(), cell, size, ""))
+    if size[0] == 0 || size[1] == 0 || size[0] > cols || size[1] > rows {
+        return None;
+    }
+    let occupied = here(app, layout);
+    (0..=rows - size[1])
+        .flat_map(|r| (0..=cols - size[0]).map(move |c| [c, r]))
+        .find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, ""))
 }
 
 pub fn run(app: &mut App, action: Action) {
@@ -767,20 +826,35 @@ pub fn run(app: &mut App, action: Action) {
             };
             let l = layout(app);
             let Some(i) = l.get(&id).cloned() else { return };
-            let (total, here) = l.count_of(&i.widget, |other| other.monitor == i.monitor);
+            let occupied = here(app, &l);
+            let total = l.instances.iter().filter(|other| other.widget == i.widget).count();
+            let here_count = occupied.iter().filter(|other| other.widget == i.widget).count();
             if app
                 .registry
                 .get(&i.widget)
-                .is_some_and(|widget| !widget.manifest.instances.allows(total, here))
+                .is_some_and(|widget| !widget.manifest.instances.allows(total, here_count))
             {
                 app.alert("This widget has reached its instance limit");
                 return;
             }
-            match first_free(app, &l, i.size) {
+            let shown_size = occupied
+                .iter()
+                .find(|other| other.instance == id)
+                .map_or(i.size, |other| other.size);
+            let target_device = device(app);
+            match first_free(app, &l, shown_size) {
                 Some(cell) => {
                     let duplicated = (|| -> anyhow::Result<String> {
                         let root = glaze_widgets::files::user("widget-data")?;
-                        duplicate(&mut app.docs, l, &id, cell, &root)
+                        duplicate_on(
+                            &mut app.docs,
+                            l,
+                            &id,
+                            cell,
+                            (!target_device.is_empty()).then_some(target_device.as_str()),
+                            Some(shown_size),
+                            &root,
+                        )
                     })();
                     match duplicated {
                         Ok(new_id) => {
@@ -797,13 +871,14 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::RemoveWidget => {
-            let Some(id) = app.nav.widget.take() else {
+            let Some(id) = app.nav.widget.clone() else {
                 return;
             };
-            if let Some(n) = index_of(app, &id) {
+            let l = layout(app);
+            if let (Some(n), Some(instance)) = (raw_index_of(app, &id), l.get(&id)) {
                 let name = app
                     .registry
-                    .get(&layout(app).instances[n].widget)
+                    .get(&instance.widget)
                     .map_or("Widget".into(), |m| m.manifest.name.clone());
                 app.apply(
                     "Remove widget",
@@ -813,7 +888,10 @@ pub fn run(app: &mut App, action: Action) {
                         value: None,
                     }],
                 );
-                app.toast_undo(format!("Removed {name}"));
+                if layout(app).get(&id).is_none() {
+                    app.nav.widget = None;
+                    app.toast_undo(format!("Removed {name}"));
+                }
             }
         }
         Action::ResizeWidget(dw, dh) => nudge(app, 0, 0, dw, dh),
@@ -830,7 +908,7 @@ pub fn run(app: &mut App, action: Action) {
             }
             let (instance, k) = split_setting(&path);
             let l = layout(app);
-            let Some(i) = l.instances.get(instance) else {
+            let Some(i) = instance_at(app, &l, instance) else {
                 return;
             };
             let Some(manifest) = app.registry.get(&i.widget).map(|m| m.manifest.clone()) else {
@@ -864,7 +942,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::ListRemove(path, n) => {
             let (instance, k) = split_setting(&path);
             let l = layout(app);
-            let Some(i) = l.instances.get(instance) else {
+            let Some(i) = instance_at(app, &l, instance) else {
                 return;
             };
             let Some(manifest) = app.registry.get(&i.widget).map(|m| m.manifest.clone()) else {
@@ -969,27 +1047,46 @@ pub fn run(app: &mut App, action: Action) {
 /// Copy content before committing its layout; rollback only the new instance on a failed write.
 fn duplicate(
     docs: &mut crate::docs::Docs,
-    mut layout: Layout,
+    layout: Layout,
     id: &str,
     cell: [u32; 2],
     root: &std::path::Path,
 ) -> anyhow::Result<String> {
-    let new_id = layout.duplicate(id, cell)?;
-    anyhow::ensure!(
-        !root.join(&new_id).exists(),
-        "duplicate files already exist"
-    );
+    duplicate_on(docs, layout, id, cell, None, None, root)
+}
+
+fn duplicate_on(
+    docs: &mut crate::docs::Docs,
+    mut layout: Layout,
+    id: &str,
+    cell: [u32; 2],
+    monitor: Option<&str>,
+    size: Option<[u32; 2]>,
+    root: &std::path::Path,
+) -> anyhow::Result<String> {
+    let widget = layout
+        .get(id)
+        .ok_or_else(|| anyhow::anyhow!("no instance {id:?}"))?
+        .widget
+        .clone();
+    let new_id = layout.new_id_avoiding(&widget, |candidate| {
+        root.join(candidate).exists() || root.join(format!("{candidate}.json")).exists()
+    });
+    layout.duplicate_as(id, cell, &new_id)?;
+    if let Some(added) = layout.instances.iter_mut().find(|i| i.instance == new_id) {
+        if let Some(monitor) = monitor.filter(|m| !m.is_empty()) {
+            added.monitor = monitor.to_owned();
+        }
+        if let Some(size) = size {
+            added.size = size;
+        }
+    }
     let mut storage = glaze_widgets::storage::Storage::new(root.to_owned());
     storage.duplicate(id, &new_id)?;
     let copied = glaze_widgets::pick::copy_instance_checked(root, id, &new_id).and_then(|()| {
-        docs.edit(
-            "Duplicate widget",
-            &[Op {
-                doc: DocId::Widgets,
-                path: format!("/instances/{}", layout.instances.len() - 1),
-                value: Some(serde_json::to_value(layout.get(&new_id))?),
-            }],
-        )
+        let value = serde_json::to_value(layout.get(&new_id))?;
+        let op = append_instance_op(&docs.doc(DocId::Widgets).raw, value);
+        docs.edit("Duplicate widget", &[op])
     });
     if let Err(error) = copied {
         glaze_widgets::pick::remove_instance(root, &new_id);
@@ -1005,6 +1102,7 @@ mod duplication_tests {
     #[test]
     fn studio_duplicates_owned_photos_and_rolls_back_when_the_layout_is_invalid() {
         let root = std::env::temp_dir().join(format!("glaze-studio-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("photo-1/files")).unwrap();
         std::fs::write(root.join("photo-1/files/picture.png"), b"picked picture").unwrap();
         let url = glaze_widgets::pick::data_url("photo", "photo-1", "picture.png");
@@ -1038,6 +1136,113 @@ mod duplication_tests {
         assert!(!root.join("photo-3.json").exists());
         assert!(root.join(&copied).join("files/picture.png").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn adding_to_an_empty_widgets_document_allows_immediate_editing_and_undo_redo() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.docs = crate::docs::Docs::fixture(["{}", "{\"version\":1}", "{}", "{}"]);
+        app.nav.display = 0;
+        app.run(Action::AddWidget("clock".into()));
+        let added = app.nav.widget.clone().expect("selected newly added widget");
+        assert_eq!(added, "clock-1");
+        let l = layout(&app);
+        assert_eq!(l.instances.len(), 1);
+        assert_eq!(l.instances[0].monitor, r"\\.\DISPLAY1");
+        // Edit a setting and resize the newly added widget immediately.
+        app.set(
+            &Edit::new(DocId::Widgets, "/instances/0/settings/format24", "24-hour"),
+            json!(true),
+        );
+        app.run(Action::ResizeWidget(1, 0));
+        let edited = layout(&app);
+        assert_eq!(edited.get(&added).unwrap().settings["format24"], json!(true));
+        assert_eq!(
+            edited.get(&added).unwrap().size[0],
+            l.instances[0].size[0] + 1
+        );
+        // Undo resize, undo setting, undo add -> cleanly back to `{}`.
+        app.run(Action::Undo);
+        assert_eq!(layout(&app).get(&added).unwrap().size, l.instances[0].size);
+        app.run(Action::Undo);
+        assert!(layout(&app).get(&added).unwrap().settings.is_empty());
+        app.run(Action::Undo);
+        assert!(layout(&app).instances.is_empty());
+        // Redo restores the added widget cleanly.
+        app.run(Action::Redo);
+        assert_eq!(layout(&app).instances.len(), 1);
+        assert_eq!(layout(&app).instances[0].instance, added);
+    }
+
+    #[test]
+    fn duplicate_after_undo_avoids_colliding_with_retained_storage_and_preserves_redo() {
+        let root = std::env::temp_dir().join(format!(
+            "glaze-studio-dup-undo-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let raw = json!({"instances":[{"instance":"notes-1","widget":"notes","monitor":"D1","cell":[0,0],"size":[4,4]}]}).to_string();
+        let mut storage = glaze_widgets::storage::Storage::new(root.clone());
+        storage.set("notes-1", "text", Some(json!("hello"))).unwrap();
+        let mut docs = crate::docs::Docs::fixture(["{}", "{\"version\":1}", &raw, "{}"]);
+        let first_copy = duplicate(
+            &mut docs,
+            Layout::parse(&raw).unwrap(),
+            "notes-1",
+            [4, 0],
+            &root,
+        )
+        .unwrap();
+        assert_eq!(first_copy, "notes-2");
+        // Undo removes notes-2 from widgets.json while keeping notes-2.json on disk for redo.
+        docs.undo().unwrap();
+        assert!(root.join("notes-2.json").exists());
+        let after_undo = Layout::parse(&docs.doc(DocId::Widgets).raw.to_string()).unwrap();
+        let second_copy = duplicate(&mut docs, after_undo, "notes-1", [4, 0], &root).unwrap();
+        assert_eq!(second_copy, "notes-3");
+        assert_eq!(storage.get(&second_copy, "text").unwrap(), json!("hello"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_fallback_widgets_never_overlap_newly_added_widgets_and_nudge_assigns_active_display() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.monitors.truncate(1); // Only DISPLAY1 connected; DISPLAY2 is offline.
+        let raw = json!({
+            "version": 2,
+            "instances": [
+                {"instance": "clock-1", "widget": "clock", "monitor": r"\\.\DISPLAY1", "cell": [0, 0], "size": [6, 4]},
+                {"instance": "weather-1", "widget": "weather", "monitor": r"\\.\DISPLAY2", "cell": [0, 0], "size": [6, 4]}
+            ]
+        })
+        .to_string();
+        app.docs = crate::docs::Docs::fixture(["{}", "{\"version\":1}", &raw, "{}"]);
+        // `here` places offline weather-1 at [6, 0] on DISPLAY1, so a new clock must not land on [6, 0].
+        app.run(Action::AddWidget("clock".into()));
+        let after_add = layout(&app);
+        let added = after_add.get("clock-2").expect("clock-2 added");
+        assert_ne!(added.cell, [0, 0]);
+        assert_ne!(added.cell, [6, 0]);
+        // Explicitly nudging the offline weather-1 moves it from its shown cell [6, 0] onto DISPLAY1.
+        app.nav.widget = Some("weather-1".into());
+        nudge(&mut app, 0, 1, 0, 0);
+        let after_nudge = layout(&app);
+        let weather = after_nudge.get("weather-1").unwrap();
+        assert_eq!(weather.monitor, r"\\.\DISPLAY1");
+        assert_eq!(weather.cell, [6, 1]);
+    }
+
+    #[test]
+    fn failed_add_or_remove_on_invalid_widgets_doc_preserves_selection() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.docs = crate::docs::Docs::fixture(["{}", "{\"version\":1}", "{ broken", "{}"]);
+        app.nav.widget = None;
+        app.run(Action::AddWidget("clock".into()));
+        assert!(app.nav.widget.is_none(), "failed add must not select a missing id");
     }
 }
 
@@ -1074,8 +1279,8 @@ fn split_setting(path: &str) -> (usize, String) {
 fn place_path(app: &App) -> Option<String> {
     let id = app.nav.widget.clone()?;
     let l = layout(app);
-    let n = l.instances.iter().position(|i| i.instance == id)?;
-    let manifest = &app.registry.get(&l.instances[n].widget)?.manifest;
+    let n = raw_index_of(app, &id)?;
+    let manifest = &app.registry.get(&l.get(&id)?.widget)?.manifest;
     let k = manifest.settings.iter().find_map(|s| match s {
         WidgetSetting::Place { key, .. } => Some(key.clone()),
         _ => None,
@@ -1087,29 +1292,45 @@ fn add(app: &mut App, id: &str) {
     let Some(manifest) = app.registry.get(id).map(|m| m.manifest.clone()) else {
         return;
     };
+    let monitor = device(app);
+    if monitor.is_empty() {
+        return;
+    }
     app.go(Page::Widgets);
     let l = layout(app);
-    let size = manifest.size.default;
+    let total = l.instances.iter().filter(|i| i.widget == id).count();
+    let here_instances = here(app, &l);
+    let here_count = here_instances.iter().filter(|i| i.widget == id).count();
+    if !manifest.instances.allows(total, here_count) {
+        app.alert("This widget has reached its instance limit");
+        return;
+    }
+    let size = display_grid(app, &l)
+        .and_then(|g| manifest.fit_size(manifest.size.default.map(f64::from), [g.cols, g.rows]))
+        .unwrap_or(manifest.size.default);
     match first_free(app, &l, size) {
         Some(cell) => {
-            let instance = l.new_id(id);
-            let value = json!({ "instance": instance, "widget": id, "monitor": device(app), "cell": cell, "size": size });
-            app.apply(
-                &format!("Add {}", manifest.name),
-                vec![Op {
-                    doc: DocId::Widgets,
-                    path: format!("/instances/{}", l.instances.len()),
-                    value: Some(value),
-                }],
-            );
-            app.overlay = None;
-            app.blur_field();
-            app.nav.widget = Some(instance);
-            app.toast_undo(format!("Added {}", manifest.name));
+            let root = (!app.fixture)
+                .then(|| glaze_widgets::files::user("widget-data").ok())
+                .flatten();
+            let instance = l.new_id_avoiding(id, |candidate| {
+                root.as_ref().is_some_and(|dir| {
+                    dir.join(candidate).exists() || dir.join(format!("{candidate}.json")).exists()
+                })
+            });
+            let value = json!({ "instance": instance, "widget": id, "monitor": monitor, "cell": cell, "size": size });
+            let op = append_instance_op(&app.docs.doc(DocId::Widgets).raw, value);
+            app.apply(&format!("Add {}", manifest.name), vec![op]);
+            if layout(app).get(&instance).is_some() {
+                app.overlay = None;
+                app.blur_field();
+                app.nav.widget = Some(instance);
+                app.toast_undo(format!("Added {}", manifest.name));
+            }
         }
         None => {
             app.overlay = None;
-            let largest = here(app, &l)
+            let largest = here_instances
                 .into_iter()
                 .max_by_key(|i| i.size[0] * i.size[1])
                 .map(|i| i.instance);
@@ -1131,22 +1352,32 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
         return;
     };
     let l = layout(app);
-    let Some(n) = l.instances.iter().position(|i| i.instance == id) else {
+    let Some(n) = raw_index_of(app, &id) else {
         return;
     };
-    let i = &l.instances[n];
-    let Some(manifest) = app.registry.get(&i.widget).map(|m| m.manifest.clone()) else {
+    let Some(saved) = l.get(&id) else {
         return;
     };
+    let Some(manifest) = app.registry.get(&saved.widget).map(|m| m.manifest.clone()) else {
+        return;
+    };
+    let occupied = here(app, &l);
+    let (base_cell, base_size) = occupied
+        .iter()
+        .find(|i| i.instance == id)
+        .map_or((saved.cell, saved.size), |shown| (shown.cell, shown.size));
     let cell = [
-        (i.cell[0] as i32 + dx).max(0) as u32,
-        (i.cell[1] as i32 + dy).max(0) as u32,
+        base_cell[0].saturating_add_signed(dx),
+        base_cell[1].saturating_add_signed(dy),
     ];
     let size = manifest.clamp_size([
-        (i.size[0] as i32 + dw).max(1) as u32,
-        (i.size[1] as i32 + dh).max(1) as u32,
+        base_size[0].saturating_add_signed(dw).max(1),
+        base_size[1].saturating_add_signed(dh).max(1),
     ]);
-    if (cell, size) == (i.cell, i.size) || !free(app, &l, display_grid(app, &l).as_ref(), cell, size, &id) {
+    let grid = display_grid(app, &l);
+    if (cell, size) == (base_cell, base_size)
+        || !spot_free(grid.as_ref(), &occupied, cell, size, &id)
+    {
         return;
     }
     let label = if dw != 0 || dh != 0 {
@@ -1154,18 +1385,26 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
     } else {
         "Move widget"
     };
-    let ops = vec![
-            Op {
-                doc: DocId::Widgets,
-                path: format!("/instances/{n}/cell"),
-                value: Some(json!(cell)),
-            },
-            Op {
-                doc: DocId::Widgets,
-                path: format!("/instances/{n}/size"),
-                value: Some(json!(size)),
-            },
-        ];
+    let mut ops = vec![
+        Op {
+            doc: DocId::Widgets,
+            path: format!("/instances/{n}/cell"),
+            value: Some(json!(cell)),
+        },
+        Op {
+            doc: DocId::Widgets,
+            path: format!("/instances/{n}/size"),
+            value: Some(json!(size)),
+        },
+    ];
+    let current_device = device(app);
+    if !current_device.is_empty() && saved.monitor != current_device {
+        ops.push(Op {
+            doc: DocId::Widgets,
+            path: format!("/instances/{n}/monitor"),
+            value: Some(json!(current_device)),
+        });
+    }
     app.apply(label, ops);
 }
 

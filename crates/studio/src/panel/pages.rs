@@ -376,6 +376,64 @@ fn metrics(app: &App) -> String {
     format!("{gpu} · {fps} · {cpu:.1}% CPU · Glaze uses {memory:.0} MB")
 }
 
+/// Reconciles the wallpaper engine's authoritative status with Studio's current config edits
+/// so toggling a pause switch gives immediate feedback during the engine's 100 ms config debounce.
+fn effective_wallpaper_status(app: &App) -> Option<glaze_desktop::hold::WallpaperStatus> {
+    use glaze_desktop::hold::Reason;
+    let status = app.system.wallpaper?;
+    let user_paused = app
+        .get(DocId::Config, "/paused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let pause_on_battery = app
+        .get(DocId::Config, "/pause_on_battery")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let pause_on_fullscreen = app
+        .get(DocId::Config, "/pause_on_fullscreen")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let pause_during_games = app
+        .get(DocId::Config, "/engine/during_games")
+        .and_then(Value::as_str)
+        != Some("keep");
+    Some(
+        status
+            .with_reason(
+                Reason::User,
+                user_paused && status.reasons.contains(Reason::User),
+            )
+            .with_reason(
+                Reason::Battery,
+                pause_on_battery && status.reasons.contains(Reason::Battery),
+            )
+            .with_reason(
+                Reason::Fullscreen,
+                pause_on_fullscreen && status.reasons.contains(Reason::Fullscreen),
+            )
+            .with_reason(
+                Reason::Game,
+                pause_during_games && status.reasons.contains(Reason::Game),
+            ),
+    )
+}
+
+/// Human-readable explanation for an automatic wallpaper pause reported by the engine.
+fn pause_detail(status: glaze_desktop::hold::WallpaperStatus) -> String {
+    use glaze_desktop::hold::Reason;
+    match status.reasons.single() {
+        Some(Reason::Battery) => "Paused on battery.".into(),
+        Some(Reason::Fullscreen) => "Paused behind a fullscreen app.".into(),
+        Some(Reason::Game) => "Paused while a game is running.".into(),
+        Some(Reason::DisplayOff) => "Paused while the display is off.".into(),
+        Some(Reason::Locked) => "Paused while Windows is locked.".into(),
+        Some(Reason::User) => "Paused.".into(),
+        None if !status.reasons.is_empty() => format!("Paused: {}.", status.reasons),
+        None if status.is_covered() => "Paused while hidden behind windows.".into(),
+        None => "Paused.".into(),
+    }
+}
+
 fn playback_status(app: &App) -> String {
     if !app.system.running() {
         return "Glaze is off".into();
@@ -383,12 +441,30 @@ fn playback_status(app: &App) -> String {
     if !app.system.parts[1].running {
         return "Wallpaper stopped".into();
     }
+    let status = effective_wallpaper_status(app);
+    if let Some(status) = status {
+        if status.is_stopped() {
+            return "Wallpaper stopped".into();
+        }
+        if status.is_recovering_gpu() {
+            return "Wallpaper stopped · recovering GPU".into();
+        }
+        if status.is_waiting_desktop() {
+            return "Wallpaper stopped · waiting for desktop".into();
+        }
+        if status.is_display_unavailable() {
+            return "Wallpaper stopped · no active display".into();
+        }
+    }
     if app
         .get(DocId::Config, "/paused")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
         return "Paused".into();
+    }
+    if let Some(reason) = status.and_then(glaze_desktop::hold::WallpaperStatus::pause_reason_text) {
+        return format!("Paused · {reason}");
     }
     let Some(wallpaper) = app.library.active().map(|i| &app.library.items[i]) else {
         return "No wallpaper selected".into();
@@ -452,16 +528,36 @@ pub struct Health {
 }
 
 pub fn health(app: &App) -> Health {
+    use glaze_desktop::hold::Reason;
     let paused = app.get(DocId::Config, "/paused").and_then(Value::as_bool).unwrap_or(false);
     let parts = &app.system.parts;
+    let status = effective_wallpaper_status(app);
     let (state, detail, action, label, attention) = if !app.system.running() {
         ("Glaze is off", "Windows' own desktop is showing.".into(), Action::StartGlaze, "Start Glaze", true)
     } else if !parts[2].running {
         ("Shell stopped", "Bars, widgets and menus aren't running.".into(), Action::Restart("shell"), "Restart", true)
-    } else if !parts[1].running {
+    } else if !parts[1].running || status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_stopped) {
         ("Wallpaper stopped", "The wallpaper isn't drawing.".into(), Action::Restart("engine"), "Restart", true)
+    } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_recovering_gpu) {
+        ("Wallpaper stopped", "Waiting for the graphics card to recover.".into(), Action::Restart("engine"), "Restart", true)
+    } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_waiting_desktop) {
+        ("Wallpaper stopped", "Waiting for the Windows desktop to return.".into(), Action::Restart("engine"), "Restart", true)
+    } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_display_unavailable) {
+        ("Wallpaper stopped", "Waiting for an active display.".into(), Action::Restart("engine"), "Restart", true)
     } else if paused {
-        ("Paused", format!("{} is paused until you resume it.", wallpaper_name(app)), Action::Pause, "Resume", true)
+        let extra = status
+            .map(|s| s.with_reason(Reason::User, false))
+            .filter(|s| !s.reasons.is_empty())
+            .map(|s| s.reasons.to_string());
+        let detail = match extra {
+            Some(reason) => format!("{} is paused until you resume it ({reason}).", wallpaper_name(app)),
+            None => format!("{} is paused until you resume it.", wallpaper_name(app)),
+        };
+        ("Paused", detail, Action::Pause, "Resume", true)
+    } else if let Some(status) = status.filter(|s| s.is_paused()) {
+        // Automatic pause (battery, fullscreen, game, covered, display off/locked):
+        // show the amber Paused state and exact reason without flashing a Resume alert pill.
+        ("Paused", pause_detail(status), Action::Pause, "Pause", false)
     } else {
         ("Playing", playback_status(app), Action::Pause, "Pause", false)
     };
@@ -482,78 +578,147 @@ pub fn attention(app: &App, b: &mut B, c: &mut Col) {
     c.y += h + b.px(12.0);
 }
 
-/// Home's first card: the wallpaper on screen, how Glaze is doing, and the one action that
-/// matters right now (Resume, Start, Restart, or Pause when all is well).
-fn status_card(app: &App, b: &mut B, c: &mut Col) {
-    let health = health(app);
-    let pad = b.px(16.0);
-    let h = height(b, 172.0);
-    let card = Rect::new(c.x, c.y, c.w, h);
-    b.fill(card, b.px(radius::CARD), b.p.panel);
-    if health.attention {
-        // Monochrome emphasis: a white outline, never a colour.
-        b.stroke(card, b.px(radius::CARD), b.px(1.5), b.p.ink1);
-    }
-    let picture_h = h - pad * 2.0;
-    let picture = Rect::new(card.left + pad, card.top + pad, (picture_h * 16.0 / 9.0).min(c.w * 0.4), picture_h);
-    match app.library.active() {
-        Some(i) => image(app, b, picture, i),
-        None => {
-            b.fill(picture, b.px(radius::MEDIUM), b.p.fill);
-            b.icon(picture, glyph::WALLPAPERS, 20.0, b.p.ink3);
-        }
-    }
-    let x = picture.right + b.px(20.0);
-    let w = (card.right - pad - x).max(0.0);
-    let mut y = card.top + pad + b.px(2.0);
-    let line = |b: &mut B, y: &mut f32, label: &str, size: f32, weight: u16, ink, base: f32| {
-        text(b, Rect::new(x, *y, w, height(b, base)), label, size, weight, ink, Align::Start);
-        *y += height(b, base);
-    };
-    line(b, &mut y, wallpaper_name(app), 12.0, 500, b.p.ink3, 18.0);
-    if health.attention {
-        b.icon(Rect::new(x, y, b.px(20.0), height(b, 30.0)), glyph::ALERT, 16.0, b.p.ink1);
-        text(b, Rect::new(x + b.px(26.0), y, w - b.px(26.0), height(b, 30.0)), health.state, 22.0, 700, b.p.ink1, Align::Start);
-        y += height(b, 30.0);
-    } else {
-        line(b, &mut y, health.state, 22.0, 700, b.p.ink1, 30.0);
-    }
-    line(b, &mut y, &health.detail, 13.0, 400, b.p.ink2, 20.0);
-    if app.system.running() {
-        line(b, &mut y, &usage(app), 12.0, 400, b.p.ink3, 18.0);
-    }
-    // Actions sit on the card's bottom edge: the state's own action first.
-    let bh = height(b, 34.0);
-    let by = card.bottom - pad - bh;
-    let mut bx = x;
-    for (label, icon, primary, action) in [
-        (health.label, Some(if health.label == "Pause" { glyph::PAUSE } else { glyph::PLAY }), health.attention, health.action.clone()),
-        ("Change wallpaper", None, false, open(Page::Wallpapers)),
-    ] {
-        let bw = b.measure(label, &ui::font(b, 13.0, 500)).0 + b.px(if icon.is_some() { 48.0 } else { 32.0 });
-        if bx + bw > card.right - pad {
-            break;
-        }
-        button(b, Rect::new(bx, by, bw, bh), label, icon, primary, true, action);
-        bx += bw + b.px(8.0);
-    }
-    c.y = card.bottom + b.px(8.0);
-}
-
 /// Glaze's own cost right now, for Home.
 fn usage(app: &App) -> String {
     let (cpu, memory) = app.system.total();
     format!("Glaze uses {cpu:.1}% CPU and {memory:.0} MB")
 }
 
+/// Compact status card for the standalone Home inspector: colored health dot, live metrics,
+/// and quick Pause/Resume + Change wallpaper controls.
+fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
+    let p = *b.p;
+    let health = health(app);
+    let pad = b.px(12.0);
+    let h = height(b, if app.system.running() { 120.0 } else { 102.0 });
+    let card = Rect::new(c.x, c.y, c.w, h);
+    b.fill(card, b.px(radius::CARD), p.panel);
+    let dot_color = match health.state {
+        "Playing" => super::tokens::status_ok(p.dark),
+        "Paused" => super::tokens::status_warn(p.dark),
+        _ => super::tokens::status_err(p.dark),
+    };
+    let border = if health.attention {
+        dot_color.with_alpha(0.65)
+    } else {
+        p.line
+    };
+    b.stroke(card, b.px(radius::CARD), b.px(1.0), border);
+
+    let x = card.left + pad;
+    let w = (card.width() - pad * 2.0).max(0.0);
+    let mut y = card.top + pad;
+
+    let dot = b.px(8.0);
+    let head_h = height(b, 20.0);
+    b.fill(Rect::new(x, y + (head_h - dot) / 2.0, dot, dot), dot / 2.0, dot_color);
+    text(
+        b,
+        Rect::new(x + dot + b.px(8.0), y, (w - dot - b.px(8.0)).max(0.0), head_h),
+        &format!("{} · {}", health.state, wallpaper_name(app)),
+        13.5,
+        600,
+        p.ink1,
+        Align::Start,
+    );
+    y += head_h + b.px(2.0);
+    text(
+        b,
+        Rect::new(x, y, w, height(b, 17.0)),
+        &health.detail,
+        12.0,
+        400,
+        p.ink2,
+        Align::Start,
+    );
+    y += height(b, 17.0);
+    if app.system.running() {
+        text(
+            b,
+            Rect::new(x, y, w, height(b, 16.0)),
+            &usage(app),
+            11.5,
+            400,
+            p.ink3,
+            Align::Start,
+        );
+    }
+
+    let bh = height(b, 30.0);
+    let by = card.bottom - pad - bh;
+    let gap = b.px(8.0);
+    let primary_w = (b.measure(health.label, &ui::font(b, 12.5, 500)).0 + b.px(40.0))
+        .min((w - gap) * 0.52);
+    let second_w = (w - primary_w - gap).max(0.0);
+    let icon = match health.action {
+        Action::Restart(_) => glyph::RESET,
+        Action::Pause if !health.attention => glyph::PAUSE,
+        _ => glyph::PLAY,
+    };
+    button(
+        b,
+        Rect::new(x, by, primary_w, bh),
+        health.label,
+        Some(icon),
+        health.attention,
+        true,
+        health.action.clone(),
+    );
+    if second_w >= b.px(80.0) {
+        button(
+            b,
+            Rect::new(x + primary_w + gap, by, second_w, bh),
+            "Change wallpaper",
+            None,
+            false,
+            true,
+            open(Page::Wallpapers),
+        );
+    }
+    c.y = card.bottom + b.px(6.0);
+}
+
 fn root(app: &App, b: &mut B, c: &mut Col) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     if windowed {
-        title(b, c, "Your desktop", "");
-        status_card(app, b, c);
+        compact_status_card(app, b, c);
+        group(b, c, "Quick switches", |b, c| {
+            let top_on = super::editors::bar_value(app, "/top/enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            super::editors::toggle(
+                b,
+                c,
+                "Top bar",
+                "",
+                top_on,
+                Action::Toggle(
+                    Edit::new(DocId::Bars, super::editors::bar_path(app, "/top/enabled"), "Top bar"),
+                    top_on,
+                ),
+            );
+            let dock_on = super::editors::bar_value(app, "/dock/enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            super::editors::toggle(
+                b,
+                c,
+                "Dock",
+                "",
+                dock_on,
+                Action::Toggle(
+                    Edit::new(DocId::Bars, super::editors::bar_path(app, "/dock/enabled"), "Dock"),
+                    dock_on,
+                ),
+            );
+            setting(app, b, c, "always_on_top", "Widgets on top", "");
+            setting(app, b, c, "desktop_menu", "Glaze desktop menu", "");
+        });
+        super::presets::view(app, b, c);
+        return;
     }
     // The window's status card already says when the shell stopped.
-    if !windowed && app.system.running() && !app.system.parts[2].running {
+    if app.system.running() && !app.system.parts[2].running {
         ui::feedback(
             b,
             c,
@@ -561,13 +726,11 @@ fn root(app: &App, b: &mut B, c: &mut Col) {
             vec![("Start bars", Action::StartBars)],
         );
     }
-    // The window's status card shows what's playing; the docked panel shows it here.
-    if !windowed {
-        playing_card(app, b, c);
-        ui::displays(app, b, c);
-        ui::search(app, b, c);
-    }
-    desktop_rows(app, b, c, windowed);
+    // Docked panel mode keeps its compact playing card, display switcher, search, and full rows.
+    playing_card(app, b, c);
+    ui::displays(app, b, c);
+    ui::search(app, b, c);
+    desktop_rows(app, b, c, false);
 }
 
 /// What's playing, with its one control (Pause, Resume, Start or Restart).
@@ -790,34 +953,36 @@ fn desktop_rows(app: &App, b: &mut B, c: &mut Col, windowed: bool) {
 }
 
 fn widgets(app: &App, b: &mut B, c: &mut Col) {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let layout = crate::editing::widgets::layout(app);
     let items = crate::editing::widgets::here(app, &layout);
-    let add_width = b.measure("Add", &ui::font(b, 13.0, 500)).0 + b.px(44.0);
-    let add = Rect::new(
-        c.right() - add_width,
-        c.y + b.px(2.0),
-        add_width,
-        height(b, 28.0),
-    );
-    button(
-        b,
-        add,
-        "Add",
-        Some(glyph::ADD),
-        false,
-        true,
-        open(Page::AddWidget),
-    );
-    title(
+    if !windowed {
+        let add_width = b.measure("Add", &ui::font(b, 13.0, 500)).0 + b.px(44.0);
+        let add = Rect::new(
+            c.right() - add_width,
+            c.y + b.px(2.0),
+            add_width,
+            height(b, 28.0),
+        );
+        button(
+            b,
+            add,
+            "Add",
+            Some(glyph::ADD),
+            false,
+            true,
+            open(Page::AddWidget),
+        );
+    }
+    ui::page_title(
+        app,
         b,
         c,
         "Widgets",
         &format!("{} · {} widgets", crate::panel::controls::display_name(app, app.nav.display), items.len()),
     );
     super::controls::displays(app, b, c);
-    if app.panel.as_ref().is_some_and(|state| state.windowed) {
-        notice(b, c, "Use Edit on desktop to move widgets where they are.");
-    } else {
+    if !windowed {
         notice(b, c, "Drag a widget on your desktop to move it. Widgets snap to empty grid cells.");
     }
     group(b, c, "On this display", |b, c| {
@@ -934,15 +1099,14 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
     }
     // This is the existing Studio process sampler and configured frame cap, not measured GPU
     // utilization or measured fps (neither is exposed by its current model).
-    notice(
-        b,
-        c,
-        &if app.system.running() {
-            format!("Now: {}", metrics(app))
-        } else {
-            "Now: Glaze is off".into()
-        },
-    );
+    let summary = if !app.system.running() {
+        "Now: Glaze is off".into()
+    } else if health(app).state != "Playing" {
+        format!("Now: {} · {}", playback_status(app), metrics(app))
+    } else {
+        format!("Now: {}", metrics(app))
+    };
+    notice(b, c, &summary);
     let current = app
         .get(DocId::Config, "/engine/gpu")
         .cloned()
@@ -988,7 +1152,24 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
                     c,
                     "pause_on_fullscreen",
                     "Behind fullscreen",
-                    "Games and videos get the GPU",
+                    "Off keeps visible screens animating",
+                );
+                let pause_during_games = app
+                    .get(DocId::Config, "/engine/during_games")
+                    .and_then(Value::as_str)
+                    != Some("keep");
+                let games_edit = Edit::new(DocId::Config, "/engine/during_games", "During games");
+                super::editors::toggle(
+                    b,
+                    c,
+                    "During games",
+                    "Off keeps visible screens animating",
+                    pause_during_games,
+                    if pause_during_games {
+                        Action::Set(games_edit, json!("keep"))
+                    } else {
+                        Action::Unset(games_edit)
+                    },
                 );
                 setting(app, b, c, "save_power", "Save power", "");
                 setting(app, b, c, "reduce_motion", "Reduce motion", "");
@@ -1240,5 +1421,183 @@ mod tests {
         assert!(playback_status(&app).starts_with("30 fps · "));
         app.set(&Edit::new(DocId::Config, "/engine/fps", "Cap"), json!(12));
         assert!(playback_status(&app).starts_with("12 fps · "));
+    }
+
+    #[test]
+    fn health_and_playback_status_report_actual_pause_and_stopped_reasons() {
+        use glaze_desktop::hold::{HoldReasons, Reason, StatusFlags, WallpaperStatus};
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = fixture(&ui);
+
+        // Partial coverage keeps Playing when at least one screen is uncovered.
+        app.system.wallpaper = Some(WallpaperStatus {
+            pid: 1,
+            screens_total: 2,
+            screens_visible: 1,
+            ..Default::default()
+        });
+        assert_eq!(health(&app).state, "Playing");
+
+        for (reasons, flags, expected_state, expected_detail, expected_status, attention) in [
+            (
+                HoldReasons::default().with(Reason::Battery, true),
+                StatusFlags::default(),
+                "Paused",
+                "Paused on battery.",
+                "Paused · on battery",
+                false,
+            ),
+            (
+                HoldReasons::default().with(Reason::Fullscreen, true),
+                StatusFlags::default(),
+                "Paused",
+                "Paused behind a fullscreen app.",
+                "Paused · fullscreen app in front",
+                false,
+            ),
+            (
+                HoldReasons::default().with(Reason::Game, true),
+                StatusFlags::default(),
+                "Paused",
+                "Paused while a game is running.",
+                "Paused · game running",
+                false,
+            ),
+            (
+                HoldReasons::default().with(Reason::DisplayOff, true),
+                StatusFlags::default(),
+                "Paused",
+                "Paused while the display is off.",
+                "Paused · display off",
+                false,
+            ),
+            (
+                HoldReasons::default().with(Reason::Locked, true),
+                StatusFlags::default(),
+                "Paused",
+                "Paused while Windows is locked.",
+                "Paused · session locked",
+                false,
+            ),
+            (
+                HoldReasons::default(),
+                StatusFlags::COVERED,
+                "Paused",
+                "Paused while hidden behind windows.",
+                "Paused · hidden behind windows",
+                false,
+            ),
+            (
+                HoldReasons::default()
+                    .with(Reason::Battery, true)
+                    .with(Reason::Game, true),
+                StatusFlags::COVERED,
+                "Paused",
+                "Paused: on battery, game running.",
+                "Paused · on battery, game running",
+                false,
+            ),
+            (
+                HoldReasons::default(),
+                StatusFlags::GPU_LOST,
+                "Wallpaper stopped",
+                "Waiting for the graphics card to recover.",
+                "Wallpaper stopped · recovering GPU",
+                true,
+            ),
+            (
+                HoldReasons::default(),
+                StatusFlags::DESKTOP_LOST,
+                "Wallpaper stopped",
+                "Waiting for the Windows desktop to return.",
+                "Wallpaper stopped · waiting for desktop",
+                true,
+            ),
+            (
+                HoldReasons::default(),
+                StatusFlags::DISPLAY_UNAVAILABLE,
+                "Wallpaper stopped",
+                "Waiting for an active display.",
+                "Wallpaper stopped · no active display",
+                true,
+            ),
+            (
+                HoldReasons::default(),
+                StatusFlags::STOPPED,
+                "Wallpaper stopped",
+                "The wallpaper isn't drawing.",
+                "Wallpaper stopped",
+                true,
+            ),
+        ] {
+            app.system.wallpaper = Some(WallpaperStatus {
+                pid: 1,
+                reasons,
+                flags,
+                screens_total: 2,
+                screens_visible: if flags.contains(StatusFlags::COVERED) { 0 } else { 1 },
+            });
+            let h = health(&app);
+            assert_eq!(h.state, expected_state, "{reasons:?} {flags:?}");
+            assert_eq!(h.detail, expected_detail, "{reasons:?} {flags:?}");
+            assert_eq!(h.attention, attention, "{reasons:?} {flags:?}");
+            assert_eq!(playback_status(&app), expected_status, "{reasons:?} {flags:?}");
+            assert!(!playback_status(&app).contains("fps"));
+        }
+
+        // Disabling a hold setting in Studio clears that cached pause reason immediately.
+        app.system.wallpaper = Some(WallpaperStatus {
+            pid: 1,
+            reasons: HoldReasons::default().with(Reason::Game, true),
+            flags: StatusFlags::default(),
+            screens_total: 2,
+            screens_visible: 1,
+        });
+        assert_eq!(health(&app).state, "Paused");
+        app.set(
+            &Edit::new(DocId::Config, "/engine/during_games", "During games"),
+            json!("keep"),
+        );
+        assert_eq!(health(&app).state, "Playing");
+    }
+
+    #[test]
+    fn performance_page_exposes_during_games_toggle_and_preserves_default() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = fixture(&ui);
+        app.panel.as_mut().unwrap().page = Page::Performance;
+        // Default is paused (key absent from config.json).
+        assert_eq!(app.get(DocId::Config, "/engine/during_games"), None);
+
+        let built = super::super::build(&app, &mut ui.text);
+        let toggle_keep = built
+            .targets
+            .iter()
+            .find(|t| matches!(&t.action, Action::Set(edit, val) if edit.path.as_ref() == "/engine/during_games" && val == "keep"))
+            .expect("During games toggle must offer keep")
+            .action
+            .clone();
+        app.run(toggle_keep);
+        assert_eq!(
+            app.get(DocId::Config, "/engine/during_games"),
+            Some(&json!("keep"))
+        );
+
+        let built = super::super::build(&app, &mut ui.text);
+        let toggle_pause = built
+            .targets
+            .iter()
+            .find(|t| matches!(&t.action, Action::Unset(edit) if edit.path.as_ref() == "/engine/during_games"))
+            .expect("During games toggle must return to default pause")
+            .action
+            .clone();
+        app.run(toggle_pause);
+        assert_eq!(app.get(DocId::Config, "/engine/during_games"), None);
+
+        app.run(Action::Undo);
+        assert_eq!(
+            app.get(DocId::Config, "/engine/during_games"),
+            Some(&json!("keep"))
+        );
     }
 }

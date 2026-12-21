@@ -31,8 +31,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT,
@@ -129,6 +129,21 @@ impl Machine {
 
     /// The optional Files route shares the installed hook and its cancellation semantics.
     pub fn on_key_with_files(&mut self, vk: u16, down: bool, ours: bool, files: bool) -> Action {
+        self.on_key_with_state(vk, down, ours, files, false)
+    }
+
+    /// Processes one key event with the current external modifier state (`modifiers_down`: Shift,
+    /// Ctrl, Alt, or the other Windows key already held). A Windows key pressed or released while
+    /// another modifier is held, or overlapping with another key's release, is a chord and never
+    /// opens the launcher or single-letter shortcuts.
+    pub fn on_key_with_state(
+        &mut self,
+        vk: u16,
+        down: bool,
+        ours: bool,
+        files: bool,
+        modifiers_down: bool,
+    ) -> Action {
         if ours {
             return Action::Pass;
         }
@@ -139,10 +154,16 @@ impl Machine {
             return Action::Swallow;
         }
         match (self.held, down) {
-            (Some(held), true) if vk == held => Action::Pass, // auto-repeat
+            (Some(held), true) if vk == held => {
+                if modifiers_down {
+                    self.combo = true;
+                }
+                Action::Pass
+            }
             (Some(_), true) => {
-                // The first key after the Windows key, if it's N or A: the flyout, not the panel.
-                let panel = if self.combo {
+                // The first key after the Windows key, if it's N, A, or opt-in E: only when no
+                // modifier was held before or during the Windows key press.
+                let panel = if self.combo || modifiers_down {
                     None
                 } else {
                     Target::of_letter(vk).or_else(|| (files && vk == 0x45).then_some(Target::Files))
@@ -158,7 +179,7 @@ impl Machine {
                 }
             }
             (Some(held), false) if vk == held => {
-                let lone = !self.combo;
+                let lone = !self.combo && !modifiers_down;
                 let panel = self.panel.take();
                 self.held = None;
                 self.combo = false;
@@ -168,9 +189,15 @@ impl Machine {
                     (false, None) => Action::Pass,
                 }
             }
+            (Some(_), false) => {
+                // Another key came up while Win was held (e.g. Ctrl+Win where Ctrl went down
+                // first and came up before Win): treat the overlap as a chord, not a lone press.
+                self.combo = true;
+                Action::Pass
+            }
             (None, true) if is_win(vk) => {
                 self.held = Some(vk);
-                self.combo = false;
+                self.combo = modifiers_down;
                 Action::Pass
             }
             _ => Action::Pass,
@@ -306,6 +333,8 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ours = key.dwExtraInfo == OURS;
+        let vk = key.vkCode as u16;
+        let other_mods = modifiers_held() || (is_win(vk) && other_win_held(vk));
         let action = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
                 return Action::Pass;
@@ -314,17 +343,21 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             if !ENABLED.load(Ordering::Relaxed) {
                 return Action::Pass;
             }
-            hook.0.on_key_with_files(key.vkCode as u16, down, ours, FILES.load(Ordering::Relaxed))
+            hook.0.on_key_with_state(vk, down, ours, FILES.load(Ordering::Relaxed), other_mods)
         });
-        if action != Action::Pass || is_win(key.vkCode as u16) {
+        if action != Action::Pass || is_win(vk) {
             log::debug!(
-                "Windows key hook: vk {:#x} down={down} ours={ours}: {action:?}",
+                "Windows key hook: vk {:#x} down={down} ours={ours} mods={other_mods}: {action:?}",
                 key.vkCode
             );
         }
         match action {
             // Swallowed; the replay carries the release.
-            Action::Open(target) if launcher_can_open() && replay_masked(key) => {
+            Action::Open(target)
+                if launcher_can_open()
+                    && (target != Target::Launcher || !other_mods)
+                    && replay_masked(key) =>
+            {
                 open(target);
                 return LRESULT(1);
             }
@@ -358,12 +391,37 @@ fn open(target: Target) {
     });
 }
 
-/// Is Shift, Ctrl or Alt down?
+/// Is Shift, Ctrl or Alt (generic or left/right) physically down?
 fn modifiers_held() -> bool {
-    [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|vk| {
-        // SAFETY: no preconditions.
+    [
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+    ]
+    .iter()
+    .any(|vk| {
+        // SAFETY: read-only query of the async keyboard state.
         unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
     })
+}
+
+/// Is the *other* Windows key physically down alongside `vk`?
+fn other_win_held(vk: u16) -> bool {
+    let other = if vk == VK_LWIN.0 {
+        VK_RWIN
+    } else if vk == VK_RWIN.0 {
+        VK_LWIN
+    } else {
+        return false;
+    };
+    // SAFETY: read-only query of the async keyboard state.
+    unsafe { GetAsyncKeyState(i32::from(other.0)) < 0 }
 }
 
 /// A key press or release of ours (`OURS` in its extra info).
@@ -643,5 +701,42 @@ mod tests {
             ])[4],
             OPEN
         );
+    }
+
+    #[test]
+    fn modifiers_held_before_win_never_trigger_launcher_or_panels() {
+        const LCTRL: u16 = VK_LCONTROL.0;
+        // Ctrl down -> Win down -> Win up -> Ctrl up (Ctrl still held at Win down and Win up).
+        let mut machine = Machine::default();
+        assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, true), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+
+        // Ctrl down -> Win down -> Ctrl up -> Win up (Ctrl released before Win).
+        assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), Action::Pass);
+
+        // Even if modifiers_down was false on Win down, releasing another key while Win is held
+        // marks the press as a chord so Win up does not trigger the launcher.
+        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), Action::Pass);
+
+        // Ctrl+Win+N / Ctrl+Win+A / Ctrl+Win+E never swallow the letter or open a panel.
+        for letter in [N, A, E] {
+            assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
+            assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
+            assert_eq!(machine.on_key_with_state(letter, true, false, true, true), Action::Pass);
+            assert_eq!(machine.on_key_with_state(letter, false, false, true, true), Action::Pass);
+            assert_eq!(machine.on_key_with_state(LWIN, false, false, true, true), Action::Pass);
+            assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+        }
+
+        // The next genuine lone Windows press still opens the launcher.
+        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), OPEN);
     }
 }

@@ -39,6 +39,12 @@ pub fn failed(app: &mut App, doc: Option<crate::docs::DocId>, reason: &str) {
 #[derive(Debug, Default)]
 pub struct ThemeCache(std::collections::HashMap<PathBuf, ThemeData>);
 
+impl ThemeCache {
+    pub fn invalidate(&mut self, dir: &Path) {
+        self.0.remove(&dir.join(glaze_theme::MANIFEST));
+    }
+}
+
 #[derive(Debug)]
 struct ThemeData {
     stamp: Option<(std::time::SystemTime, u64)>,

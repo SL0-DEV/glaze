@@ -287,7 +287,7 @@ impl MixerLane {
         }
     }
 
-    fn devices(&self) -> Vec<Device> {
+    pub fn devices(&self) -> Vec<Device> {
         let Some(enumerator) = &self.enumerator else {
             return Vec::new();
         };
@@ -549,6 +549,50 @@ fn process_exe(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows output device"]
+    fn isolated_audio_session_tracks_live_edits() -> anyhow::Result<()> {
+        use windows::Win32::Media::Audio::{
+            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_NOPERSIST, IAudioClient,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut lane = MixerLane::new(Waker::new(tx, 0), std::env::temp_dir());
+        // A fresh, nonpersistent render session. Never start the stream or change
+        // the endpoint. Read back through the client's own volume interface.
+        // SAFETY: MixerLane owns the COM apartment and mix is freed once.
+        unsafe {
+            let device = lane.enumerator.as_ref().unwrap().GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            let guid = GUID::new()?;
+            let mix = client.GetMixFormat()?;
+            let opened = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_NOPERSIST,
+                1_000_000,
+                0,
+                mix,
+                Some(&guid),
+            );
+            CoTaskMemFree(Some(mix.cast()));
+            opened?;
+            let control: IAudioSessionControl = client.GetService()?;
+            let control: IAudioSessionControl2 = control.cast()?;
+            assert_eq!(control.GetProcessId()?, std::process::id());
+            let id = take_string(control.GetSessionInstanceIdentifier()?).unwrap();
+            let volume: ISimpleAudioVolume = client.GetService()?;
+            let start = std::time::Instant::now();
+            for step in (10..=80).chain((25..80).rev()) {
+                let level = step as f32 / 100.0;
+                lane.set_session(&id, Some(level), None).map_err(anyhow::Error::msg)?;
+                assert!((volume.GetMasterVolume()? - level).abs() < 0.001);
+            }
+            eprintln!("126 writes with independent readback in {:?}", start.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!((volume.GetMasterVolume()? - 0.25).abs() < 0.001);
+        }
+        Ok(())
+    }
 
     fn session(id: &str, name: &str, system: bool, active: bool) -> Session {
         Session {

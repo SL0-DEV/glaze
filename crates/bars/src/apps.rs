@@ -7,9 +7,11 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -234,19 +236,39 @@ pub fn dock_items(pins: &[Pin], running: &[Running], order: &[String], view: Vie
         .map(|p| p.exe.as_deref().map(exe_identity))
         .collect();
     for (j, exe) in running_exes.iter().enumerate() {
-        // Only a unique pin and a unique running group may match by path.
-        // Distinct IDs are opaque, even when one is a prefix of another.
-        if owners[j].is_some()
-            || exe.is_none()
-            || running_exes.iter().filter(|e| *e == exe).count() != 1
-        {
+        // Only a unique unowned pin and a unique unowned running group may match by path.
+        // Distinct IDs are opaque, even when one is a prefix of another. When other groups or
+        // pins for the same executable carry explicit AUMIDs (profiles/PWAs), do not let a
+        // generic pin without an ID absorb an unrelated explicit-AUMID running group.
+        if owners[j].is_some() || exe.is_none() {
             continue;
         }
-        let mut candidates = pin_exes.iter().enumerate().filter(|(_, path)| *path == exe);
+        let unowned_running = running_exes
+            .iter()
+            .enumerate()
+            .filter(|(k, e)| owners[*k].is_none() && *e == exe)
+            .count();
+        if unowned_running != 1 {
+            continue;
+        }
+        let multi_identity = running_exes
+            .iter()
+            .enumerate()
+            .any(|(k, e)| k != j && e == exe && running[k].group.aumid.is_some())
+            || pin_exes
+                .iter()
+                .enumerate()
+                .any(|(i, p)| p == exe && pins[i].aumid.is_some());
+        if running[j].group.aumid.is_some() && multi_identity {
+            continue;
+        }
+        let mut candidates = pin_exes.iter().enumerate().filter(|(i, path)| {
+            *path == exe
+                && !owners.contains(&Some(*i))
+                && (pins[*i].aumid.is_none() || running[j].group.aumid.is_none())
+        });
         if let Some((i, _)) = candidates.next()
             && candidates.next().is_none()
-            && !owners.contains(&Some(i))
-            && (pins[i].aumid.is_none() || running[j].group.aumid.is_none())
         {
             owners[j] = Some(i);
         }
@@ -479,6 +501,19 @@ fn read_window(
 pub fn window_monitor(hwnd: HWND) -> isize {
     // SAFETY: a read-only query; a stale handle gives the nearest monitor.
     unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize
+}
+
+/// The monitor handle (`HMONITOR`) for a known monitor rectangle, independent of whether a
+/// bar surface has been presented yet or is slid off-screen.
+pub fn monitor_handle(rect: glaze_desktop::Rect) -> isize {
+    let rc = RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+    };
+    // SAFETY: read-only monitor lookup from screen coordinates.
+    unsafe { MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST) }.0 as isize
 }
 
 /// The title. For another process's window this reads the stored caption; it never sends that
@@ -895,6 +930,53 @@ mod tests {
         let items = dock_items(&pins, &apps, &[], View::default());
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].aumid, None);
+    }
+
+    #[test]
+    fn matched_profile_pin_does_not_prevent_unidentified_sibling_matching_its_exe_pin() {
+        let apps: Vec<_> = group(vec![
+            window(1, None, Some(CHROME)),
+            window(2, Some("Browser.UserData.Profile2"), Some(CHROME)),
+        ])
+        .into_iter()
+        .map(|g| running(g, "Browser"))
+        .collect();
+        let pins = [
+            Pin {
+                path: CHROME.into(),
+                name: "Browser".into(),
+                exe: Some(CHROME.into()),
+                ..Pin::default()
+            },
+            Pin {
+                path: "Work.lnk".into(),
+                name: "Work".into(),
+                exe: Some(CHROME.into()),
+                aumid: Some("Browser.UserData.Profile2".into()),
+                ..Pin::default()
+            },
+        ];
+        let items = dock_items(&pins, &apps, &[], View::default());
+        assert_eq!(items.len(), 2, "no duplicate unpinned icon when profile matched its pin");
+        assert_eq!(items[0].windows.len(), 1);
+        assert_eq!(items[0].windows[0].hwnd, 1);
+        assert_eq!(items[1].windows.len(), 1);
+        assert_eq!(items[1].windows[0].hwnd, 2);
+
+        // An unpinned explicit-AUMID profile still stays separate from the generic exe pin
+        // once any other profile pin/group shares the executable.
+        let profile3: Vec<_> = group(vec![
+            window(2, Some("Browser.UserData.Profile2"), Some(CHROME)),
+            window(3, Some("Browser.UserData.Profile3"), Some(CHROME)),
+        ])
+        .into_iter()
+        .map(|g| running(g, "Browser"))
+        .collect();
+        let items = dock_items(&pins, &profile3, &[], View::default());
+        assert_eq!(items.len(), 3);
+        assert!(items[0].windows.is_empty());
+        assert_eq!(items[1].windows[0].hwnd, 2);
+        assert_eq!(items[2].windows[0].hwnd, 3);
     }
 
     #[test]

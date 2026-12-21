@@ -2015,7 +2015,7 @@ pub(super) fn dock_with_drag(
         .enumerate()
         .map(|(i, app)| {
             let factor = zoomed(i).0;
-            if factor <= 1.001 {
+            if d.magnify.enabled && magnified > 1.001 && factor <= 1.001 {
                 for &bucket in &buckets[1..] {
                     app_icon(ui, images, app, c.label, bucket);
                 }
@@ -2373,9 +2373,9 @@ pub(super) fn dock_with_drag(
             let count = app.windows.len().min(99).to_string();
             let badge_style = f.font(TextRole::Caption);
             let badge_w = (f.text.measure(&count, &badge_style).0 + f.px(12.0)).max(f.px(18.0));
-            let x = (icon_rect.right - badge_w + f.px(4.0))
+            let x = (shown.right - badge_w + f.px(4.0))
                 .clamp(0.0, (dimensions.0 as f32 - badge_w).max(0.0));
-            let y = (icon_rect.top + f.px(6.0)).max(f.px(9.0));
+            let y = (shown.top + f.px(6.0)).max(f.px(9.0));
             f.badge(x, y, &count, Some(c.accent));
         }
         f.focus_ring(id, wash, radius);
@@ -2582,9 +2582,17 @@ fn notification_badge(f: &mut kit::Frame, icon: Rect, count: usize, fade: f32, s
     } else {
         count.to_string()
     };
-    let style = TextStyle::new("Segoe UI", f.px(10.0));
+    let max_h = f.px(16.0);
+    // Keep 48 DIP floating dock badges at 16 DIP; scale down proportionally on compact 24 DIP
+    // taskbar icons so the badge never covers two-thirds of the icon.
+    let height = max_h.min((icon.height() * 0.56).round().max(f.px(12.0)));
+    let font_size = if height < max_h {
+        (f.px(10.0) * (height / max_h)).round().max(8.0)
+    } else {
+        f.px(10.0)
+    };
+    let style = TextStyle::new("Segoe UI", font_size);
     let (w, h) = f.text.measure(&text, &style);
-    let height = f.px(16.0);
     let width = height.max((w + f.px(6.0)).ceil());
     let rect = Rect::new(
         (icon.right + f.px(2.0) - width).clamp(0.0, (size.0 as f32 - width).max(0.0)),

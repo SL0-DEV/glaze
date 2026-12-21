@@ -45,6 +45,31 @@ function Start-Owned([string]$Name, [string[]]$Arguments) {
     $owned.Add($process)
     $process
 }
+function Test-GuardPipe([bool]$CleanExit) {
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $install 'glaze-guard.exe'), '--launch')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $launcher = [Diagnostics.Process]::Start($info)
+    $pipe = $launcher.StandardInput.BaseStream
+    try {
+        if (!$launcher.WaitForExit(5000) -or $launcher.ExitCode -ne 0) { throw 'Guard launcher failed.' }
+        $watchers = @(Get-InstallProcesses $install | Where-Object ProcessName -eq 'glaze-guard')
+        if ($watchers.Count -ne 1) { throw 'Expected one taskbar recovery process.' }
+        $guard = $watchers[0]
+        $owned.Add($guard)
+        # Keep the kernel object live so Get-Process can still read its exit code.
+        $null = $guard.Handle
+        if ($guard.WaitForExit(250)) { throw 'Guard exited while the core pipe was still open.' }
+        if ($CleanExit) { $pipe.WriteByte(1); $pipe.Flush() }
+        # EOF simulates core failure. The isolated profile has no real taskbar journal.
+        $pipe.Dispose()
+        if (!$guard.WaitForExit(8000) -or $guard.ExitCode -ne 0) { throw 'Guard failed to shut down.' }
+    } finally {
+        $pipe.Dispose()
+        $launcher.Dispose()
+    }
+}
 function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
@@ -62,6 +87,9 @@ try {
     $config = Get-Content -LiteralPath (Join-Path $env:APPDATA 'glaze\config.json') -Raw | ConvertFrom-Json
     if (@($config.PSObject.Properties).Count -ne 0) { throw 'First-run config must inherit all Config defaults.' }
     Record 'isolated-install-defaults' @{ installed = $install; config = '{} (inherits Config::default)'; path = $env:PATH }
+    Test-GuardPipe $true
+    Test-GuardPipe $false
+    Record 'guard-pipe' @{ clean = $true; unexpected = $true }
 
     # compile_all also checks linker compatibility; the existence of a cache alone is insufficient.
     Invoke-GlazeCommand (Join-Path $install 'glaze-plugins.exe') @('--compile', ('"' + (Join-Path $install 'plugins') + '"')) -TimeoutSeconds 300 | Out-Host

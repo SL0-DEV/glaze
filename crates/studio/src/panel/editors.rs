@@ -45,7 +45,7 @@ pub(super) fn columns(
     left: impl FnOnce(&mut B, &mut Col),
     right: impl FnOnce(&mut B, &mut Col),
 ) {
-    if c.w < b.px(960.0 * b.t.text_scale.max(1.0)) {
+    if c.w < b.px(760.0 * b.t.text_scale.max(1.0)) {
         left(b, c);
         right(b, c);
         return;
@@ -310,14 +310,15 @@ pub fn segments(
 
 pub fn toggle(b: &mut B, c: &mut Col, label: &str, caption: &str, on: bool, action: Action) {
     let h = super::controls::row_height(b, caption);
+    let label_h = if caption.is_empty() { h } else { height(b, 20.0) };
+    let y = if caption.is_empty() {
+        c.y
+    } else {
+        c.y + (h - height(b, 36.0)) / 2.0
+    };
     text(
         b,
-        Rect::new(
-            c.x,
-            c.y,
-            c.w - b.px(50.0),
-            if caption.is_empty() { h } else { height(b, 28.0) },
-        ),
+        Rect::new(c.x, y, c.w - b.px(50.0), label_h),
         label,
         13.0,
         400,
@@ -327,12 +328,7 @@ pub fn toggle(b: &mut B, c: &mut Col, label: &str, caption: &str, on: bool, acti
     if !caption.is_empty() {
         text(
             b,
-            Rect::new(
-                c.x,
-                c.y + height(b, 28.0),
-                c.w - b.px(50.0),
-                height(b, 18.0),
-            ),
+            Rect::new(c.x, y + label_h, c.w - b.px(50.0), height(b, 16.0)),
             caption,
             12.0,
             400,

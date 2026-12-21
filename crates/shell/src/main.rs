@@ -431,6 +431,9 @@ impl Shell {
                     self.flyouts.event(ui, &mut self.bars, id, &event);
                     continue;
                 }
+                if matches!(event, glaze_ui::Event::Press(..)) {
+                    self.flyouts.outside_press(ui);
+                }
                 self.bars.event(ui, id, &event);
                 if let Some(widgets) = &mut self.widgets {
                     widgets.on_event(ui, id, &event);

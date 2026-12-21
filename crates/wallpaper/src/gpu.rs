@@ -5,11 +5,22 @@
 use std::cell::Cell;
 use std::num::NonZeroIsize;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use glaze_config::GpuPreference;
 use raw_window_handle::{Win32WindowHandle, WindowsDisplayHandle};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
+
+/// Main loop thread woken on uncaptured GPU errors so device loss recovers even while idle.
+static WAKE_THREAD: AtomicU32 = AtomicU32::new(0);
+
+/// Registers the engine loop thread to wake when wgpu reports an uncaptured GPU error.
+pub fn set_wake_thread(thread: u32) {
+    WAKE_THREAD.store(thread, Ordering::Relaxed);
+}
 
 use crate::sources::blit::Blitter;
 use crate::window::Window;
@@ -508,9 +519,15 @@ impl Screen {
         match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                log::info!("no swapchain image: outdated or lost; configured again");
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                log::info!("no swapchain image: outdated; configured again");
                 surface.configure(&gpu.device, &self.config);
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                log::info!("no swapchain image: surface lost; recreating swapchain");
+                self.surface = None;
+                self.configured = false;
                 None
             }
             // The engine tries again (`Engine::retry`): a still wallpaper has no next frame.
@@ -590,7 +607,14 @@ fn open_device(adapter: &wgpu::Adapter, _timing: bool) -> Result<(wgpu::Device, 
         memory_hints: MEMORY_HINTS,
         ..Default::default()
     }))?;
-    device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("GPU: {e}")));
+    device.on_uncaptured_error(std::sync::Arc::new(|e| {
+        log::error!("GPU: {e}");
+        let thread = WAKE_THREAD.load(Ordering::Relaxed);
+        if thread != 0 {
+            // SAFETY: posting a no-op wake to a thread id is safe; a gone thread rejects it.
+            let _ = unsafe { PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
+    }));
     Ok((device, queue))
 }
 

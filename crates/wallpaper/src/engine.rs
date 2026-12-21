@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use glaze_config::{Config, EngineConfig, RenderSettings};
 use glaze_desktop::{
-    EXIT_RESTART, Rect, WindowEvents, covered_monitors, fullscreen_app_in_front, monitors, startup,
+    DesktopHost, EXIT_RESTART, Rect, WindowEvents, covered_monitors, fullscreen_app_in_front,
+    monitors, startup,
 };
 use glaze_theme::LoadedTheme;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -24,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use crate::backdrop::{Backdrop, Draw};
 use crate::glass_pass::GlassPass;
 use crate::gpu::{DeviceSlot, Gpu, KeptFrame, Opening, Screen};
-use crate::hold::{Fact, HoldReasons, Holds, Reason};
+use crate::hold::{Fact, HoldReasons, Holds, Reason, StatusFlags, WallpaperStatus};
 use crate::palette;
 use crate::snapshot::{Snapshot, Target};
 use crate::sources::{self, Frame, Redraw, Source, Visibility};
@@ -61,8 +62,12 @@ pub struct Engine {
     /// Per screen: what `source` was last told via `Source::set_visible`.
     shown: Vec<Visibility>,
     screens: Vec<Screen>,
+    /// Desktop host for z-order verification in desktop mode; `None` in dev mode.
+    host: Option<DesktopHost>,
     /// Monitor rects for desktop mode; `None` in dev (windowed) mode.
     monitors: Option<Vec<Rect>>,
+    /// True while `monitors()` temporarily returns empty during a display topology switch.
+    display_unavailable: bool,
     /// Animation clock: advances only while some screen is visible.
     clock: Duration,
     last_tick: Option<Instant>,
@@ -121,6 +126,7 @@ impl Engine {
         theme: LoadedTheme,
         gpu: Opening,
         windows: Vec<Window>,
+        host: Option<DesktopHost>,
         monitors: Option<Vec<Rect>>,
         renderer_config: EngineConfig,
     ) -> Result<Self> {
@@ -164,7 +170,9 @@ impl Engine {
             source,
             shown: vec![Visibility::Live; screens.len()],
             screens,
+            host,
             monitors,
+            display_unavailable: false,
             clock: Duration::ZERO,
             last_tick: None,
             step_limit: MAX_STEP,
@@ -232,7 +240,15 @@ impl Engine {
             self.source = load_or_broken(&self.gpu, &self.theme, &hwnds).0;
             self.source_released = false;
             self.shown.fill(Visibility::Live);
+            self.sync_visibility();
+            if !self.game_still {
+                self.show_screens();
+            }
         }
+        self.retry = None;
+        self.retry_wait = RETRY_FIRST;
+        self.next_frame = Instant::now();
+        self.recheck_at = Some(Instant::now());
         self.refresh_due = true;
         self.last_tick = None;
         log::info!(
@@ -240,6 +256,48 @@ impl Engine {
             self.released
         );
         Ok(())
+    }
+
+    /// Authoritative playback status for Studio's shared-memory status channel.
+    pub fn status(&self, gpu_lost: bool, desktop_lost: bool) -> WallpaperStatus {
+        let visible = self.screens.iter().filter(|s| !s.paused).count();
+        compute_status(
+            self.reasons,
+            self.screens.len(),
+            visible,
+            self.released,
+            gpu_lost,
+            desktop_lost,
+            self.display_unavailable,
+        )
+    }
+
+    /// Windows broadcast `WM_DISPLAYCHANGE`: re-verify monitor topology, coverage and z-order.
+    pub fn on_display_change(&mut self) {
+        self.recheck_at = Some(Instant::now() + COVER_DEBOUNCE);
+        self.mark_dirty();
+    }
+
+    /// Shows every screen window and repairs raised-desktop z-order if Explorer moved it.
+    fn show_screens(&self) {
+        for screen in &self.screens {
+            screen.window.show(true);
+            if let Some(host) = self.host {
+                host.keep_behind_icons(screen.window.0);
+            }
+        }
+    }
+
+    /// Ensures active desktop windows remain behind desktop icons and above Explorer's static
+    /// wallpaper `WorkerW` (24H2+ raised desktop).
+    fn keep_behind_icons(&self) {
+        if self.released || self.game_still {
+            return;
+        }
+        let Some(host) = self.host else { return };
+        for screen in &self.screens {
+            host.keep_behind_icons(screen.window.0);
+        }
     }
 
     pub fn gpu_lost(&self) -> bool {
@@ -352,8 +410,20 @@ impl Engine {
 
     /// Records a system condition (battery, display, lock) and re-evaluates the hold.
     pub fn set_fact(&mut self, fact: Fact, value: bool) {
+        let returning_from_unseen = !value
+            && match fact {
+                Fact::DisplayOff => self.reasons.contains(Reason::DisplayOff),
+                Fact::SessionLocked => self.reasons.contains(Reason::Locked),
+                Fact::OnBattery => false,
+            };
         self.holds.set(fact, value);
         self.sync_hold();
+        if returning_from_unseen {
+            // Monitor layout, window coverage or Explorer z-order can change while displays are
+            // off or the session is locked without emitting top-level window events afterwards.
+            self.recheck_at = Some(Instant::now() + COVER_DEBOUNCE);
+            self.mark_dirty();
+        }
     }
 
     /// Re-checks for a fullscreen app in front. Only the desktop wallpaper
@@ -466,11 +536,29 @@ impl Engine {
         if self.recheck_at.is_some_and(|t| now >= t) {
             self.recheck_at = None;
             if let Some(known) = &self.monitors {
-                if monitors() != *known {
-                    log::info!("monitor layout changed; restarting");
-                    return Flow::Exit(EXIT_RESTART);
+                let current = monitors();
+                match classify_monitors(known, &current) {
+                    DisplayTransition::Unavailable => {
+                        if !self.display_unavailable {
+                            log::info!("no active displays; waiting for displays to return");
+                            self.display_unavailable = true;
+                        }
+                        self.recheck_at = Some(now + Duration::from_secs(1));
+                        self.last_tick = None;
+                        return Flow::Wait(self.deadline(None));
+                    }
+                    DisplayTransition::Changed => {
+                        log::info!("monitor layout changed; restarting");
+                        return Flow::Exit(EXIT_RESTART);
+                    }
+                    DisplayTransition::Unchanged => {
+                        if std::mem::take(&mut self.display_unavailable) {
+                            log::info!("displays returned with the same layout");
+                            self.mark_dirty();
+                        }
+                    }
                 }
-                for (screen, covered) in self.screens.iter_mut().zip(covered_monitors(known)) {
+                for (screen, covered) in self.screens.iter_mut().zip(covered_monitors(&current)) {
                     if screen.paused != covered {
                         let (w, h) = screen.size();
                         let verb = if covered { "pausing" } else { "resuming" };
@@ -479,10 +567,15 @@ impl Engine {
                     }
                     screen.paused = covered;
                 }
+                self.keep_behind_icons();
             }
             // Same trigger: a game going fullscreen shows up as a window event.
             self.refresh_fullscreen();
             self.sync_hold();
+        }
+        if self.display_unavailable {
+            self.last_tick = None;
+            return Flow::Wait(self.deadline(None));
         }
         if self
             .reload_at
@@ -503,8 +596,8 @@ impl Engine {
 
         if self.game_still && !self.can_release() {
             self.game_still = false;
-            for screen in &self.screens {
-                screen.window.show(true);
+            if !self.released {
+                self.show_screens();
             }
             self.mark_dirty();
         }
@@ -521,6 +614,19 @@ impl Engine {
         // windows wait for.
         if self.game_still && !game {
             self.mark_dirty();
+        }
+        // Self-heal stale hidden windows if neither release nor game_still owns them.
+        if self.monitors.is_some() && !self.released && !self.game_still {
+            for screen in &mut self.screens {
+                if !screen.paused && !screen.window.visible() {
+                    log::info!("restoring hidden wallpaper window");
+                    screen.window.show(true);
+                    if let Some(host) = self.host {
+                        host.keep_behind_icons(screen.window.0);
+                    }
+                    screen.dirty = true;
+                }
+            }
         }
 
         self.sync_visibility();
@@ -674,6 +780,9 @@ impl Engine {
         for screen in &mut self.screens {
             if !self.game_still {
                 screen.window.show(true);
+                if let Some(host) = self.host {
+                    host.keep_behind_icons(screen.window.0);
+                }
             }
             screen.dirty = true;
         }
@@ -853,13 +962,27 @@ impl Engine {
             self.retry_wait = RETRY_FIRST;
         }
 
-        if drew && std::mem::take(&mut self.game_still) {
+        let unhide_game_still = should_unhide_after_game(
+            self.game_still,
+            self.reasons.contains(Reason::Game),
+            drew || native,
+            missed && !unseen,
+        );
+        if unhide_game_still {
+            self.game_still = false;
             // Present before showing: a short hold kept the old swapchain, and a released
             // hold just rebuilt it. Neither may flash the old contents on the way back.
-            for screen in &self.screens {
-                screen.window.show(true);
-            }
-            log::info!("game hold: fresh frame shown");
+            // If swapchain acquisition failed on a hidden window (e.g. DXGI_STATUS_OCCLUDED),
+            // showing here breaks the hidden-window deadlock so the retry acquires cleanly.
+            self.show_screens();
+            log::info!(
+                "game hold: {}",
+                if drew || native {
+                    "fresh frame shown"
+                } else {
+                    "showing windows to unblock swapchain recovery"
+                }
+            );
         }
         if drew && let Some(timing) = &mut self.timing {
             timing.presented(self.frame);
@@ -1074,11 +1197,10 @@ impl Engine {
         // A released engine stays hidden; tick publishes the new still offscreen.
         self.source_released = false;
         self.refresh_due = true;
-        // A new theme has no installed still yet. Draw it normally until its snapshot is ready.
-        if std::mem::take(&mut self.game_still) {
-            for screen in &self.screens {
-                screen.window.show(true);
-            }
+        // A new theme has no installed still yet. Draw it normally until its snapshot is ready,
+        // unless the engine is still released (showing a swapchain-less window would expose blanks).
+        if std::mem::take(&mut self.game_still) && !self.released {
+            self.show_screens();
         }
         self.glass.reset();
         for screen in &mut self.screens {
@@ -1121,6 +1243,64 @@ fn load_or_broken(gpu: &Gpu, theme: &LoadedTheme, screens: &[HWND]) -> (Box<dyn 
     }
 }
 
+/// How a fresh `monitors()` sample compares to the layout the engine attached to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayTransition {
+    /// Temporarily no active displays (e.g. KVM/DP/HDMI switch): wait instead of crash-looping.
+    Unavailable,
+    /// Layout matches what our windows cover.
+    Unchanged,
+    /// Active monitor geometry changed: restart cleanly to reattach.
+    Changed,
+}
+
+fn classify_monitors(known: &[Rect], current: &[Rect]) -> DisplayTransition {
+    if current.is_empty() {
+        DisplayTransition::Unavailable
+    } else if current == known {
+        DisplayTransition::Unchanged
+    } else {
+        DisplayTransition::Changed
+    }
+}
+
+/// Decides when to clear `game_still` and show the wallpaper windows again:
+/// either a frame/native layout completed, or acquisition missed while visible after the game
+/// ended (breaking a `DXGI_STATUS_OCCLUDED` deadlock on hidden windows).
+fn should_unhide_after_game(
+    game_still: bool,
+    game_active: bool,
+    presented_or_native: bool,
+    missed_while_visible: bool,
+) -> bool {
+    game_still && (presented_or_native || (!game_active && missed_while_visible))
+}
+
+/// Pure projection of engine state into the authoritative status published to Studio.
+fn compute_status(
+    reasons: HoldReasons,
+    screens_total: usize,
+    screens_visible: usize,
+    released: bool,
+    gpu_lost: bool,
+    desktop_lost: bool,
+    display_unavailable: bool,
+) -> WallpaperStatus {
+    let flags = StatusFlags::default()
+        .with(StatusFlags::COVERED, screens_total > 0 && screens_visible == 0)
+        .with(StatusFlags::GPU_LOST, gpu_lost)
+        .with(StatusFlags::DESKTOP_LOST, desktop_lost)
+        .with(StatusFlags::DISPLAY_UNAVAILABLE, display_unavailable)
+        .with(StatusFlags::RELEASED, released);
+    WallpaperStatus {
+        pid: 0,
+        reasons,
+        flags,
+        screens_total: screens_total.min(u8::MAX as usize) as u8,
+        screens_visible: screens_visible.min(u8::MAX as usize) as u8,
+    }
+}
+
 /// A wallpaper cap never throttles plate geometry. Timed/static sources keep their own policy.
 fn cap_redraw(redraw: Redraw, fps: Option<u32>) -> Redraw {
     match (redraw, fps) {
@@ -1149,5 +1329,73 @@ mod renderer_tests {
             cap_redraw(Redraw::At(Duration::from_secs(5)), Some(30)),
             Redraw::At(Duration::from_secs(5))
         );
+    }
+
+    #[test]
+    fn empty_monitor_snapshot_waits_instead_of_restarting_into_no_screens() {
+        let m1 = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let m2 = Rect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        assert_eq!(classify_monitors(&[m1], &[]), DisplayTransition::Unavailable);
+        assert_eq!(classify_monitors(&[m1], &[m1]), DisplayTransition::Unchanged);
+        assert_eq!(
+            classify_monitors(&[m1], &[m1, m2]),
+            DisplayTransition::Changed
+        );
+    }
+
+    #[test]
+    fn game_still_unhides_on_present_native_or_occluded_deadlock_after_game_ends() {
+        assert!(!should_unhide_after_game(false, false, true, true));
+        assert!(should_unhide_after_game(true, false, true, false));
+        // While a game is still active, a missed acquire does not unhide.
+        assert!(!should_unhide_after_game(true, true, false, true));
+        // After the game ends, a missed acquire on a hidden window unhides to break deadlock.
+        assert!(should_unhide_after_game(true, false, false, true));
+    }
+
+    #[test]
+    fn compute_status_tracks_partial_vs_full_coverage_holds_and_recovery() {
+        let partial = compute_status(HoldReasons::default(), 2, 1, false, false, false, false);
+        assert!(partial.is_playing());
+        assert!(!partial.is_covered());
+
+        let covered = compute_status(HoldReasons::default(), 2, 0, true, false, false, false);
+        assert!(covered.is_covered());
+        assert!(covered.is_paused());
+        assert!(covered.flags.contains(StatusFlags::RELEASED));
+
+        let gpu = compute_status(HoldReasons::default(), 1, 1, false, true, false, false);
+        assert!(gpu.is_recovering_gpu());
+        assert!(!gpu.is_playing());
+
+        let desktop = compute_status(HoldReasons::default(), 1, 1, false, false, true, false);
+        assert!(desktop.is_waiting_desktop());
+        assert!(!desktop.is_playing());
+
+        let no_display = compute_status(HoldReasons::default(), 1, 1, false, false, false, true);
+        assert!(no_display.is_display_unavailable());
+        assert!(!no_display.is_playing());
+
+        let game = compute_status(
+            HoldReasons::default().with(Reason::Game, true),
+            2,
+            1,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(game.is_paused());
+        assert_eq!(game.pause_reason_text().as_deref(), Some("game running"));
     }
 }
