@@ -108,7 +108,8 @@ stillkit-glass = { path = "$crates/stillkit-glass" }
     Invoke-Gate 'Hello plugin host lifecycle' $repo 'build' cargo @('--config', $patchFile, 'run', '-p', 'glaze-plugins', '--', '--bench', (Join-Path $repo 'plugins\hello'))
 
     Invoke-Gate 'stillkit all-target check' $StillkitPath 'stillkit-build' cargo @('check', '-p', 'stillkit', '--all-targets', '--features', 'golden')
-    Invoke-Gate 'stillkit workspace tests' $StillkitPath 'stillkit-build' cargo @('test', '--workspace', '--no-fail-fast', '--features', 'stillkit/golden,stillkit/serde')
+    # The native fixtures share one Windows desktop and assert the exact z-order of live windows.
+    Invoke-Gate 'stillkit workspace tests' $StillkitPath 'stillkit-build' cargo @('test', '--workspace', '--no-fail-fast', '--features', 'stillkit/golden,stillkit/serde', '--', '--test-threads=1')
     try { Test-CpuImports } catch { $failed.Add('stillkit CPU import table'); Write-Host "CPU import table FAILED: $_" }
     Invoke-Gate 'stillkit Clippy (including GPU code)' $StillkitPath 'stillkit-build' cargo @('clippy', '--workspace', '--all-targets', '--features', 'stillkit/golden,stillkit/serde,stillkit/gpu')
     Invoke-Gate 'Glaze workspace Clippy' $repo 'build' cargo @('--config', $patchFile, 'clippy', '--workspace')
