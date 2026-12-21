@@ -9,6 +9,7 @@ file and the files it points to reproduce. Glaze's own code is under the MIT lic
 | 313 Rust crates in the programs and bundled plugins | Permissive only: MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 | [THIRD-PARTY-NOTICES-crates.md](THIRD-PARTY-NOTICES-crates.md) |
 | Vendored code: liquid-rust (as stillkit-glass), accesskit_windows | MIT OR Apache-2.0 | [below](#vendored-code), and in the crates file |
 | Lucide icons | ISC | [below](#icons-and-fonts) |
+| T3 Code provider marks (`assets/providers/`) | MIT (T3 Tools Inc.) | [below](#icons-and-fonts), [assets/providers/CREDITS.md](assets/providers/CREDITS.md) |
 | Bundled wallpapers (`themes/`) | CC BY 4.0, CC BY 3.0, MIT, NASA media; **8 themes are CC BY-NC-SA 3.0** | [themes/CREDITS.md](themes/CREDITS.md), [themes/catalog.json](themes/catalog.json), [themes/licenses/](themes/licenses/) |
 | Wallpaper effects (`effects/`) | Glaze originals; **`rain` is CC BY-NC-SA 3.0**; preview photos CC BY 3.0, CC BY 4.0, NASA | `effects/<name>/CREDITS.txt` |
 | Microsoft Visual C++ runtime DLLs, if included | Microsoft's Visual Studio Distributable Code terms | [below](#microsoft-visual-c-runtime) |
@@ -66,6 +67,39 @@ Both licence texts for each are reproduced in the crates file.
   WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
   ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  ```
+
+- **T3 Code provider marks** (`assets/providers/`) — static vector and PNG marks for Codex
+  (OpenAI), Claude, Antigravity, Grok, OpenCode, Cursor, Pi, fx, Kiro and Muse Code — are
+  extracted from the MIT-licensed **T3 Code** source tree (commit
+  `83a3674ffd84ffb33de768210c806cb1ac53fd80`: `apps/web/src/components/Icons.tsx` and
+  `packages/provider-{grok,kiro,opencode,cursor,pi,fx,muse}/src/client.ts`; see
+  [assets/providers/CREDITS.md](assets/providers/CREDITS.md)). Provider names and marks remain
+  trademarks of their respective owners; Glaze uses them only to identify user-configured T3 Code
+  providers and is not affiliated with or endorsed by them. T3 Code licence:
+
+  ```text
+  MIT License
+
+  Copyright (c) 2026 T3 Tools Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
   ```
 
 - **Segoe UI** (including Segoe UI Variable), **Segoe Fluent Icons** and **Segoe MDL2 Assets** are

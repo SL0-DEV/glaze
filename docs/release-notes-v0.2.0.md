@@ -5,6 +5,7 @@
 ## T3 Code across machines
 
 - See running threads, requests that need attention, 30 days of usage and account limits from this PC and up to seven paired machines. Glaze combines matching usage sources and identifies partial reports when a machine is offline.
+- Scroll through every reported provider in Usage and Limits. Provider icons distinguish Codex, Claude, Antigravity, Grok and others. Limits shows each account's plan, remaining quota and reset time when available, with a combined percentage for each window. Spending stays grouped by provider.
 - Open **Studio → Connections → T3 → Find linked machines**. Select **Pair**, check the destination, then paste the code or pairing link from **T3 Code → Settings → Sharing & access**.
 - Each remote connection is read-only. Remote requests open in T3 Code. Glaze keeps new threads and approval actions on this PC. Disconnect a machine in Studio at any time.
 

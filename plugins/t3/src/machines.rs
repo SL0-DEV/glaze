@@ -79,41 +79,61 @@ impl Machine {
     }
 }
 
-/// A display name isn't an account id. Match known accounts across hubs and machines,
-/// taking the latest refill window and conservatively resolving conflicting readings.
+/// Match by T3's account and workspace identity, never by plan, name or meter value.
+/// A hub without a workspace can join a single known workspace, but not pick between two.
 pub fn pool(limits: &mut Vec<Limit>) {
+    let identity = |l: &Limit| {
+        let key = l.email.as_deref().map(str::trim).filter(|e| !e.is_empty())
+            .map(|e| format!("mail/{}", e.to_lowercase()))
+            .or_else(|| l.fingerprint.as_ref().filter(|f| !f.is_empty()).map(|f| format!("id/{f}")))
+            .unwrap_or_else(|| format!("instance/{}", l.instance));
+        (l.driver.clone(), key)
+    };
+    let mut workspaces = BTreeMap::<_, BTreeSet<_>>::new();
+    for row in limits.iter() {
+        if let Some(workspace) = &row.workspace {
+            workspaces.entry(identity(row)).or_default().insert(workspace.clone());
+        }
+    }
+    let mut accounts = BTreeMap::new();
     let mut seen = BTreeMap::new();
     let mut out: Vec<Limit> = Vec::new();
-    for limit in limits.drain(..) {
-        if let Some(email) = limit
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let key = (
-                limit.driver.clone(),
-                email.to_lowercase(),
-                limit.window.clone(),
-            );
-            if let Some(&index) = seen.get(&key) {
-                let old: &mut Limit = &mut out[index];
-                let rank = |l: &Limit| {
-                    (
-                        l.resets_at
-                            .as_deref()
-                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
-                        l.used_permille,
-                    )
-                };
-                if rank(&limit) > rank(old) {
-                    *old = limit;
+    for mut row in limits.drain(..) {
+        let mut key = identity(&row);
+        if row.workspace.is_none() {
+            if let Some(choices) = workspaces.get(&key) {
+                if choices.len() == 1 {
+                    row.workspace = choices.first().cloned();
+                } else {
+                    key.1 = format!("instance/{}", row.instance);
                 }
-                continue;
             }
-            seen.insert(key, out.len());
         }
-        out.push(limit);
+        let window = if row.window_id.is_empty() { &row.window } else { &row.window_id };
+        let next = accounts.len();
+        row.account_index = *accounts.entry((key, row.workspace.clone())).or_insert(next);
+        let index = (row.account_index, row.kind.clone(), window.clone());
+        if let Some(&pos) = seen.get(&index) {
+            let old: &mut Limit = &mut out[pos];
+            let rank = |l: &Limit| (l.checked_ms, l.resets_at.as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()), l.used_permille);
+            // A refreshed hub reading must not replace a user's local alias with an email.
+            if old.account.is_empty() || old.account.contains('@') && !row.account.is_empty() && !row.account.contains('@') {
+                old.account.clone_from(&row.account);
+            }
+            if old.accent_color.is_none() { old.accent_color.clone_from(&row.accent_color); }
+            if old.plan.is_none() { old.plan.clone_from(&row.plan); }
+            if rank(&row) > rank(old) {
+                old.checked_ms = row.checked_ms;
+                old.resets_at = row.resets_at;
+                old.duration_mins = row.duration_mins;
+                old.used_permille = row.used_permille;
+                old.window = row.window;
+            }
+            continue;
+        }
+        seen.insert(index, out.len());
+        out.push(row);
     }
     *limits = out;
 }

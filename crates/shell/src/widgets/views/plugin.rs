@@ -8,6 +8,7 @@ use glaze_ui::layout::{Align, Insets, SizeClass};
 use glaze_ui::{HitId, Point, Rect, Rgba, icons::Icon, theme::TextRole};
 
 pub mod animated;
+mod brands;
 pub mod canvas;
 pub mod scroll;
 
@@ -155,17 +156,6 @@ pub(crate) fn tone(f: &Frame<'_>, tone: Option<&Tone>, default: Rgba) -> Rgba {
     }
 }
 
-/// Provider identities share their readable brand ink across chart lines and legend dots.
-/// Quota bars keep the plugin's darker track fill.
-fn brand_ink(f: &Frame<'_>, name: &str) -> Option<Rgba> {
-    let name = name.to_ascii_lowercase();
-    match name.as_str() {
-        "claude" | "claude code" | "claudeagent" | "claude-agent" => Some(Rgba::rgb8([217, 119, 87], 1.0)),
-        "codex" | "openai codex" => Some(f.theme.color.label),
-        _ => None,
-    }
-}
-
 /// The face with its chrome: icon + title header, body, footer caption.
 pub fn draw(f: &mut Frame<'_>, rect: Rect, title: &str, header: Icon, face: Option<&Face>, status: Status<'_>) {
     let compact = SizeClass::of(rect.width() / f.s, rect.height() / f.s) == SizeClass::Compact;
@@ -235,6 +225,16 @@ fn flexible(view: &View) -> bool {
     }
 }
 
+fn grid_columns(f: &Frame<'_>, columns: usize, children: &[View], width: f32) -> usize {
+    let columns = columns.max(1);
+    // A group of quota meters is one segmented row when there's room for every label.
+    if children.iter().all(|v| matches!(v, View::LimitBar { .. })) {
+        columns.min((width / f.px(192.0)).floor().max(1.0) as usize)
+    } else {
+        columns
+    }
+}
+
 /// A node's natural height at `width`.
 fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
     match view {
@@ -245,7 +245,7 @@ fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
         }
         View::Row { children, .. } => children.iter().map(|c| height(f, c, width)).fold(0.0, f32::max),
         View::Grid { children, columns, gap } => {
-            let columns = (*columns).max(1) as usize;
+            let columns = grid_columns(f, *columns as usize, children, width);
             let gap = f.px(gap.unwrap_or(8.0));
             let cell = (width - gap * (columns - 1) as f32) / columns as f32;
             let rows: Vec<f32> = children
@@ -259,9 +259,13 @@ fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
             let header = title.as_ref().map_or(0.0, |_| f.line(TextRole::Subheadline) + f.px(6.0));
             header + height(f, child, width - pad) + pad
         }
+        View::Text { role: VRole::LargeTitle, .. } if width < f.px(180.0) => f.line(TextRole::Title2),
         View::Text { role: r, .. } => f.line(role(*r)),
         View::Icon { size, .. } => f.px(size.unwrap_or(16.0)),
         View::Button { .. } | View::Field { .. } | View::Select { .. } => f.px(f.theme.metrics.control),
+        View::ListRow { icon: Some(icon), action: None, .. } if brands::provider_slug(icon).is_some() => {
+            f.line(TextRole::Subheadline) + f.line(TextRole::Caption) + f.px(4.0)
+        }
         View::ListRow { detail, .. } => {
             let row = Row {
                 id: 0,
@@ -349,7 +353,7 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             }
         }
         View::Grid { children, columns, gap } => {
-            let columns = (*columns).max(1) as usize;
+            let columns = grid_columns(f, *columns as usize, children, rect.width());
             let gap = f.px(gap.unwrap_or(8.0));
             let cell = (rect.width() - gap * (columns - 1) as f32) / columns as f32;
             let mut top = rect.top;
@@ -383,15 +387,27 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
                 VAlign::End => Align::End,
             };
             let ink = tone(f, color.as_ref(), f.theme.color.label);
-            f.text_in(rect, text, role(*r), ink, align);
+            let mut font = role(*r);
+            if matches!(font, TextRole::LargeTitle) && rect.width() < f.px(180.0) {
+                font = TextRole::Title2;
+            }
+            if matches!(font, TextRole::Subheadline | TextRole::Footnote | TextRole::Title2)
+                && f.text.measure(text, &f.font(font)).0 > rect.width()
+            {
+                font = if matches!(font, TextRole::Title2) { TextRole::Title3 } else { TextRole::Caption };
+            }
+            f.text_in(rect, text, font, ink, align);
         }
         View::Icon { icon: name, size, color } => {
-            let ink = tone(f, color.as_ref(), f.theme.color.secondary);
             if name == "dot" {
                 // A status dot: a filled circle, centred.
+                let ink = tone(f, color.as_ref(), f.theme.color.secondary);
                 let d = f.px(size.unwrap_or(8.0));
                 f.fill(rect.place(d, d, Align::Center, Align::Center), d / 2.0, ink);
+            } else if let Some(slug) = brands::provider_slug(name) {
+                brands::draw_icon(f, rect, slug, size.unwrap_or(16.0));
             } else {
+                let ink = tone(f, color.as_ref(), f.theme.color.secondary);
                 f.icon(rect, icon(name), size.unwrap_or(16.0), ink);
             }
         }
@@ -413,16 +429,29 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             f.hit(id, rect, glaze_ui::Role::TextInput, placeholder, true, None);
         }
         View::ListRow { title, detail, icon: i, trailing, action } => {
+            if action.is_none() && rect.width() < f.px(220.0)
+                && let Some(slug) = i.as_deref().and_then(brands::provider_slug)
+            {
+                let (mark, lines) = rect.take_left(f.px(18.0), f.px(6.0));
+                brands::draw_icon(f, mark, slug, 18.0);
+                let (first, second) = lines.take_top(f.line(TextRole::Subheadline), 0.0);
+                f.text_in(first, title, TextRole::Subheadline, f.theme.color.label, Align::Start);
+                if let Some(amount) = trailing.as_ref().or(detail.as_ref()) {
+                    f.text_in(second, amount, TextRole::Caption, f.theme.color.secondary, Align::Start);
+                }
+                return;
+            }
             let id = if action.is_some() { take_hit() } else { 0 };
-            let rect = if i.is_none() && let Some(ink) = brand_ink(f, title) {
-                let (dot, rest) = rect.take_left(f.px(10.0), f.px(2.0));
-                let d = f.px(7.0);
-                f.fill(dot.place(d, d, Align::Center, Align::Center), d / 2.0, ink);
-                rest
-            } else { rect };
+            let lead = match i.as_deref() {
+                None => Lead::None,
+                Some(name) => match brands::provider_slug(name) {
+                    Some(slug) => brands::row_lead(f, slug),
+                    None => Lead::Icon(icon(name)),
+                },
+            };
             let row = Row {
                 id,
-                lead: i.as_deref().map_or(Lead::None, |name| Lead::Icon(icon(name))),
+                lead,
                 title,
                 subtitle: detail.as_deref(),
                 accessory: match (trailing, action) {
@@ -471,16 +500,42 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             }
         }
         View::LimitBar { left, pace, color, badge, label, reset } => {
-            let fill = tone(f, color.as_ref(), f.theme.color.accent);
+            // Keep overlaid labels readable in light and dark schemes.
+            let ink = tone(f, color.as_ref(), f.theme.color.accent);
+            let fill = ink.with_alpha(ink.a * 0.32);
             let bar = LimitBar {
                 left: left.clamp(0.0, 1.0),
-                pace: *pace,
+                pace: None,
                 fill,
                 badge: badge.as_deref(),
                 label: label.as_deref(),
-                reset: reset.as_deref(),
+                reset: None,
             };
-            compact_limit_bar(f, rect, &bar);
+            if badge.is_some() {
+                compact_limit_bar(f, rect, &LimitBar { reset: reset.as_deref(), ..bar });
+            } else {
+                compact_limit_bar(f, rect, &LimitBar { label: None, ..bar });
+                let pad = f.px(6.0);
+                let line = Rect::new(rect.left + pad, rect.top, (rect.width() - 2.0 * pad).max(0.0), rect.height());
+                let mut remaining = line;
+                if let Some(reset) = reset {
+                    let text = format!("↻ {reset}");
+                    let width = f.text.measure(&text, &f.font(TextRole::Caption)).0.ceil() + f.px(2.0);
+                    if width + f.px(60.0) < line.width() {
+                        let (end, rest) = line.take_right(width, f.px(5.0));
+                        f.text_in(end, &text, TextRole::Caption, f.theme.color.label, Align::End);
+                        remaining = rest;
+                    }
+                }
+                if let Some(label) = label {
+                    f.text_in(remaining, label, TextRole::Caption, f.theme.color.label, Align::Start);
+                }
+            }
+            // The pace tick sits on the edge so it cannot strike through an account name.
+            if let Some(pace) = pace {
+                let x = (rect.left + rect.width() * pace.clamp(0.0, 1.0)).round();
+                f.fill(Rect::new(x - f.px(1.0), rect.top, f.px(2.0), f.px(5.0)), f.px(1.0), f.theme.color.label);
+            }
         }
         View::SegmentedBar { segments } => {
             let radius = rect.height() / 2.0;
@@ -508,7 +563,7 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             let kit: Vec<Series<'_>> = series
                 .iter()
                 .zip(&values)
-                .map(|(s, v)| Series { color: brand_ink(f, &s.label).unwrap_or_else(|| tone(f, s.color.as_ref(), f.theme.color.accent)), values: v })
+                .map(|(s, v)| Series { color: tone(f, s.color.as_ref(), f.theme.color.accent), values: v })
                 .collect();
             let unit = unit.clone().unwrap_or_default();
             let labels = [x_labels[0].as_str(), x_labels[1].as_str(), x_labels[2].as_str()];
@@ -719,17 +774,109 @@ mod tests {
     }
 
     #[test]
-    fn usage_legend_and_chart_share_readable_brand_inks() {
-        let faces: serde_json::Value = serde_json::from_str(include_str!("../../../../../plugins/t3/golden/faces.json")).unwrap();
-        let face: Face = serde_json::from_value(faces["usage"]["large"].clone()).unwrap();
+    fn area_chart_respects_guest_series_colors_without_title_override() {
         let mut ui = Ui::new().unwrap();
         let theme = Theme::new(Style::Liquid, Scheme::Dark, Rgba::rgb8([10, 132, 255], 1.0));
         let input = Interaction::default();
+        let custom = Rgba::rgb8([56, 189, 248], 1.0);
+        let chart = View::AreaChart {
+            series: vec![glaze_plugin_sdk::Series {
+                label: "Claude Code".into(),
+                values: vec![1.0, 4.0, 2.0, 5.0],
+                color: Some(Tone::Hex("#38bdf8".into())),
+            }],
+            x_labels: ["a".into(), "b".into(), "c".into()],
+            unit: None,
+        };
         let mut f = Frame::new(&mut ui.text, &theme, 1.0, &input);
-        draw(&mut f, Rect::new(0.0, 0.0, 540.0, 330.0), "Usage", Icon::Terminal, Some(&face), Status::Live);
-        for ink in [Rgba::rgb8([217, 119, 87], 1.0), theme.color.label] {
-            assert!(f.list.ops.iter().any(|op| matches!(op, Op::Fill { rect, radius, color } if *color == ink && *radius > 0.0 && rect.width() == 7.0)), "legend dot missing: {ink:?}");
-            assert!(f.list.ops.iter().any(|op| matches!(op, Op::Line { color, .. } if *color == ink)), "chart ink missing: {ink:?}");
+        let mut next = ACTION;
+        node(&mut f, Rect::new(0.0, 0.0, 320.0, 140.0), &chart, &mut next);
+        assert!(f.list.ops.iter().any(|op| matches!(op, Op::Line { color, .. } if *color == custom)));
+        assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Line { color, .. } if *color == Rgba::rgb8([217, 119, 87], 1.0))));
+
+        // A ListRow titled "Claude Code" without an icon must not synthesize a brand dot.
+        let mut f = Frame::new(&mut ui.text, &theme, 1.0, &input);
+        let row = View::ListRow {
+            title: "Claude Code".into(),
+            detail: Some("10 sessions".into()),
+            icon: None,
+            trailing: Some("$12.00".into()),
+            action: None,
+        };
+        let mut next = ACTION;
+        node(&mut f, Rect::new(0.0, 0.0, 320.0, 48.0), &row, &mut next);
+        assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Fill { color, .. } if color.a > 0.0)));
+        assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+    }
+
+    #[test]
+    fn provider_icons_render_brands_and_monograms_in_icon_and_list_row() {
+        let mut ui = Ui::new().unwrap();
+        let input = Interaction::default();
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let theme = Theme::new(Style::Liquid, scheme, Rgba::rgb8([10, 132, 255], 1.0));
+            for scale in [1.0_f32, 1.5] {
+                for provider in brands::Provider::ALL {
+                    let icon_name = format!("provider-{}", provider.slug());
+
+                    // View::Icon renders the embedded brand bitmap at exact device px, no dot.
+                    let mut f = Frame::new(&mut ui.text, &theme, scale, &input);
+                    let mut next = ACTION;
+                    let icon_view = View::Icon { icon: icon_name.clone(), size: Some(14.0), color: None };
+                    node(&mut f, Rect::new(0.0, 0.0, 24.0 * scale, 24.0 * scale), &icon_view, &mut next);
+                    let expected_icon_px = (14.0 * scale).round() as u32;
+                    let images: Vec<_> = f.list.ops.iter().filter_map(|op| match op {
+                        Op::Image { image, .. } => Some(image),
+                        _ => None,
+                    }).collect();
+                    assert_eq!(images.len(), 1, "{icon_name} Icon @ {scale}x ({scheme:?})");
+                    assert_eq!((images[0].width, images[0].height), (expected_icon_px, expected_icon_px));
+                    assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Fill { color, .. } if color.a > 0.0)));
+
+                    // View::ListRow renders the embedded brand bitmap via Lead::Image, no duplicate dot.
+                    let mut f = Frame::new(&mut ui.text, &theme, scale, &input);
+                    let mut next = ACTION;
+                    let row_view = View::ListRow {
+                        title: provider.slug().into(),
+                        detail: Some("detail".into()),
+                        icon: Some(icon_name.clone()),
+                        trailing: Some("$1.00".into()),
+                        action: None,
+                    };
+                    node(&mut f, Rect::new(0.0, 0.0, 320.0 * scale, 48.0 * scale), &row_view, &mut next);
+                    let expected_row_px = (24.0 * scale).round() as u32;
+                    let images: Vec<_> = f.list.ops.iter().filter_map(|op| match op {
+                        Op::Image { image, .. } => Some(image),
+                        _ => None,
+                    }).collect();
+                    assert_eq!(images.len(), 1, "{icon_name} ListRow @ {scale}x ({scheme:?})");
+                    assert_eq!((images[0].width, images[0].height), (expected_row_px, expected_row_px));
+                    assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Fill { color, .. } if color.a > 0.0)));
+                }
+
+                // Unknown provider-<slug> falls back to a legible circular monogram in both contexts.
+                let mut f = Frame::new(&mut ui.text, &theme, scale, &input);
+                let mut next = ACTION;
+                let unknown_icon = View::Icon { icon: "provider-gemini".into(), size: Some(16.0), color: None };
+                node(&mut f, Rect::new(0.0, 0.0, 24.0 * scale, 24.0 * scale), &unknown_icon, &mut next);
+                assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+                assert!(f.list.ops.iter().any(|op| matches!(op, Op::Fill { radius, color, .. } if *radius > 0.0 && *color == theme.color.fill)));
+                assert!(f.list.ops.iter().any(|op| matches!(op, Op::Text { text, color, .. } if text.as_ref() == "G" && *color == theme.color.label)));
+
+                let mut f = Frame::new(&mut ui.text, &theme, scale, &input);
+                let mut next = ACTION;
+                let unknown_row = View::ListRow {
+                    title: "Gemini".into(),
+                    detail: None,
+                    icon: Some("provider-gemini".into()),
+                    trailing: None,
+                    action: None,
+                };
+                node(&mut f, Rect::new(0.0, 0.0, 320.0 * scale, 40.0 * scale), &unknown_row, &mut next);
+                assert!(!f.list.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+                assert!(f.list.ops.iter().any(|op| matches!(op, Op::Fill { radius, color, .. } if *radius > 0.0 && *color == theme.color.fill)));
+                assert!(f.list.ops.iter().any(|op| matches!(op, Op::Text { text, .. } if text.as_ref() == "G")));
+            }
         }
     }
 

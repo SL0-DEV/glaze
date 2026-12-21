@@ -36,6 +36,8 @@ fn history() -> History {
         providers: vec![
             provider("claudeAgent", 0.0, 600_000_000.0, 2_000_000_000.0, 386),
             provider("codex", 1.3, 250_000_000.0, 600_000_000.0, 636),
+            provider("antigravity", 0.9, 180_000_000.0, 400_000_000.0, 92),
+            provider("grok", 2.2, 30_000_000.0, 60_000_000.0, 19),
         ],
         uncached: 261_000_000,
         cached: 72_300_000_000,
@@ -72,21 +74,23 @@ fn finished(id: &str, title: &str, status: Status, mins_ago: i64, visited: Optio
     Thread { latest_run_completed_at: Some(before(mins_ago)), last_visited_at: visited.map(before), ..thread(id, title, status, Some(mins_ago)) }
 }
 
-fn limit(driver: &str, provider: &str, account: &str, window: &str, used_permille: u32, resets_in_mins: Option<i64>) -> Limit {
+fn limit(driver: &str, _provider: &str, account: &str, window: &str, used_permille: u32, resets_in_mins: Option<i64>) -> Limit {
     Limit {
         email: None,
         driver: driver.into(),
-        provider: provider.into(),
+        window_id: window.into(),
         instance: format!("{driver}-{account}"),
         account: account.into(),
         window: window.into(),
         used_permille,
         resets_at: resets_in_mins.map(|m| before(-m)),
         duration_mins: Some(7 * 24 * 60),
+        ..Default::default()
     }
 }
 
-fn snapshot(availability: Availability, threads: Vec<Thread>, details: Vec<(&str, ThreadDetail)>, limits: Vec<Limit>, history: Option<History>) -> Snapshot {
+fn snapshot(availability: Availability, threads: Vec<Thread>, details: Vec<(&str, ThreadDetail)>, mut limits: Vec<Limit>, history: Option<History>) -> Snapshot {
+    crate::machines::pool(&mut limits);
     Snapshot {
         availability,
         data: Some(Data::T3(t3::Snapshot {
@@ -138,6 +142,8 @@ pub fn fixture() -> Snapshot {
         limit("claudeAgent", "Claude", "you@example.com", "Weekly", 430, days(3)),
         limit("claudeAgent", "Claude", "you@example.com", "Weekly · Fable", 0, days(3)),
         limit("claudeAgent", "Claude", "sn@studio.example", "Weekly · Fable", 0, days(3)),
+        limit("antigravity", "Antigravity", "Home", "Claude and GPT session", 170, Some(144)),
+        limit("grok", "Grok", "Second", "Monthly", 310, days(8)),
     ];
     snapshot(Availability::Live, threads, details, limits, Some(history()))
 }
@@ -150,8 +156,8 @@ pub fn edges() -> Vec<(&'static str, Snapshot)> {
         vec![thread("solo", long, Status::Running, None)],
         vec![],
         vec![
-            limit("claudeAgent", "Claude", "", "5-hour", 1000, Some(95)),
-            limit("claudeAgent", "Claude", "", "Weekly", 880, Some(2 * 24 * 60)),
+            Limit { plan: Some("Super".into()), ..limit("grok", "Grok", "Personal", "Session", 1000, Some(95)) },
+            limit("antigravity", "Antigravity", "Home", "Weekly", 880, Some(2 * 24 * 60)),
             limit("codex", "Codex", "", "Weekly", 0, None),
         ],
         None,
@@ -162,7 +168,8 @@ pub fn edges() -> Vec<(&'static str, Snapshot)> {
     }
     // The same label twice with different numbers: two orgs behind one login.
     many_limits.push(limit("codex", "Codex", "you@example.com", "5-hour", 950, Some(40)));
-    many_limits.push(limit("codex", "Codex", "you@example.com", "5-hour", 200, Some(40)));
+    many_limits.push(Limit { workspace: Some("org2".into()), ..limit("codex", "Codex", "you@example.com", "5-hour", 200, Some(40)) });
+    many_limits[6].workspace = Some("org1".into());
     let many = snapshot(
         Availability::Live,
         (0..30).map(|i| thread(&format!("t{i}"), &format!("Thread number {i}"), if i % 7 == 0 { Status::Waiting } else { Status::Running }, Some(i * 3))).map(|mut t| {
@@ -308,13 +315,47 @@ fn settled_snoozed_and_archived_threads_never_show() {
 }
 
 #[test]
-fn identical_reports_collapse_and_duplicate_labels_stay_apart() {
-    let json = serde_json::to_string(&faces()["limits"]["large"]).unwrap();
-    // Two Claude accounts by their names (never initials), the duplicate report folded away.
-    assert_eq!(json.matches("Weekly · you").count(), 1, "{json}");
-    assert_eq!(json.matches("Weekly · sn\"").count(), 1, "{json}");
-    let edges = edge_faces();
-    let many = serde_json::to_string(&edges["many"]["limits"]["large"]).unwrap();
-    assert!(many.contains("you (2)"), "{many}");
-    assert!(many.contains("4 more accounts"), "{many}");
+fn limits_retain_equal_balances_and_usage_keeps_every_provider() {
+    let main = faces();
+    let json = serde_json::to_string(&main["limits"]["large"]).unwrap();
+    assert_eq!(json.matches("57% left  ·  you").count(), 1);
+    assert!(json.contains("Weekly · 36% left"));
+    assert!(json.contains("100% left  ·  you") && json.contains("100% left  ·  sn"));
+    for face in ["limits", "usage"] {
+        for size in ["small", "medium", "large"] {
+            let view = serde_json::to_string(&main[face][size]).unwrap();
+            for brand in ["codex", "claude", "antigravity", "grok"] {
+                assert!(view.contains(&format!("provider-{brand}")), "{face} {size}");
+            }
+        }
+    }
+    let many = serde_json::to_string(&edge_faces()["many"]["limits"]["large"]).unwrap();
+    assert!(many.contains("you (2)") && many.contains("bot") && many.contains("ops"));
+    assert!(!many.contains("@") && !many.contains("more accounts"));
+}
+
+#[test]
+fn workspace_ceilings_and_plan_specific_windows_follow_t3() {
+    let metadata = serde_json::from_value(json!({"providers":
+        ([("Claude — Second", "work", 23), ("C1", "home", 100)].map(|(name, workspace, used)| json!({
+            "instanceId": name, "displayName": name, "driver": "claudeAgent", "enabled": true, "installed": true,
+            "accentColor":"#86A7D0", "auth":{"email":"same@example.test", "label":"Max", "workspaceId":workspace},
+            "usageLimits":{"windows":[
+                {"id":"seven_day","kind":"weekly","label":"Weekly","usedPercent":used,"resetsAt":before(-120)},
+                {"id":"session","kind":"session","label":"Session","usedPercent":0,"resetsAt":before(-60)},
+                {"id":"fable","kind":"other","label":"Fable","usedPercent":55}
+            ]}
+        })))
+    })).unwrap();
+    let mut state = t3::Snapshot::default();
+    state.configure(&metadata);
+    crate::machines::pool(&mut state.limits);
+    assert_eq!(state.limits.len(), 6);
+    let snap = Snapshot { availability: Availability::Live, data: Some(Data::T3(state)) };
+    let view = crate::faces::face("limits", SizeClass::Medium, &snap, &Default::default(), NOW);
+    let wire = serde_json::to_string(&view).unwrap();
+    for text in ["#86A7D0", "Weekly · 39% left", "Session · 50% left", "Fable · 45% left",
+                 "77% left  ·  Claude — Second · Max", "0% left  ·  C1 · Max"] {
+        assert!(wire.contains(text), "{text}");
+    }
 }

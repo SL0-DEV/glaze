@@ -1,6 +1,5 @@
 //! The T3 faces as declarative views: Running now, Needs you, Limits, Usage, New thread.
-//! Drawn in Glaze's own calm style with the kit (no copied T3 chrome): monochrome rows and
-//! meters, colour only for state, totals in the footer so rows that don't fit are still counted.
+//! Quotas and costs use the same provider identities. Both lists scroll at every tile size.
 
 use crate::t3::{Limit, ModelChoice, Pill, Snapshot as State, Thread};
 use crate::{Availability, Data, Snapshot};
@@ -54,7 +53,7 @@ pub fn face_with(face: &str, size: SizeClass, snapshot: &Snapshot, pick: &Pick, 
                 let running = groups.iter().filter(|g| rank(g.1) == 1).count();
                 View::text(format!("{running} running · {need} need input"), Role::Caption)
             }
-            "limits" => limits(state, size, now_ms),
+            "limits" => limits(state, now_ms),
             "usage" => usage(state, size),
             "new" => composer(state, size, pick),
             "attention" => threads(state, size, true, options, now_ms, &mut summary),
@@ -121,12 +120,59 @@ fn ago(now_ms: i64, at: i64) -> String {
     }
 }
 
-fn provider_name(provider: &str) -> &str {
-    match provider {
-        p if p.to_lowercase().contains("claude") => "Claude Code",
-        p if p.to_lowercase().contains("codex") => "Codex",
-        p => p,
+/// Driver ids come from T3. New drivers still get a readable name, monogram and chart colour.
+fn provider_slug(driver: &str) -> String {
+    let slug: String = driver.chars().filter(char::is_ascii_alphanumeric).take(40).map(|c| c.to_ascii_lowercase()).collect();
+    match slug.as_str() {
+        "claudeagent" | "claudecode" | "claude" => "claude".into(),
+        "openai" | "codex" => "codex".into(),
+        "xai" | "grok" => "grok".into(),
+        "" => "other".into(),
+        _ => slug,
     }
+}
+
+fn provider_name(driver: &str) -> &str {
+    match provider_slug(driver).as_str() {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "grok" => "Grok",
+        "opencode" => "OpenCode",
+        "kiro" => "Kiro",
+        "cursor" => "Cursor",
+        "muse" => "Muse",
+        "pi" => "Pi",
+        "fx" => "FX",
+        _ if driver.trim().is_empty() => "Other",
+        _ => driver,
+    }
+}
+
+fn provider_icon(driver: &str) -> String {
+    format!("provider-{}", provider_slug(driver))
+}
+
+fn provider_color(driver: &str) -> Tone {
+    let slug = provider_slug(driver);
+    let hex = match slug.as_str() {
+        "claude" => "#d97757",
+        "codex" => return Tone::Label,
+        "antigravity" => "#8784e8",
+        "grok" => "#45a7da",
+        "opencode" => "#6bb8a1",
+        "cursor" => "#89a4c5",
+        "kiro" => "#b773df",
+        "muse" => "#3985eb",
+        "pi" => "#ec9e55",
+        "fx" => "#df748c",
+        _ => {
+            let palette = ["#39aa9b", "#d9a245", "#a687e6", "#df769a", "#699cdf", "#76af59"];
+            let index = slug.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+            palette[index % palette.len()]
+        }
+    };
+    Tone::Hex(hex.into())
 }
 
 /// A model slug as people say it: `claude-opus-5-5` → `Opus 5.5`, `gpt-6.1-sol` → `GPT-6.1 Sol`.
@@ -353,147 +399,145 @@ fn countdown(secs: i64) -> String {
     }
 }
 
-/// Colour only for state: amber under 20 % left, red when spent, neutral otherwise.
-fn state_tone(left: f32) -> Option<Tone> {
-    if left <= 0.0 {
-        Some(Tone::Destructive)
-    } else if left < 0.2 {
-        Some(Tone::Warning)
-    } else {
-        None
-    }
-}
-
-/// A provider's small brand dot (Claude's ember; others neutral).
-fn brand_dot(driver: &str) -> Tone {
-    if driver.to_lowercase().contains("claude") { Tone::Hex("#d97757".into()) } else { Tone::Secondary }
-}
-
-/// Meters listed per provider window before the rest are summarised in one line.
-const ACCOUNTS_SHOWN: usize = 3;
-
-/// One meter per limit window: "% left", one clean bar, the reset as plain text.
-fn meter(limit: &Limit, label: String, now_ms: i64) -> View {
-    let (reset, pace) = timing(limit, now_ms);
-    let left = left(limit);
-    let note = match reset {
-        Some(_) if left >= 1.0 => Some("full".into()),
-        Some(secs) => Some(format!("resets in {}", countdown(secs))),
-        None => None,
-    };
-    View::Meter {
-        value: format!("{:.0}% left", left * 100.0),
-        label,
-        note,
-        fraction: left,
-        color: state_tone(left),
-        // Only when it says something: burning faster than an even pace.
-        mark: pace.filter(|p| left > 0.0 && left + 0.02 < *p),
-    }
-}
-
-/// Each account's name as shown: the email's local part when that alone tells them apart,
-/// the full address when it doesn't, and a number when even that repeats.
-fn account_names(accounts: &[&Limit]) -> Vec<String> {
-    let name = |l: &Limit| {
-        let a = l.account.trim();
-        if a.is_empty() { l.instance.clone() } else { a.to_owned() }
-    };
-    let full: Vec<String> = accounts.iter().map(|l| name(l)).collect();
-    let local: Vec<String> = full.iter().map(|a| a.split('@').next().unwrap_or(a).to_owned()).collect();
-    // The short name is enough when no two different addresses share it.
-    let short = (0..full.len()).all(|i| (0..i).all(|j| full[i] == full[j] || local[i] != local[j]));
-    let names = if short { local } else { full };
-    let mut seen: Vec<String> = Vec::new();
-    names
-        .into_iter()
-        .map(|n| {
-            let repeat = seen.iter().filter(|s| **s == n).count();
-            seen.push(n.clone());
-            if repeat == 0 { n } else { format!("{n} ({})", repeat + 1) }
-        })
-        .collect()
-}
-
-/// Per provider: a brand dot and name, then a meter per window (per account when there are
-/// several), identical reports collapsed and long account lists summarised.
-fn limits(state: &State, size: SizeClass, now_ms: i64) -> View {
-    // Identical reports (the same account seen twice) collapse into one.
-    let mut all: Vec<&Limit> = Vec::new();
-    for limit in &state.limits {
-        let same = |l: &&Limit| l.driver == limit.driver && l.account == limit.account && l.window == limit.window && l.used_permille == limit.used_permille && l.resets_at == limit.resets_at;
-        if !all.iter().any(same) {
-            all.push(limit);
+/// A weekly ceiling can block the short session even when that meter alone has room.
+fn apply_weekly_ceilings(limits: &mut [Limit], now_ms: i64) {
+    let mut spent = std::collections::BTreeMap::new();
+    for l in limits.iter().filter(|l| l.used_permille >= 1000) {
+        if l.driver == "claudeAgent" && l.window_id == "seven_day" || l.driver == "codex" && l.kind == "weekly" {
+            spent.insert(l.account_index, l.resets_at.clone());
         }
     }
-    if all.is_empty() {
+    for l in limits.iter_mut().filter(|l| l.kind == "session") {
+        let Some(weekly) = spent.get(&l.account_index) else { continue };
+        let cutoff = now_ms.max(l.checked_ms.unwrap_or_default());
+        let clocks = weekly.as_deref().and_then(epoch_ms).zip(l.resets_at.as_deref().and_then(epoch_ms));
+        match clocks {
+            Some((week, session)) if week > cutoff && session > cutoff => {
+                if session <= week || l.used_permille < 1000 { l.resets_at.clone_from(weekly); }
+            }
+            _ => l.resets_at = None,
+        }
+        l.used_permille = 1000;
+        l.duration_mins = None;
+    }
+}
+
+fn account_label(l: &Limit) -> String {
+    let name = l.account.trim();
+    if !name.is_empty() && !name.eq_ignore_ascii_case(provider_name(&l.driver)) && name != l.driver {
+        return name.split('@').next().unwrap_or(name).to_string();
+    }
+    l.email.as_deref().and_then(|e| e.split('@').next()).filter(|s| !s.is_empty())
+        .unwrap_or("Account").to_string()
+}
+
+fn percent(rows: &[&Limit]) -> u32 {
+    let remaining: u64 = rows.iter().map(|l| u64::from(1000u32.saturating_sub(l.used_permille))).sum();
+    let divisor = 10 * rows.len() as u64;
+    ((remaining + divisor / 2) / divisor) as u32
+}
+
+#[derive(Default)]
+struct ProviderLimits<'a> {
+    driver: &'a str,
+    accounts: Vec<&'a Limit>,
+    windows: Vec<Vec<&'a Limit>>,
+}
+
+impl<'a> ProviderLimits<'a> {
+    fn push(&mut self, limit: &'a Limit) {
+        if !self.accounts.iter().any(|a| a.account_index == limit.account_index) {
+            self.accounts.push(limit);
+        }
+        // Codex uses plan-specific ids for the same time period. Preserve additional
+        // windows even when one account reports two of the same kind.
+        let same = |group: &&mut Vec<&Limit>| {
+            let first = group[0];
+            first.kind == limit.kind
+                && (first.window_id == limit.window_id || self.driver == "codex" && !limit.kind.is_empty())
+                && !group.iter().any(|a| a.account_index == limit.account_index)
+        };
+        if let Some(group) = self.windows.iter_mut().find(same) {
+            group.push(limit);
+        } else {
+            self.windows.push(vec![limit]);
+        }
+    }
+
+    fn rows(&self, now_ms: i64) -> View {
+        let brand = provider_name(self.driver);
+        let mut labels = std::collections::BTreeMap::new();
+        let mut seen = std::collections::BTreeMap::new();
+        for l in &self.accounts {
+            let mut name = account_label(l);
+            let count = seen.entry(name.clone()).or_insert(0);
+            *count += 1;
+            if *count > 1 { name.push_str(&format!(" ({count})")); }
+            if let Some(plan) = l.plan.as_deref().filter(|p| !p.is_empty() && !name.eq_ignore_ascii_case(p)) {
+                name.push_str(" · ");
+                name.push_str(plan);
+            }
+            labels.insert(l.account_index, name);
+        }
+        let title = if self.accounts.len() == 1 {
+            let account = self.accounts[0];
+            let label = &labels[&account.account_index];
+            if label == "Account" { brand.to_string() } else { format!("{brand} · {label}") }
+        } else {
+            format!("{brand} · {} accounts", self.accounts.len())
+        };
+        let mut children = vec![View::Row {
+            children: vec![
+                View::Icon { icon: provider_icon(self.driver), size: Some(16.0), color: None },
+                View::text(title, Role::Subheadline),
+            ],
+            gap: Some(7.0),
+        }];
+        for window in &self.windows {
+            let name = if window[0].window.is_empty() { "Limit" } else { &window[0].window };
+            if self.accounts.len() > 1 {
+                children.push(View::tinted(format!("{name} · {}% left", percent(window)), Role::Footnote, Tone::Secondary));
+            }
+            let mut meters = Vec::new();
+            for l in window {
+                let (reset, pace) = timing(l, now_ms);
+                let label = if self.accounts.len() > 1 { &labels[&l.account_index] } else { name };
+                meters.push(View::LimitBar {
+                    left: left(l), pace,
+                    color: Some(l.accent_color.clone().map(Tone::Hex).unwrap_or_else(|| provider_color(self.driver))),
+                    badge: None,
+                    label: Some(format!("{}% left  ·  {label}", percent(&[l]))),
+                    reset: reset.map(countdown),
+                });
+            }
+            if meters.len() == 1 {
+                children.extend(meters);
+            } else {
+                children.push(View::Grid { columns: 2, children: meters, gap: Some(5.0) });
+            }
+        }
+        View::Stack { children, gap: Some(6.0) }
+    }
+}
+
+fn limits(state: &State, now_ms: i64) -> View {
+    if state.limits.is_empty() {
         return View::empty("gauge", "No limits reported", "Limits show once a provider reports them.");
     }
-    if size == SizeClass::Small {
-        let tight = all.iter().min_by(|a, b| left(a).total_cmp(&left(b))).expect("non-empty");
-        let left = left(tight);
-        return metric(format!("{:.0}%", left * 100.0), format!("{} · {} left", tight.provider, tight.window), state_tone(left).unwrap_or(Tone::Label));
-    }
-    // Provider → window → accounts, in the order T3 reports them.
-    let mut providers: Vec<(&str, &str, Vec<(&str, Vec<&Limit>)>)> = Vec::new();
-    for limit in all {
-        let i = providers.iter().position(|g| g.0 == limit.driver).unwrap_or_else(|| {
-            providers.push((&limit.driver, &limit.provider, Vec::new()));
-            providers.len() - 1
-        });
-        let windows = &mut providers[i].2;
-        match windows.iter().position(|w| w.0 == limit.window) {
-            Some(w) => windows[w].1.push(limit),
-            None => windows.push((&limit.window, vec![limit])),
+    let mut all = state.limits.clone();
+    apply_weekly_ceilings(&mut all, now_ms);
+    let mut groups: Vec<ProviderLimits<'_>> = Vec::new();
+    for l in &all {
+        if let Some(group) = groups.iter_mut().find(|g| g.driver == l.driver) {
+            group.push(l);
+        } else {
+            let mut group = ProviderLimits { driver: &l.driver, ..Default::default() };
+            group.push(l);
+            groups.push(group);
         }
     }
-    // The most urgent provider first, so a short tile shows what's running out.
-    let tightest = |windows: &Vec<(&str, Vec<&Limit>)>| windows.iter().flat_map(|w| &w.1).map(|l| left(l)).fold(1.0_f32, f32::min);
-    providers.sort_by(|a, b| tightest(&a.2).total_cmp(&tightest(&b.2)));
-    let mut rows = Vec::new();
-    for (driver, provider, windows) in &providers {
-        let name = if provider.trim().is_empty() { provider_name(driver) } else { provider };
-        let header = View::Row {
-            children: vec![View::Icon { icon: "dot".into(), size: Some(8.0), color: Some(brand_dot(driver)) }, View::tinted(name, Role::Subheadline, Tone::Secondary)],
-            gap: Some(6.0),
-        };
-        let first = rows.len();
-        for (window, accounts) in windows {
-            let window = if window.trim().is_empty() { "Limit" } else { window };
-            // Every account at the same reading: one row says it for all of them.
-            if accounts.len() > 1 && accounts.iter().all(|a| a.used_permille == accounts[0].used_permille && a.resets_at == accounts[0].resets_at) {
-                rows.push(meter(accounts[0], format!("{window} · {} accounts", accounts.len()), now_ms));
-                continue;
-            }
-            let names = account_names(accounts);
-            let mut shown: Vec<(&Limit, String)> = accounts.iter().copied().zip(names).collect();
-            // Tightest first when there are several, so a summary hides only the roomy ones.
-            shown.sort_by(|a, b| left(a.0).total_cmp(&left(b.0)));
-            let several = shown.len() > 1;
-            let rest = shown.split_off(shown.len().min(if shown.len() > ACCOUNTS_SHOWN { ACCOUNTS_SHOWN - 1 } else { ACCOUNTS_SHOWN }));
-            for (limit, account) in shown {
-                let label = if several { format!("{window} · {account}") } else { window.to_owned() };
-                rows.push(meter(limit, label, now_ms));
-            }
-            if let Some(low) = rest.iter().map(|r| left(r.0)).min_by(f32::total_cmp) {
-                let more = match rest.len() {
-                    1 => format!("1 more account, {:.0}% left", low * 100.0),
-                    n => format!("{n} more accounts, all {:.0}% left or more", low * 100.0),
-                };
-                rows.push(View::tinted(more, Role::Footnote, Tone::Tertiary));
-            }
-        }
-        // The header travels with its first row: a short tile never ends on a bare name.
-        let lead = rows.remove(first);
-        rows.insert(first, View::Stack { children: vec![header, lead], gap: Some(6.0) });
-    }
-    // Large tiles spread the meters over their height (macOS's large widgets) instead of
-    // leaving the bottom empty; the spacers shrink to nothing when the rows fill it.
-    if size == SizeClass::Large && rows.len() > 2 {
-        rows = rows.into_iter().flat_map(|row| [row, View::Spacer]).collect();
-        rows.pop();
-    }
-    View::List { children: rows, gap: Some(10.0) }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.windows.iter().flatten().map(|l| l.used_permille).max()));
+    View::scroll("limits", View::Stack { children: groups.iter().map(|g| g.rows(now_ms)).collect(), gap: Some(14.0) })
 }
 
 /// `$16,113.46`
@@ -519,7 +563,7 @@ fn tokens(n: u64) -> String {
     }
 }
 
-/// 30-day cost: the total, the daily chart taking the free height, then a row per provider.
+/// 30-day cost: the total, the daily chart on larger widgets, then a row per provider.
 fn usage(state: &State, size: SizeClass) -> View {
     let Some(history) = &state.history else {
         let why = state.usage_notice.clone().unwrap_or_else(|| "Usage appears after T3 reports it.".into());
@@ -527,13 +571,10 @@ fn usage(state: &State, size: SizeClass) -> View {
     };
     let total: u64 = history.providers.iter().flat_map(|p| &p.cost).sum();
     let sessions: u64 = history.providers.iter().map(|p| p.sessions).sum();
-    if size == SizeClass::Small {
-        return metric(dollars(total), format!("{sessions} sessions · 30 days"), Tone::Label);
-    }
     let mut providers: Vec<_> = history.providers.iter().collect();
     providers.sort_by_key(|p| std::cmp::Reverse(p.cost.iter().sum::<u64>()));
     let mut children = vec![View::Stack {
-        children: vec![View::text(dollars(total), Role::LargeTitle), View::tinted(format!("{sessions} sessions · 30 days"), Role::Footnote, Tone::Secondary)],
+        children: vec![View::text(dollars(total), Role::LargeTitle), View::tinted(format!("30d · {sessions} sessions"), Role::Footnote, Tone::Secondary)],
         gap: Some(0.0),
     }];
     if size == SizeClass::Large && history.days.len() > 1 {
@@ -542,28 +583,24 @@ fn usage(state: &State, size: SizeClass) -> View {
             .map(|p| Series {
                 label: provider_name(&p.provider).into(),
                 values: p.cost.iter().map(|c| *c as f32 / 1e6).collect(),
-                color: Some(if p.provider.to_lowercase().contains("claude") { Tone::Hex("#d97757".into()) } else { Tone::Label }),
+                color: Some(provider_color(&p.provider)),
             })
             .collect();
         let day = |i: usize| history.days.get(i).map(|d| d.get(5..).unwrap_or(d).to_owned()).unwrap_or_default();
         let n = history.days.len();
         children.push(View::AreaChart { series, x_labels: [day(0), day(n / 2), day(n - 1)], unit: None });
     }
-    let shown = if size == SizeClass::Large { 3 } else { 2 };
-    for p in providers.iter().take(shown) {
+    for p in providers {
         let cost: u64 = p.cost.iter().sum();
         children.push(View::ListRow {
             title: provider_name(&p.provider).into(),
             detail: Some(format!("{} sessions · {} tokens", p.sessions, tokens(p.tokens.iter().sum()))),
-            icon: None,
+            icon: Some(provider_icon(&p.provider)),
             trailing: Some(dollars(cost)),
             action: None,
         });
     }
-    if size != SizeClass::Large {
-        children.push(View::Spacer);
-    }
-    View::Stack { children, gap: Some(6.0) }
+    View::scroll("usage", View::Stack { children, gap: Some(4.0) })
 }
 
 /// A New thread instance's picks; `None` is T3's first project / model.

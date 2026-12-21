@@ -361,7 +361,7 @@ impl T3 {
                 peer.append(&mut state, &server.state, now);
             }
         }
-        if !self.peers.is_empty() { machines::pool(&mut state.limits); }
+        machines::pool(&mut state.limits);
         let reports = self.servers().filter(|s| s.live() || !live && s.peer.is_none())
             .filter(|s| s.state.usage_day.as_ref() == days.last()).filter_map(|s| s.report.as_ref());
         state.history = machines::combined(reports, &days);

@@ -24,6 +24,8 @@ pub struct LimitAccount {
     pub id: String,
     pub driver: String,
     pub email: Option<String>,
+    pub workspace_id: Option<String>,
+    pub plan: Option<String>,
     pub usage_limits: UsageLimits,
 }
 #[derive(Deserialize)]
@@ -80,6 +82,7 @@ pub struct ProviderModels {
     pub instance_id: String,
     pub driver: String,
     pub display_name: String,
+    pub accent_color: Option<String>,
     pub auth: Auth,
     pub usage_limits: Option<UsageLimits>,
     pub installed: bool,
@@ -87,9 +90,10 @@ pub struct ProviderModels {
     pub models: Vec<ProviderModel>,
 }
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Auth {
     pub email: Option<String>,
+    pub workspace_id: Option<String>,
     pub label: Option<String>,
 }
 /// A provider account's rate-limit windows, as T3's own limits page reads them.
@@ -97,10 +101,15 @@ pub struct Auth {
 #[serde(default, rename_all = "camelCase")]
 pub struct UsageLimits {
     pub windows: Vec<LimitWindow>,
+    pub checked_at: Option<String>,
+    pub credential_fingerprint: Option<String>,
+    pub unavailable: Option<serde::de::IgnoredAny>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LimitWindow {
+    pub id: String,
+    pub kind: String,
     pub label: String,
     pub used_percent: f64,
     pub resets_at: Option<String>,

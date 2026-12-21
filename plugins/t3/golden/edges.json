@@ -431,236 +431,456 @@
     "limits": {
       "large": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.050000011920928955,
-                  "kind": "meter",
-                  "label": "5-hour · you",
-                  "note": "resets in 40m",
-                  "value": "5% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "fraction": 0.800000011920929,
-              "kind": "meter",
-              "label": "5-hour · you (2)",
-              "note": "resets in 40m",
-              "value": "80% left"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.1499999761581421,
-                  "kind": "meter",
-                  "label": "Weekly · bot@team.example",
-                  "note": "resets in 3h",
-                  "value": "15% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "fraction": 0.2900000214576721,
-              "kind": "meter",
-              "label": "Weekly · ci@team.example",
-              "note": "resets in 2h 30m",
-              "value": "29% left"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "tertiary",
-              "kind": "text",
-              "role": "footnote",
-              "text": "4 more accounts, all 43% left or more"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "5-hour · 43% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "5% left  ·  you",
+                        "left": 0.050000011920928955,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      },
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "80% left  ·  you (2)",
+                        "left": 0.800000011920929,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 6 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 50% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "85% left  ·  a.very.long.address.for.work",
+                        "left": 0.8500000238418579,
+                        "pace": 0.0029761905316263437,
+                        "reset": "30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "71% left  ·  you",
+                        "left": 0.7100000381469727,
+                        "pace": 0.0059523810632526875,
+                        "reset": "1h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you (2)",
+                        "left": 0.5699999928474426,
+                        "pace": 0.008928571827709675,
+                        "reset": "1h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "43% left  ·  ops",
+                        "left": 0.4300000071525574,
+                        "pace": 0.011904762126505375,
+                        "reset": "2h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "29% left  ·  ci",
+                        "left": 0.2900000214576721,
+                        "pace": 0.014880952425301075,
+                        "reset": "2h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "15% left  ·  bot",
+                        "left": 0.1499999761581421,
+                        "pace": 0.01785714365541935,
+                        "reset": "3h"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
       },
       "medium": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.050000011920928955,
-                  "kind": "meter",
-                  "label": "5-hour · you",
-                  "note": "resets in 40m",
-                  "value": "5% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "fraction": 0.800000011920929,
-              "kind": "meter",
-              "label": "5-hour · you (2)",
-              "note": "resets in 40m",
-              "value": "80% left"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.1499999761581421,
-                  "kind": "meter",
-                  "label": "Weekly · bot@team.example",
-                  "note": "resets in 3h",
-                  "value": "15% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "fraction": 0.2900000214576721,
-              "kind": "meter",
-              "label": "Weekly · ci@team.example",
-              "note": "resets in 2h 30m",
-              "value": "29% left"
-            },
-            {
-              "align": "start",
-              "color": "tertiary",
-              "kind": "text",
-              "role": "footnote",
-              "text": "4 more accounts, all 43% left or more"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "5-hour · 43% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "5% left  ·  you",
+                        "left": 0.050000011920928955,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      },
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "80% left  ·  you (2)",
+                        "left": 0.800000011920929,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 6 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 50% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "85% left  ·  a.very.long.address.for.work",
+                        "left": 0.8500000238418579,
+                        "pace": 0.0029761905316263437,
+                        "reset": "30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "71% left  ·  you",
+                        "left": 0.7100000381469727,
+                        "pace": 0.0059523810632526875,
+                        "reset": "1h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you (2)",
+                        "left": 0.5699999928474426,
+                        "pace": 0.008928571827709675,
+                        "reset": "1h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "43% left  ·  ops",
+                        "left": 0.4300000071525574,
+                        "pace": 0.011904762126505375,
+                        "reset": "2h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "29% left  ·  ci",
+                        "left": 0.2900000214576721,
+                        "pace": 0.014880952425301075,
+                        "reset": "2h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "15% left  ·  bot",
+                        "left": 0.1499999761581421,
+                        "pace": 0.01785714365541935,
+                        "reset": "3h"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
       },
       "small": {
         "body": {
-          "children": [
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "warning",
-              "kind": "text",
-              "role": "large_title",
-              "text": "5%"
-            },
-            {
-              "align": "start",
-              "color": "secondary",
-              "kind": "text",
-              "role": "caption",
-              "text": "Codex · 5-hour left"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 2.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "5-hour · 43% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "5% left  ·  you",
+                        "left": 0.050000011920928955,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      },
+                      {
+                        "color": "label",
+                        "kind": "limit_bar",
+                        "label": "80% left  ·  you (2)",
+                        "left": 0.800000011920929,
+                        "pace": 0.003968254197388887,
+                        "reset": "40m"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 6 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 50% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "85% left  ·  a.very.long.address.for.work",
+                        "left": 0.8500000238418579,
+                        "pace": 0.0029761905316263437,
+                        "reset": "30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "71% left  ·  you",
+                        "left": 0.7100000381469727,
+                        "pace": 0.0059523810632526875,
+                        "reset": "1h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you (2)",
+                        "left": 0.5699999928474426,
+                        "pace": 0.008928571827709675,
+                        "reset": "1h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "43% left  ·  ops",
+                        "left": 0.4300000071525574,
+                        "pace": 0.011904762126505375,
+                        "reset": "2h"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "29% left  ·  ci",
+                        "left": 0.2900000214576721,
+                        "pace": 0.014880952425301075,
+                        "reset": "2h 30m"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "15% left  ·  bot",
+                        "left": 0.1499999761581421,
+                        "pace": 0.01785714365541935,
+                        "reset": "3h"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
@@ -1049,197 +1269,337 @@
     "usage": {
       "large": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "align": "start",
-                  "kind": "text",
-                  "role": "large_title",
-                  "text": "$16,113.46"
-                },
-                {
-                  "align": "start",
-                  "color": "secondary",
-                  "kind": "text",
-                  "role": "footnote",
-                  "text": "1022 sessions · 30 days"
-                }
-              ],
-              "gap": 0.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "area_chart",
-              "series": [
-                {
-                  "color": "#d97757",
-                  "label": "Claude Code",
-                  "values": [
-                    0.0,
-                    386.5306091308594,
-                    591.2698364257812,
-                    517.9256591796875,
-                    200.99288940429688,
-                    210.46994018554688,
-                    522.9454956054688,
-                    589.4715576171875,
-                    378.7599792480469,
-                    10.088339805603027,
-                    394.19195556640625,
-                    592.9009399414062,
-                    512.7593383789062,
-                    191.4590301513672,
-                    219.88746643066406,
-                    527.8174438476562,
-                    587.5066528320312,
-                    370.88226318359375,
-                    20.173828125,
-                    401.7418518066406,
-                    594.3644409179688,
-                    507.4480895996094,
-                    181.87100219726562,
-                    229.2428436279297,
-                    532.5402221679688,
-                    585.3756103515625,
-                    362.8996887207031,
-                    30.253612518310547,
-                    409.17816162109375,
-                    595.6598510742188
-                  ]
-                },
-                {
-                  "color": "label",
-                  "label": "Codex",
-                  "values": [
-                    240.88955688476562,
-                    227.32435607910156,
-                    106.844970703125,
-                    63.885276794433594,
-                    204.56927490234375,
-                    249.04115295410156,
-                    176.3850860595703,
-                    20.772350311279297,
-                    144.6099395751953,
-                    241.97991943359375,
-                    225.54295349121094,
-                    103.02962493896484,
-                    67.9401626586914,
-                    206.9566192626953,
-                    248.6381378173828,
-                    173.3812713623047,
-                    16.580474853515625,
-                    148.0183868408203,
-                    243.0018768310547,
-                    223.69778442382812,
-                    99.18514251708984,
-                    71.975830078125,
-                    209.2854461669922,
-                    248.1648406982422,
-                    170.3284454345703,
-                    12.383910179138184,
-                    151.3849639892578,
-                    243.95513916015625,
-                    221.7893829345703,
-                    95.3126220703125
-                  ]
-                }
-              ],
-              "x_labels": [
-                "10-07",
-                "10-22",
-                "11-05"
-              ]
-            },
-            {
-              "detail": "386 sessions · 37.5B tokens",
-              "kind": "list_row",
-              "title": "Claude Code",
-              "trailing": "$11,256.61"
-            },
-            {
-              "detail": "636 sessions · 11.7B tokens",
-              "kind": "list_row",
-              "title": "Codex",
-              "trailing": "$4,856.85"
-            }
-          ],
-          "gap": 6.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "kind": "area_chart",
+                "series": [
+                  {
+                    "color": "#d97757",
+                    "label": "Claude",
+                    "values": [
+                      0.0,
+                      386.5306091308594,
+                      591.2698364257812,
+                      517.9256591796875,
+                      200.99288940429688,
+                      210.46994018554688,
+                      522.9454956054688,
+                      589.4715576171875,
+                      378.7599792480469,
+                      10.088339805603027,
+                      394.19195556640625,
+                      592.9009399414062,
+                      512.7593383789062,
+                      191.4590301513672,
+                      219.88746643066406,
+                      527.8174438476562,
+                      587.5066528320312,
+                      370.88226318359375,
+                      20.173828125,
+                      401.7418518066406,
+                      594.3644409179688,
+                      507.4480895996094,
+                      181.87100219726562,
+                      229.2428436279297,
+                      532.5402221679688,
+                      585.3756103515625,
+                      362.8996887207031,
+                      30.253612518310547,
+                      409.17816162109375,
+                      595.6598510742188
+                    ]
+                  },
+                  {
+                    "color": "label",
+                    "label": "Codex",
+                    "values": [
+                      240.88955688476562,
+                      227.32435607910156,
+                      106.844970703125,
+                      63.885276794433594,
+                      204.56927490234375,
+                      249.04115295410156,
+                      176.3850860595703,
+                      20.772350311279297,
+                      144.6099395751953,
+                      241.97991943359375,
+                      225.54295349121094,
+                      103.02962493896484,
+                      67.9401626586914,
+                      206.9566192626953,
+                      248.6381378173828,
+                      173.3812713623047,
+                      16.580474853515625,
+                      148.0183868408203,
+                      243.0018768310547,
+                      223.69778442382812,
+                      99.18514251708984,
+                      71.975830078125,
+                      209.2854461669922,
+                      248.1648406982422,
+                      170.3284454345703,
+                      12.383910179138184,
+                      151.3849639892578,
+                      243.95513916015625,
+                      221.7893829345703,
+                      95.3126220703125
+                    ]
+                  },
+                  {
+                    "color": "#8784e8",
+                    "label": "Antigravity",
+                    "values": [
+                      140.9988555908203,
+                      179.92324829101562,
+                      134.22694396972656,
+                      25.401599884033203,
+                      95.3705062866211,
+                      171.28836059570312,
+                      166.64663696289062,
+                      83.6283950805664,
+                      38.721595764160156,
+                      142.86021423339844,
+                      179.80943298339844,
+                      132.1914825439453,
+                      22.401796340942383,
+                      97.92379760742188,
+                      172.19430541992188,
+                      165.47914123535156,
+                      80.9365463256836,
+                      41.67176818847656,
+                      144.6811981201172,
+                      179.64480590820312,
+                      130.11863708496094,
+                      19.39565658569336,
+                      100.44940948486328,
+                      173.0515594482422,
+                      164.26483154296875,
+                      78.22180938720703,
+                      44.61015701293945,
+                      146.46127319335938,
+                      179.4293670654297,
+                      128.00901794433594
+                    ]
+                  },
+                  {
+                    "color": "#45a7da",
+                    "label": "Grok",
+                    "values": [
+                      24.254892349243164,
+                      7.177478790283203,
+                      13.275612831115723,
+                      27.48497772216797,
+                      28.767728805541992,
+                      16.520566940307617,
+                      3.4964759349823,
+                      21.86907196044922,
+                      29.956300735473633,
+                      23.954612731933594,
+                      6.686697006225586,
+                      13.726076126098633,
+                      27.68326187133789,
+                      28.620576858520508,
+                      16.097187042236328,
+                      3.9969611167907715,
+                      22.211275100708008,
+                      29.979280471801758,
+                      23.64756202697754,
+                      6.194024085998535,
+                      14.172658920288086,
+                      27.873720169067383,
+                      28.465333938598633,
+                      15.669257164001465,
+                      4.496315956115723,
+                      22.54720115661621,
+                      29.99378776550293,
+                      23.333824157714844,
+                      5.6996002197265625,
+                      14.615235328674316
+                    ]
+                  }
+                ],
+                "x_labels": [
+                  "10-07",
+                  "10-22",
+                  "11-05"
+                ]
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "30 days to 2026-11-05 · UTC",
         "refresh": true
       },
       "medium": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "align": "start",
-                  "kind": "text",
-                  "role": "large_title",
-                  "text": "$16,113.46"
-                },
-                {
-                  "align": "start",
-                  "color": "secondary",
-                  "kind": "text",
-                  "role": "footnote",
-                  "text": "1022 sessions · 30 days"
-                }
-              ],
-              "gap": 0.0,
-              "kind": "stack"
-            },
-            {
-              "detail": "386 sessions · 37.5B tokens",
-              "kind": "list_row",
-              "title": "Claude Code",
-              "trailing": "$11,256.61"
-            },
-            {
-              "detail": "636 sessions · 11.7B tokens",
-              "kind": "list_row",
-              "title": "Codex",
-              "trailing": "$4,856.85"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 6.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "30 days to 2026-11-05 · UTC",
         "refresh": true
       },
       "small": {
         "body": {
-          "children": [
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "label",
-              "kind": "text",
-              "role": "large_title",
-              "text": "$16,113.46"
-            },
-            {
-              "align": "start",
-              "color": "secondary",
-              "kind": "text",
-              "role": "caption",
-              "text": "1022 sessions · 30 days"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 2.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "30 days to 2026-11-05 · UTC",
         "refresh": true
@@ -1302,202 +1662,315 @@
     "limits": {
       "large": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "destructive",
-                  "fraction": 0.0,
-                  "kind": "meter",
-                  "label": "5-hour",
-                  "note": "resets in 1h 35m",
-                  "value": "0% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "color": "warning",
-              "fraction": 0.12000000476837158,
-              "kind": "meter",
-              "label": "Weekly",
-              "mark": 0.2857142984867096,
-              "note": "resets in 2d",
-              "value": "12% left"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "fraction": 1.0,
-                  "kind": "meter",
-                  "label": "Weekly",
-                  "value": "100% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Personal · Super"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "0% left  ·  Session",
+                    "left": 0.0,
+                    "pace": 0.009424603544175625,
+                    "reset": "1h 35m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "12% left  ·  Weekly",
+                    "left": 0.12000000476837158,
+                    "pace": 0.2857142984867096,
+                    "reset": "2d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "100% left  ·  Weekly",
+                    "left": 1.0
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
       },
       "medium": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "destructive",
-                  "fraction": 0.0,
-                  "kind": "meter",
-                  "label": "5-hour",
-                  "note": "resets in 1h 35m",
-                  "value": "0% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "color": "warning",
-              "fraction": 0.12000000476837158,
-              "kind": "meter",
-              "label": "Weekly",
-              "mark": 0.2857142984867096,
-              "note": "resets in 2d",
-              "value": "12% left"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "fraction": 1.0,
-                  "kind": "meter",
-                  "label": "Weekly",
-                  "value": "100% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Personal · Super"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "0% left  ·  Session",
+                    "left": 0.0,
+                    "pace": 0.009424603544175625,
+                    "reset": "1h 35m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "12% left  ·  Weekly",
+                    "left": 0.12000000476837158,
+                    "pace": 0.2857142984867096,
+                    "reset": "2d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "100% left  ·  Weekly",
+                    "left": 1.0
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
       },
       "small": {
         "body": {
-          "children": [
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "destructive",
-              "kind": "text",
-              "role": "large_title",
-              "text": "0%"
-            },
-            {
-              "align": "start",
-              "color": "secondary",
-              "kind": "text",
-              "role": "caption",
-              "text": "Claude · 5-hour left"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 2.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Personal · Super"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "0% left  ·  Session",
+                    "left": 0.0,
+                    "pace": 0.009424603544175625,
+                    "reset": "1h 35m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "12% left  ·  Weekly",
+                    "left": 0.12000000476837158,
+                    "pace": 0.2857142984867096,
+                    "reset": "2d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "100% left  ·  Weekly",
+                    "left": 1.0
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Live from T3 Code",
         "refresh": true
@@ -1732,221 +2205,570 @@
     "limits": {
       "large": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.13999998569488525,
-                  "kind": "meter",
-                  "label": "Weekly · sn",
-                  "mark": 0.4285714328289032,
-                  "note": "resets in 3d",
-                  "value": "14% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "fraction": 0.5699999928474426,
-              "kind": "meter",
-              "label": "Weekly · you",
-              "note": "resets in 3d",
-              "value": "57% left"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "fraction": 1.0,
-              "kind": "meter",
-              "label": "Weekly · Fable · 2 accounts",
-              "note": "full",
-              "value": "100% left"
-            },
-            {
-              "kind": "spacer"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "fraction": 0.26999998092651367,
-                  "kind": "meter",
-                  "label": "Weekly",
-                  "mark": 0.6845238208770752,
-                  "note": "resets in 4d 19h",
-                  "value": "27% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 36% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you",
+                        "left": 0.5699999928474426,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "14% left  ·  sn",
+                        "left": 0.13999998569488525,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · Fable · 100% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  you",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  sn",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · you"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "27% left  ·  Weekly",
+                    "left": 0.26999998092651367,
+                    "pace": 0.6845238208770752,
+                    "reset": "4d 19h"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Second"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "69% left  ·  Monthly",
+                    "left": 0.6899999976158142,
+                    "pace": 1.0,
+                    "reset": "8d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "83% left  ·  Claude and GPT session",
+                    "left": 0.8299999833106995,
+                    "pace": 0.014285714365541935,
+                    "reset": "2h 24m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true
       },
       "medium": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "#d97757",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Claude"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "color": "warning",
-                  "fraction": 0.13999998569488525,
-                  "kind": "meter",
-                  "label": "Weekly · sn",
-                  "mark": 0.4285714328289032,
-                  "note": "resets in 3d",
-                  "value": "14% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            },
-            {
-              "fraction": 0.5699999928474426,
-              "kind": "meter",
-              "label": "Weekly · you",
-              "note": "resets in 3d",
-              "value": "57% left"
-            },
-            {
-              "fraction": 1.0,
-              "kind": "meter",
-              "label": "Weekly · Fable · 2 accounts",
-              "note": "full",
-              "value": "100% left"
-            },
-            {
-              "children": [
-                {
-                  "children": [
-                    {
-                      "color": "secondary",
-                      "icon": "dot",
-                      "kind": "icon",
-                      "size": 8.0
-                    },
-                    {
-                      "align": "start",
-                      "color": "secondary",
-                      "kind": "text",
-                      "role": "subheadline",
-                      "text": "Codex"
-                    }
-                  ],
-                  "gap": 6.0,
-                  "kind": "row"
-                },
-                {
-                  "fraction": 0.26999998092651367,
-                  "kind": "meter",
-                  "label": "Weekly",
-                  "mark": 0.6845238208770752,
-                  "note": "resets in 4d 19h",
-                  "value": "27% left"
-                }
-              ],
-              "gap": 6.0,
-              "kind": "stack"
-            }
-          ],
-          "gap": 10.0,
-          "kind": "list"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 36% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you",
+                        "left": 0.5699999928474426,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "14% left  ·  sn",
+                        "left": 0.13999998569488525,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · Fable · 100% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  you",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  sn",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · you"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "27% left  ·  Weekly",
+                    "left": 0.26999998092651367,
+                    "pace": 0.6845238208770752,
+                    "reset": "4d 19h"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Second"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "69% left  ·  Monthly",
+                    "left": 0.6899999976158142,
+                    "pace": 1.0,
+                    "reset": "8d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "83% left  ·  Claude and GPT session",
+                    "left": 0.8299999833106995,
+                    "pace": 0.014285714365541935,
+                    "reset": "2h 24m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true
       },
       "small": {
         "body": {
-          "children": [
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "warning",
-              "kind": "text",
-              "role": "large_title",
-              "text": "14%"
-            },
-            {
-              "align": "start",
-              "color": "secondary",
-              "kind": "text",
-              "role": "caption",
-              "text": "Claude · Weekly left"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 2.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-claude",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Claude · 2 accounts"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · 36% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "57% left  ·  you",
+                        "left": 0.5699999928474426,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "14% left  ·  sn",
+                        "left": 0.13999998569488525,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "Weekly · Fable · 100% left"
+                  },
+                  {
+                    "children": [
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  you",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      },
+                      {
+                        "color": "#d97757",
+                        "kind": "limit_bar",
+                        "label": "100% left  ·  sn",
+                        "left": 1.0,
+                        "pace": 0.4285714328289032,
+                        "reset": "3d"
+                      }
+                    ],
+                    "columns": 2,
+                    "gap": 5.0,
+                    "kind": "grid"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-codex",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Codex · you"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "label",
+                    "kind": "limit_bar",
+                    "label": "27% left  ·  Weekly",
+                    "left": 0.26999998092651367,
+                    "pace": 0.6845238208770752,
+                    "reset": "4d 19h"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-grok",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Grok · Second"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#45a7da",
+                    "kind": "limit_bar",
+                    "label": "69% left  ·  Monthly",
+                    "left": 0.6899999976158142,
+                    "pace": 1.0,
+                    "reset": "8d"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "icon": "provider-antigravity",
+                        "kind": "icon",
+                        "size": 16.0
+                      },
+                      {
+                        "align": "start",
+                        "kind": "text",
+                        "role": "subheadline",
+                        "text": "Antigravity · Home"
+                      }
+                    ],
+                    "gap": 7.0,
+                    "kind": "row"
+                  },
+                  {
+                    "color": "#8784e8",
+                    "kind": "limit_bar",
+                    "label": "83% left  ·  Claude and GPT session",
+                    "left": 0.8299999833106995,
+                    "pace": 0.014285714365541935,
+                    "reset": "2h 24m"
+                  }
+                ],
+                "gap": 6.0,
+                "kind": "stack"
+              }
+            ],
+            "gap": 14.0,
+            "kind": "stack"
+          },
+          "id": "limits",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true
@@ -2263,197 +3085,337 @@
     "usage": {
       "large": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "align": "start",
-                  "kind": "text",
-                  "role": "large_title",
-                  "text": "$16,113.46"
-                },
-                {
-                  "align": "start",
-                  "color": "secondary",
-                  "kind": "text",
-                  "role": "footnote",
-                  "text": "1022 sessions · 30 days"
-                }
-              ],
-              "gap": 0.0,
-              "kind": "stack"
-            },
-            {
-              "kind": "area_chart",
-              "series": [
-                {
-                  "color": "#d97757",
-                  "label": "Claude Code",
-                  "values": [
-                    0.0,
-                    386.5306091308594,
-                    591.2698364257812,
-                    517.9256591796875,
-                    200.99288940429688,
-                    210.46994018554688,
-                    522.9454956054688,
-                    589.4715576171875,
-                    378.7599792480469,
-                    10.088339805603027,
-                    394.19195556640625,
-                    592.9009399414062,
-                    512.7593383789062,
-                    191.4590301513672,
-                    219.88746643066406,
-                    527.8174438476562,
-                    587.5066528320312,
-                    370.88226318359375,
-                    20.173828125,
-                    401.7418518066406,
-                    594.3644409179688,
-                    507.4480895996094,
-                    181.87100219726562,
-                    229.2428436279297,
-                    532.5402221679688,
-                    585.3756103515625,
-                    362.8996887207031,
-                    30.253612518310547,
-                    409.17816162109375,
-                    595.6598510742188
-                  ]
-                },
-                {
-                  "color": "label",
-                  "label": "Codex",
-                  "values": [
-                    240.88955688476562,
-                    227.32435607910156,
-                    106.844970703125,
-                    63.885276794433594,
-                    204.56927490234375,
-                    249.04115295410156,
-                    176.3850860595703,
-                    20.772350311279297,
-                    144.6099395751953,
-                    241.97991943359375,
-                    225.54295349121094,
-                    103.02962493896484,
-                    67.9401626586914,
-                    206.9566192626953,
-                    248.6381378173828,
-                    173.3812713623047,
-                    16.580474853515625,
-                    148.0183868408203,
-                    243.0018768310547,
-                    223.69778442382812,
-                    99.18514251708984,
-                    71.975830078125,
-                    209.2854461669922,
-                    248.1648406982422,
-                    170.3284454345703,
-                    12.383910179138184,
-                    151.3849639892578,
-                    243.95513916015625,
-                    221.7893829345703,
-                    95.3126220703125
-                  ]
-                }
-              ],
-              "x_labels": [
-                "10-07",
-                "10-22",
-                "11-05"
-              ]
-            },
-            {
-              "detail": "386 sessions · 37.5B tokens",
-              "kind": "list_row",
-              "title": "Claude Code",
-              "trailing": "$11,256.61"
-            },
-            {
-              "detail": "636 sessions · 11.7B tokens",
-              "kind": "list_row",
-              "title": "Codex",
-              "trailing": "$4,856.85"
-            }
-          ],
-          "gap": 6.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "kind": "area_chart",
+                "series": [
+                  {
+                    "color": "#d97757",
+                    "label": "Claude",
+                    "values": [
+                      0.0,
+                      386.5306091308594,
+                      591.2698364257812,
+                      517.9256591796875,
+                      200.99288940429688,
+                      210.46994018554688,
+                      522.9454956054688,
+                      589.4715576171875,
+                      378.7599792480469,
+                      10.088339805603027,
+                      394.19195556640625,
+                      592.9009399414062,
+                      512.7593383789062,
+                      191.4590301513672,
+                      219.88746643066406,
+                      527.8174438476562,
+                      587.5066528320312,
+                      370.88226318359375,
+                      20.173828125,
+                      401.7418518066406,
+                      594.3644409179688,
+                      507.4480895996094,
+                      181.87100219726562,
+                      229.2428436279297,
+                      532.5402221679688,
+                      585.3756103515625,
+                      362.8996887207031,
+                      30.253612518310547,
+                      409.17816162109375,
+                      595.6598510742188
+                    ]
+                  },
+                  {
+                    "color": "label",
+                    "label": "Codex",
+                    "values": [
+                      240.88955688476562,
+                      227.32435607910156,
+                      106.844970703125,
+                      63.885276794433594,
+                      204.56927490234375,
+                      249.04115295410156,
+                      176.3850860595703,
+                      20.772350311279297,
+                      144.6099395751953,
+                      241.97991943359375,
+                      225.54295349121094,
+                      103.02962493896484,
+                      67.9401626586914,
+                      206.9566192626953,
+                      248.6381378173828,
+                      173.3812713623047,
+                      16.580474853515625,
+                      148.0183868408203,
+                      243.0018768310547,
+                      223.69778442382812,
+                      99.18514251708984,
+                      71.975830078125,
+                      209.2854461669922,
+                      248.1648406982422,
+                      170.3284454345703,
+                      12.383910179138184,
+                      151.3849639892578,
+                      243.95513916015625,
+                      221.7893829345703,
+                      95.3126220703125
+                    ]
+                  },
+                  {
+                    "color": "#8784e8",
+                    "label": "Antigravity",
+                    "values": [
+                      140.9988555908203,
+                      179.92324829101562,
+                      134.22694396972656,
+                      25.401599884033203,
+                      95.3705062866211,
+                      171.28836059570312,
+                      166.64663696289062,
+                      83.6283950805664,
+                      38.721595764160156,
+                      142.86021423339844,
+                      179.80943298339844,
+                      132.1914825439453,
+                      22.401796340942383,
+                      97.92379760742188,
+                      172.19430541992188,
+                      165.47914123535156,
+                      80.9365463256836,
+                      41.67176818847656,
+                      144.6811981201172,
+                      179.64480590820312,
+                      130.11863708496094,
+                      19.39565658569336,
+                      100.44940948486328,
+                      173.0515594482422,
+                      164.26483154296875,
+                      78.22180938720703,
+                      44.61015701293945,
+                      146.46127319335938,
+                      179.4293670654297,
+                      128.00901794433594
+                    ]
+                  },
+                  {
+                    "color": "#45a7da",
+                    "label": "Grok",
+                    "values": [
+                      24.254892349243164,
+                      7.177478790283203,
+                      13.275612831115723,
+                      27.48497772216797,
+                      28.767728805541992,
+                      16.520566940307617,
+                      3.4964759349823,
+                      21.86907196044922,
+                      29.956300735473633,
+                      23.954612731933594,
+                      6.686697006225586,
+                      13.726076126098633,
+                      27.68326187133789,
+                      28.620576858520508,
+                      16.097187042236328,
+                      3.9969611167907715,
+                      22.211275100708008,
+                      29.979280471801758,
+                      23.64756202697754,
+                      6.194024085998535,
+                      14.172658920288086,
+                      27.873720169067383,
+                      28.465333938598633,
+                      15.669257164001465,
+                      4.496315956115723,
+                      22.54720115661621,
+                      29.99378776550293,
+                      23.333824157714844,
+                      5.6996002197265625,
+                      14.615235328674316
+                    ]
+                  }
+                ],
+                "x_labels": [
+                  "10-07",
+                  "10-22",
+                  "11-05"
+                ]
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true
       },
       "medium": {
         "body": {
-          "children": [
-            {
-              "children": [
-                {
-                  "align": "start",
-                  "kind": "text",
-                  "role": "large_title",
-                  "text": "$16,113.46"
-                },
-                {
-                  "align": "start",
-                  "color": "secondary",
-                  "kind": "text",
-                  "role": "footnote",
-                  "text": "1022 sessions · 30 days"
-                }
-              ],
-              "gap": 0.0,
-              "kind": "stack"
-            },
-            {
-              "detail": "386 sessions · 37.5B tokens",
-              "kind": "list_row",
-              "title": "Claude Code",
-              "trailing": "$11,256.61"
-            },
-            {
-              "detail": "636 sessions · 11.7B tokens",
-              "kind": "list_row",
-              "title": "Codex",
-              "trailing": "$4,856.85"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 6.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true
       },
       "small": {
         "body": {
-          "children": [
-            {
-              "kind": "spacer"
-            },
-            {
-              "align": "start",
-              "color": "label",
-              "kind": "text",
-              "role": "large_title",
-              "text": "$16,113.46"
-            },
-            {
-              "align": "start",
-              "color": "secondary",
-              "kind": "text",
-              "role": "caption",
-              "text": "1022 sessions · 30 days"
-            },
-            {
-              "kind": "spacer"
-            }
-          ],
-          "gap": 2.0,
-          "kind": "stack"
+          "child": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "start",
+                    "kind": "text",
+                    "role": "large_title",
+                    "text": "$20,235.94"
+                  },
+                  {
+                    "align": "start",
+                    "color": "secondary",
+                    "kind": "text",
+                    "role": "footnote",
+                    "text": "30d · 1133 sessions"
+                  }
+                ],
+                "gap": 0.0,
+                "kind": "stack"
+              },
+              {
+                "detail": "386 sessions · 37.5B tokens",
+                "icon": "provider-claude",
+                "kind": "list_row",
+                "title": "Claude",
+                "trailing": "$11,256.61"
+              },
+              {
+                "detail": "636 sessions · 11.7B tokens",
+                "icon": "provider-codex",
+                "kind": "list_row",
+                "title": "Codex",
+                "trailing": "$4,856.85"
+              },
+              {
+                "detail": "92 sessions · 7.9B tokens",
+                "icon": "provider-antigravity",
+                "kind": "list_row",
+                "title": "Antigravity",
+                "trailing": "$3,560.01"
+              },
+              {
+                "detail": "19 sessions · 1.1B tokens",
+                "icon": "provider-grok",
+                "kind": "list_row",
+                "title": "Grok",
+                "trailing": "$562.47"
+              }
+            ],
+            "gap": 4.0,
+            "kind": "stack"
+          },
+          "id": "usage",
+          "kind": "scroll"
         },
         "footer": "Disconnected · showing last state",
         "refresh": true

@@ -430,7 +430,9 @@ fn live_t3_event_costs() {
     }
     let open = HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: "t1".into(), face: "running".into(), size: SizeClass::Large, settings: settings.to_string() };
     host.on_host(open, Instant::now());
-    host.on_host(HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: "usage".into(), face: "usage".into(), size: SizeClass::Large, settings: settings.to_string() }, Instant::now());
+    for id in ["usage", "limits"] {
+        host.on_host(HostMsg::Open { plugin: "t3".into(), dir: dir.to_string_lossy().into_owned(), instance: id.into(), face: id.into(), size: SizeClass::Large, settings: settings.to_string() }, Instant::now());
+    }
     let mut slowest = Duration::ZERO;
     let until = Instant::now() + Duration::from_secs(20);
     while let Ok(input) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -454,6 +456,16 @@ fn live_t3_event_costs() {
     let reported = out.iter().any(|frame| matches!(frame, HelperMsg::View { instance, face, .. }
         if instance == "usage" && face.contains(&b'$')));
     assert!(reported, "the local T3 server did not return a usage summary");
+    for id in ["usage", "limits"] {
+        let view = out.iter().rev().find_map(|frame| match frame {
+            HelperMsg::View { instance, face, .. } if instance == id => Some(String::from_utf8_lossy(face)),
+            _ => None,
+        }).expect("expected a view from the live guest");
+        // Report counts only. Account names, plans and balances stay off stdout.
+        let providers = view.matches("provider-").count();
+        println!("T3 {id} provider marks: {providers}, account meters: {}", view.matches("limit_bar").count());
+        if id == "usage" && view.contains(" tokens") { assert!(providers > 0); }
+    }
     if expected > 1 {
         let coverage = footer(&out, "usage").unwrap_or_default();
         println!("T3 usage coverage: {}", coverage.split_whitespace().next().unwrap_or("missing"));

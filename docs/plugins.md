@@ -410,7 +410,13 @@ first. It needs a reachable HTTPS address, such as T3 Connect or Tailscale Serve
 
 The local T3 server handles new threads and approvals. Remote rows open the corresponding
 thread in T3 Code. Usage covers the last 30 UTC days and counts a repeated history source
-once. Limits match accounts by provider, email and window where that identity is available.
+once. Scroll inside Usage and Limits to see all providers. T3 reports spending by provider
+and history source, without a reliable account id. Glaze keeps these totals by provider.
+Limits matches accounts by provider, email or a T3 identifier, and workspace. Identical
+readings from different accounts remain separate. Each quota window shows the mean remaining
+percentage of the accounts that report it, plus their individual balances and reset times.
+Accounts without that window do not count toward its average. An exhausted weekly allowance
+also blocks the corresponding Claude or Codex session.
 Offline machines drop out of live totals. A partial count such as **2/3 machines** means a
 report is missing. Use **Find linked machines → Reconnect** after a grant expires or the
 address changes. Glaze supports up to seven remote machines alongside this PC.

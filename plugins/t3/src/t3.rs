@@ -346,14 +346,44 @@ pub struct Snapshot {
 pub struct Limit {
     pub email: Option<String>,
     pub driver: String,
-    pub provider: String,
     pub instance: String,
+    pub account_index: usize,
+    pub accent_color: Option<String>,
     pub account: String,
+    pub plan: Option<String>,
+    pub workspace: Option<String>,
+    /// T3's opaque matching key. Never include it in a view.
+    pub fingerprint: Option<String>,
+    pub checked_ms: Option<i64>,
     pub window: String,
+    pub window_id: String,
+    pub kind: String,
     /// Used, in tenths of a percent.
     pub used_permille: u32,
     pub resets_at: Option<String>,
     pub duration_mins: Option<u64>,
+}
+impl Limit {
+    fn readings(mut self, report: &crate::t3_client::UsageLimits, into: &mut Vec<Self>) {
+        if report.unavailable.is_some() {
+            return;
+        }
+        self.fingerprint = report.credential_fingerprint.clone();
+        self.checked_ms = report.checked_at.as_deref()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp_millis());
+        for w in &report.windows {
+            into.push(Self {
+                window: w.label.chars().take(64).collect(),
+                window_id: if w.id.is_empty() { w.label.clone() } else { w.id.clone() },
+                kind: w.kind.clone(),
+                used_permille: (w.used_percent.clamp(0.0, 100.0) * 10.0).round() as u32,
+                resets_at: w.resets_at.clone(),
+                duration_mins: w.window_duration_mins,
+                ..self.clone()
+            });
+        }
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
@@ -426,29 +456,19 @@ impl Snapshot {
         self.models.clear();
         self.limits.clear();
         for provider in value.providers.iter().filter(|p| p.enabled && p.installed) {
-            let account = provider
-                .auth
-                .label
-                .clone()
-                .or_else(|| provider.auth.email.clone())
-                .unwrap_or_else(|| provider.display_name.clone());
-            for window in provider
-                .usage_limits
-                .iter()
-                .flat_map(|u| u.windows.iter())
-                .take(16)
-            {
-                self.limits.push(Limit {
+            if let Some(report) = &provider.usage_limits {
+                Limit {
                     email: provider.auth.email.clone(),
+                    workspace: provider.auth.workspace_id.clone(),
                     driver: provider.driver.clone(),
-                    provider: provider.display_name.clone(),
-                    instance: provider.instance_id.clone(),
-                    account: account.chars().take(128).collect(),
-                    window: window.label.chars().take(64).collect(),
-                    used_permille: (window.used_percent.clamp(0.0, 100.0) * 10.0).round() as u32,
-                    resets_at: window.resets_at.clone(),
-                    duration_mins: window.window_duration_mins,
-                });
+                    instance: format!("{}/{}", self.environment_id.as_deref().unwrap_or("local"), provider.instance_id),
+                    account: provider.display_name.trim().chars().take(128).collect(),
+                    plan: provider.auth.label.clone(),
+                    accent_color: provider.accent_color.as_deref().map(str::trim).filter(|s| {
+                        s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                    }).map(str::to_owned),
+                    ..Default::default()
+                }.readings(report, &mut self.limits);
             }
             for model in provider.models.iter().take(256) {
                 if !model.slug.is_empty() {
@@ -463,36 +483,15 @@ impl Snapshot {
         }
         for source in &value.usage_limit_sources {
             for account in &source.accounts {
-                let provider = self
-                    .limits
-                    .iter()
-                    .find(|l| l.driver == account.driver)
-                    .map(|l| l.provider.clone())
-                    .unwrap_or_else(|| match account.driver.as_str() {
-                        "claudeAgent" | "claude" => "Claude".into(),
-                        "codex" => "Codex".into(),
-                        driver => driver.into(),
-                    });
-                for window in &account.usage_limits.windows {
-                    self.limits.push(Limit {
-                        email: account.email.clone(),
-                        driver: account.driver.clone(),
-                        provider: provider.clone(),
-                        instance: format!("{}/{}", source.id, account.id),
-                        account: account
-                            .email
-                            .as_deref()
-                            .unwrap_or(&account.id)
-                            .chars()
-                            .take(128)
-                            .collect(),
-                        window: window.label.chars().take(64).collect(),
-                        used_permille: (window.used_percent.clamp(0.0, 100.0) * 10.0).round()
-                            as u32,
-                        resets_at: window.resets_at.clone(),
-                        duration_mins: window.window_duration_mins,
-                    });
-                }
+                Limit {
+                    email: account.email.clone(),
+                    workspace: account.workspace_id.clone(),
+                    driver: account.driver.clone(),
+                    instance: format!("hub/{}/{}", source.id, account.id),
+                    account: account.email.as_deref().unwrap_or_else(|| account.id.trim_end_matches(".json")).chars().take(128).collect(),
+                    plan: account.plan.clone(),
+                    ..Default::default()
+                }.readings(&account.usage_limits, &mut self.limits);
             }
         }
     }
