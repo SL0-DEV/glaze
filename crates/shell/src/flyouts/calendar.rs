@@ -354,20 +354,8 @@ pub fn today(now: &SYSTEMTIME) -> Date {
 
 /// Converts one instant through Windows' IANA database, including DST and fractional offsets.
 pub fn zone_clock(zone: &str, utc_ms: i64, local: &SYSTEMTIME) -> Option<(String, String)> {
-    let cal = crate::widgets::time::new_calendar()?;
-    cal.ChangeTimeZone(&windows::core::HSTRING::from(zone))
-        .ok()?;
-    cal.ChangeClock(windows::core::h!("24HourClock")).ok()?;
-    cal.SetDateTime(windows::Foundation::DateTime {
-        UniversalTime: (utc_ms + 11_644_473_600_000) * 10_000,
-    })
-    .ok()?;
-    let date = Date::new(
-        cal.Year().ok()?,
-        cal.Month().ok()? as u32,
-        cal.Day().ok()? as u32,
-    )?;
-    let (hour, minute) = (cal.Hour().ok()?, cal.Minute().ok()?);
+    let stamp = crate::widgets::time::Stamp::at(utc_ms).zone(zone)?;
+    let (date, hour, minute) = (stamp.date, stamp.hour, stamp.minute);
     let offset = (date.ordinal() - today(local).ordinal()) * 1440 + i64::from(hour * 60 + minute)
         - i64::from(local.wHour * 60 + local.wMinute);
     let time = format!("{hour:02}:{minute:02}");

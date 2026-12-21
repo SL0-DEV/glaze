@@ -56,6 +56,9 @@ impl Stamp {
         }
     }
     pub fn zone(self, zone: &str) -> Option<Self> {
+        // A background caller may only have an implicit apartment owned by another
+        // thread. Keep our own reference until the calendar has been released.
+        let _apartment = glaze_desktop::desktop_wallpaper::Apartment::enter().ok()?;
         let cal = new_calendar()?;
         cal.ChangeTimeZone(&windows::core::HSTRING::from(zone))
             .ok()?;
@@ -66,11 +69,7 @@ impl Stamp {
         // Calendar's default clock can be twelve-hour; force the documented 24-hour clock.
         cal.ChangeClock(windows::core::h!("24HourClock")).ok()?;
         Some(Self {
-            date: Date {
-                year: cal.Year().ok()?,
-                month: cal.Month().ok()? as u32,
-                day: cal.Day().ok()? as u32,
-            },
+            date: Date::new(cal.Year().ok()?, cal.Month().ok()? as u32, cal.Day().ok()? as u32)?,
             hour: cal.Hour().ok()? as u32,
             minute: cal.Minute().ok()? as u32,
             second: self.second,
@@ -103,7 +102,7 @@ impl Stamp {
 /// `Calendar::new()`, avoiding `windows-core`'s static `FactoryCache` (whose forgotten raw
 /// pointer dangles if COM tears down between threads or `CoFreeUnusedLibrariesEx` unloads
 /// `Windows.Globalization.dll`).
-pub(crate) fn new_calendar() -> Option<windows::Globalization::Calendar> {
+fn new_calendar() -> Option<windows::Globalization::Calendar> {
     use windows::Win32::System::WinRT::IActivationFactory;
     use windows_core::Interface;
     let factory: IActivationFactory =
