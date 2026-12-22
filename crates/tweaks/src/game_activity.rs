@@ -32,10 +32,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, GetClassNameW, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, OBJID_WINDOW, RegisterClassW,
-    SetTimer, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    KillTimer, OBJID_WINDOW, RegisterClassW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use windows::core::w;
 
@@ -397,12 +398,18 @@ fn sample(foreground: Option<HWND>) -> Activity {
             class.as_str(),
             "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         );
+        // Overlay/tool windows (such as Transparency Board or desktop popups) never count as a
+        // fullscreen game even if they span a monitor.
+        let overlay = (GetWindowLongPtrW(foreground, GWL_EXSTYLE) as u32)
+            & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)
+            != 0;
         let mut rect = RECT::default();
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         let fullscreen = !desktop
+            && !overlay
             && pid != std::process::id()
             && IsWindowVisible(foreground).as_bool()
             && !IsIconic(foreground).as_bool()

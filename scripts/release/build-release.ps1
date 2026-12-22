@@ -33,7 +33,7 @@ $payload = Join-Path $root 'payload'
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 try {
     foreach ($file in @('glaze-core.exe','glaze-guard.exe','glaze-ctl.exe','glaze-compat.exe','glaze-shell.exe','glaze-wallpaper.exe','glaze-studio.exe',
-        'glaze-files.exe','glaze-index.exe','glaze-plugins.exe','glaze-native-host.exe','glaze-styler.exe','glaze_app_styler.dll')) {
+        'glaze-board.exe','glaze-files.exe','glaze-index.exe','glaze-plugins.exe','glaze-native-host.exe','glaze-styler.exe','glaze_app_styler.dll')) {
         Copy-Item -LiteralPath (Join-Path $From $file) -Destination $payload
     }
     # These folders are resolved by glaze-theme and glaze-widgets beside current_exe().

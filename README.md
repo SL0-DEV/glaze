@@ -305,6 +305,7 @@ Performance numbers and shipped builds come from `release`, never from `live`.
 |---|---|
 | **Ctrl+Alt+Shift+Backspace** | Panic: stop everything and restore the stock desktop and taskbar |
 | **Ctrl+Alt+Shift+W** | Widget edit mode |
+| **Ctrl+Alt+Shift+B** | Transparency Board (transparent screen overlay whiteboard) |
 | **Win** | The launcher (optional) |
 
 Settings live in `%APPDATA%\glaze\` (`config.json`, `widgets.json`, `bars.json`,

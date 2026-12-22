@@ -1560,6 +1560,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-board"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "glaze-bars",
+ "glaze-config",
+ "glaze-desktop",
+ "glaze-theme",
+ "glaze-tweaks",
+ "log",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "stillkit",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "glaze-config"
 version = "0.3.0"
 dependencies = [

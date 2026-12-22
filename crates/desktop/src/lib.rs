@@ -1,6 +1,7 @@
 //! Win32 plumbing shared by Glaze processes. Everything is event-driven,
 //! with no polling threads, so an idle Glaze costs ~0% CPU.
 
+pub mod boot_session;
 mod config_watch;
 mod control;
 mod cover;

@@ -630,6 +630,7 @@ impl Launcher {
                 .extra_order
                 .get_or_init(|| ranked(&self.extras, &self.history, &self.query));
             let extras = order.iter().map(|&i| &self.extras[i]);
+            found.extend(extras.clone().filter(|a| a.id.starts_with("glaze:")));
             found.extend(extras.clone().filter(|a| a.id.starts_with("settings:")));
             if let Some(files) = &self.indexed_files {
                 // The service has already applied filters and ranked these names. App fuzzy
@@ -776,7 +777,7 @@ impl Launcher {
 
     fn build_item_menu(&mut self, app: &App) -> Effect {
         let mut entries = Vec::new();
-        let is_setting = app.id.starts_with("settings:");
+        let is_setting = app.id.starts_with("settings:") || app.id.starts_with("glaze:");
         let is_file = app.id.starts_with("file:");
         let glyph = if !is_file {
             Icon::Apps.glyph()
@@ -1971,6 +1972,16 @@ fn file_size(bytes: u64) -> String {
 /// Route folders and the File Explorer entry to our on-demand browser only while opted in.
 /// Path classification stays on a worker: a disconnected share must not hold up the launcher.
 fn open_with_native_files(app: &App) {
+    if app.id == "glaze:transparency-board" {
+        if let Ok(executable) =
+            std::env::current_exe().map(|p| p.with_file_name("glaze-board.exe"))
+            && executable.is_file()
+            && let Err(err) = std::process::Command::new(&executable).arg("--toggle").spawn()
+        {
+            log::warn!("launching Transparency Board: {err}");
+        }
+        return;
+    }
     let enabled = glaze_config::Config::load().is_ok_and(|c| c.experimental.files_default);
     if !enabled {
         system::open(app.path.clone());
@@ -2048,7 +2059,7 @@ fn resolve_pin(
 }
 
 fn settings() -> Vec<App> {
-    super::settings_pages::PAGES
+    let mut items: Vec<App> = super::settings_pages::PAGES
         .iter()
         .map(|(name, uri, words)| App {
             id: format!("settings:{uri}"),
@@ -2058,7 +2069,25 @@ fn settings() -> Vec<App> {
             keywords: words.iter().map(|s| (*s).into()).collect(),
             packaged: false,
         })
-        .collect()
+        .collect();
+    items.push(App {
+        id: "glaze:transparency-board".into(),
+        name: "Transparency Board".into(),
+        path: "glaze:transparency-board".into(),
+        icon: None,
+        keywords: vec![
+            "whiteboard".into(),
+            "board".into(),
+            "draw".into(),
+            "diagram".into(),
+            "annotate".into(),
+            "sketch".into(),
+            "overlay".into(),
+            "transparent".into(),
+        ],
+        packaged: false,
+    });
+    items
 }
 
 #[cfg(test)]
@@ -2225,6 +2254,30 @@ mod search_tests {
         assert_eq!(results(&apps, &history, "ma")[0].name, "Mail");
         assert_eq!(results(&apps, &history, "dipcord")[0].name, "Discord");
         assert!(results(&apps, &history, "xyz").is_empty());
+    }
+
+    #[test]
+    fn transparency_board_is_searchable_without_changing_empty_query() {
+        let mut empty = Launcher::with_query(vec![app("Maps")], "");
+        empty.extras = settings();
+        assert!(
+            empty
+                .shown()
+                .iter()
+                .all(|item| item.id != "glaze:transparency-board"),
+            "empty launcher query stays unchanged"
+        );
+        for query in ["transparency board", "whiteboard", "diagram"] {
+            let mut launcher = Launcher::with_query(vec![app("Maps")], query);
+            launcher.extras = settings();
+            assert!(
+                launcher
+                    .shown()
+                    .iter()
+                    .any(|item| item.id == "glaze:transparency-board"),
+                "query {query:?} should match Transparency Board"
+            );
+        }
     }
 
     #[test]

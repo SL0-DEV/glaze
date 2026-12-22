@@ -40,7 +40,7 @@ use glaze_desktop::{DesktopHost, startup};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_BACK,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_B, VK_BACK,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
@@ -57,6 +57,7 @@ use crate::tray::{Tray, WM_RESTART_WALLPAPER};
 const MANUAL_RESTART_DELAY: Duration = Duration::from_millis(250);
 
 const PANIC_HOTKEY: i32 = 1;
+const BOARD_HOTKEY: i32 = 2;
 
 fn main() -> ExitCode {
     // `--autostart on|off|status` configures "Start with Windows" and exits (see autostart.rs).
@@ -110,7 +111,7 @@ fn run() -> Result<()> {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         bail!("Glaze is already running");
     }
-    // SAFETY: thread-level hotkey; WM_HOTKEY arrives in our message queue.
+    // SAFETY: thread-level hotkeys; WM_HOTKEY arrives in our message queue.
     unsafe {
         RegisterHotKey(
             None,
@@ -119,6 +120,18 @@ fn run() -> Result<()> {
             VK_BACK.0.into(),
         )
         .context("panic hotkey Ctrl+Alt+Shift+Backspace is taken by another app")?;
+        if let Err(err) = RegisterHotKey(
+            None,
+            BOARD_HOTKEY,
+            MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            VK_B.0.into(),
+        ) {
+            log::warn!("Transparency Board hotkey Ctrl+Alt+Shift+B unavailable: {err}");
+        }
+    }
+    // Purge any stale temporary Transparency Board snapshots left over from a previous boot.
+    if let Err(err) = glaze_desktop::boot_session::purge_stale() {
+        log::warn!("purging stale Transparency Board sessions: {err:#}");
     }
     let exe = std::env::current_exe()?;
     let wallpaper_exe = exe.with_file_name("glaze-wallpaper.exe");
@@ -307,6 +320,9 @@ fn run() -> Result<()> {
             log::warn!("{error:#}; continuing without the app styler");
             app_styler = None;
         }
+        if pumped.toggle_board {
+            tray::toggle_transparency_board();
+        }
         match pumped.signal {
             Some(Signal::Panic) => {
                 log::warn!("panic hotkey: stopping everything");
@@ -387,8 +403,11 @@ fn run() -> Result<()> {
     if panicked && let Err(e) = glaze_desktop::desktop_wallpaper::restore() {
         log::error!("putting the Windows wallpaper back: {e:#}");
     }
-    // SAFETY: unregisters the hotkey this thread registered.
-    let _ = unsafe { UnregisterHotKey(None, PANIC_HOTKEY) };
+    // SAFETY: unregisters the hotkeys this thread registered.
+    unsafe {
+        let _ = UnregisterHotKey(None, PANIC_HOTKEY);
+        let _ = UnregisterHotKey(None, BOARD_HOTKEY);
+    }
     log::info!("desktop restored");
     Ok(())
 }
@@ -431,6 +450,8 @@ enum Signal {
 struct Pumped {
     /// The most urgent request in the queue.
     signal: Option<Signal>,
+    /// Toggle Transparency Board via global hotkey (`Ctrl+Alt+Shift+B`).
+    toggle_board: bool,
     /// `config.json` changed: the theme (and its styling) may have too.
     config_changed: bool,
     /// The wallpaper wrote a new `palette.json`.
@@ -447,6 +468,10 @@ fn pump() -> Pumped {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let requested = match msg.message {
                 WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize => Signal::Panic,
+                WM_HOTKEY if msg.wParam.0 == BOARD_HOTKEY as usize => {
+                    pumped.toggle_board = true;
+                    continue;
+                }
                 WM_QUIT => Signal::Quit,
                 WM_RESTART_WALLPAPER => Signal::Restart,
                 WM_STYLE_CONFIG => {

@@ -2163,6 +2163,7 @@ impl Bars {
                     WorkspacePrevious => system::switch_desktop(Direction::Left),
                     Lock => system::power(PowerAction::Lock),
                     Explorer => system::open("explorer.exe".into()),
+                    TransparencyBoard => toggle_transparency_board(),
                     _ => {}
                 }
             }
@@ -2835,6 +2836,15 @@ pub(super) fn cycle_window_hwnd(
         (current + windows.len() - 1) % windows.len()
     };
     Some(windows[next].hwnd)
+}
+
+fn toggle_transparency_board() {
+    if let Ok(exe) = std::env::current_exe().map(|p| p.with_file_name("glaze-board.exe"))
+        && exe.is_file()
+        && let Err(err) = std::process::Command::new(&exe).arg("--toggle").spawn()
+    {
+        log::warn!("could not start Transparency Board {}: {err}", exe.display());
+    }
 }
 
 fn builtin_flyout(action: BuiltinAction) -> Option<flyouts::Kind> {

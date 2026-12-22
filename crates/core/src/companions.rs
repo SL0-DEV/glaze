@@ -28,7 +28,7 @@ use windows::Win32::{
 };
 use windows::core::{BOOL, PWSTR};
 
-const APPS: [&str; 2] = ["glaze-studio.exe", "glaze-files.exe"];
+const APPS: [&str; 3] = ["glaze-studio.exe", "glaze-files.exe", "glaze-board.exe"];
 const GRACE: Duration = Duration::from_secs(3);
 
 struct Handle(HANDLE);
@@ -365,6 +365,10 @@ mod tests {
         assert!(is_companion(
             core,
             Path::new(r"C:\glaze\glaze-files.exe")
+        ));
+        assert!(is_companion(
+            core,
+            Path::new(r"C:\glaze\glaze-board.exe")
         ));
         assert!(!is_companion(
             core,

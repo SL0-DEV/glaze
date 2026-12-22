@@ -276,6 +276,7 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Restore Windows desktop", "Ctrl Alt Shift Backspace"),
                 ("Arrange widgets", "Ctrl Alt Shift W"),
                 ("Widgets above windows", "Ctrl Alt Shift O"),
+                ("Transparency Board", "Ctrl Alt Shift B"),
             ][..],
         ),
         (
@@ -304,6 +305,24 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Back / leave typing", "Esc"),
                 ("Change slider", "← / →"),
                 ("Slider minimum / maximum", "Home / End"),
+            ][..],
+        ),
+        (
+            "Transparency Board",
+            &[
+                ("Share as PNG", "Ctrl S"),
+                ("Copy screen + board", "Ctrl C"),
+                ("Pin / click-through", "Tab"),
+                ("Tools", "0–9 / V P H L A R O D T E"),
+                ("Snap 45° / 1:1 shape", "Shift + drag"),
+                ("Convert selected shape", "C"),
+                ("Toggle shape fill", "F"),
+                ("Cycle backdrop", "B"),
+                ("Stroke width", "[ / ] / Scroll"),
+                ("New / switch board", "Ctrl N / Ctrl 1–9"),
+                ("Undo / Redo", "Ctrl Z / Ctrl Y"),
+                ("Next display", "M"),
+                ("Done (keep boards)", "Esc"),
             ][..],
         ),
         (
@@ -349,7 +368,7 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
         b,
         c,
         |b, c| {
-            for index in [0, 2, 3] {
+            for index in [0, 2, 3, 4] {
                 section(b, c, index);
             }
         },

@@ -28,12 +28,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, FindWindowExW, HICON, HMENU, HWND_MESSAGE,
-    IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
-    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    DestroyIcon, DestroyMenu, DestroyWindow, FindWindowExW, FindWindowW, HICON, HMENU,
+    HWND_MESSAGE, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MENU_ITEM_FLAGS, MF_CHECKED,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage,
+    PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU,
+    WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -49,6 +49,9 @@ pub const WM_RESTART_WALLPAPER: u32 = WM_APP + 3;
 const CLASS: PCWSTR = w!("glaze.tray");
 const ICON_ID: u32 = 1;
 const STUDIO_EXE: &str = "glaze-studio.exe";
+const BOARD_EXE: &str = "glaze-board.exe";
+const BOARD_CONTROL_CLASS: PCWSTR = w!("glaze.board.control");
+const WM_BOARD_TOGGLE: u32 = WM_APP + 1;
 
 const ID_PAUSE: usize = 1;
 const ID_STUDIO: usize = 2;
@@ -68,6 +71,7 @@ const ID_DESKTOP_MENU: usize = 15;
 const ID_CLASSIC_MENU: usize = 16;
 const ID_OVERLAY_WIDGETS: usize = 17;
 const ID_CHECK_UPDATES: usize = 18;
+const ID_TRANSPARENCY_BOARD: usize = 19;
 /// Theme `i` in the Themes submenu has id `ID_THEME + i`.
 const ID_THEME: usize = 100;
 
@@ -190,6 +194,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             update_tooltip(hwnd);
             LRESULT(0)
         }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION if wparam.0 != 0 => {
+            // PC shutdown or sign-out: remove temporary Transparency Board session files now.
+            if let Err(err) = glaze_desktop::boot_session::clear_all() {
+                log::warn!("clearing Transparency Board session on shutdown: {err:#}");
+            }
+            LRESULT(0)
+        }
         // Explorer restarted: its tray is empty again.
         _ if msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
             add_icon(hwnd);
@@ -309,6 +321,7 @@ enum Command {
     RestartWallpaper,
     EditWidgets,
     ToggleOverlay,
+    TransparencyBoard,
     ToggleTopBar,
     ToggleDock,
     SetTaskbar(TaskbarMode),
@@ -332,6 +345,7 @@ fn decode(id: usize, themes: &[String]) -> Option<Command> {
         ID_QUIT => Some(Command::Quit),
         ID_EDIT_WIDGETS => Some(Command::EditWidgets),
         ID_OVERLAY_WIDGETS => Some(Command::ToggleOverlay),
+        ID_TRANSPARENCY_BOARD => Some(Command::TransparencyBoard),
         ID_TOP_BAR => Some(Command::ToggleTopBar),
         ID_DOCK => Some(Command::ToggleDock),
         ID_TASKBAR_KEEP => Some(Command::SetTaskbar(TaskbarMode::Keep)),
@@ -423,6 +437,20 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         };
         append(menu, MF_STRING, ID_EDIT_WIDGETS, "Edit widgets");
         append(menu, MF_STRING, ID_OVERLAY_WIDGETS, "Show overlay widgets");
+        let board_flags = if std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| exe.with_file_name(BOARD_EXE).is_file())
+        {
+            MENU_ITEM_FLAGS(0)
+        } else {
+            MF_GRAYED
+        };
+        append(
+            menu,
+            MF_STRING | board_flags,
+            ID_TRANSPARENCY_BOARD,
+            "Transparency Board",
+        );
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
@@ -523,6 +551,7 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
         }
         Some(Command::EditWidgets) => toggle_widget_edit_mode(),
         Some(Command::ToggleOverlay) => toggle_overlay_widgets(),
+        Some(Command::TransparencyBoard) => toggle_transparency_board(),
         Some(Command::ToggleTopBar) => edit_bars("top", "enabled", !bars.top.enabled),
         Some(Command::ToggleDock) => edit_bars("dock", "enabled", !bars.dock.enabled),
         Some(Command::SetTaskbar(mode)) => edit_bars("taskbar", "mode", mode),
@@ -555,6 +584,32 @@ pub(crate) fn toggle_widget_edit_mode() {
 /// wParam 2 = toggle; docs/widgets.md).
 fn toggle_overlay_widgets() {
     post_to_widget_host(w!("glaze.widgets.overlay"), "overlay widgets");
+}
+
+/// Toggles Transparency Board: signals the running instance directly when open, otherwise
+/// launches the on-demand `glaze-board.exe` binary beside `glaze-core.exe`.
+pub(crate) fn toggle_transparency_board() {
+    // Fast path: if Transparency Board is already open, toggle it off without spawning a process.
+    // SAFETY: plain lookup and async post to our own control window.
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(BOARD_CONTROL_CLASS, PCWSTR::null())
+            && !hwnd.is_invalid()
+            && PostMessageW(Some(hwnd), WM_BOARD_TOGGLE, WPARAM(0), LPARAM(0)).is_ok()
+        {
+            return;
+        }
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let board = exe.with_file_name(BOARD_EXE);
+    if !board.is_file() {
+        log::warn!("{} not found; cannot open Transparency Board", board.display());
+        return;
+    }
+    if let Err(err) = Process::new(&board).arg("--toggle").spawn() {
+        log::error!("could not start {}: {err}", board.display());
+    }
 }
 
 /// Posts a registered "toggle" message (wParam 2) to the widget host's message-only window.
@@ -884,6 +939,10 @@ mod tests {
         assert_eq!(
             decode(ID_OVERLAY_WIDGETS, &themes),
             Some(Command::ToggleOverlay)
+        );
+        assert_eq!(
+            decode(ID_TRANSPARENCY_BOARD, &themes),
+            Some(Command::TransparencyBoard)
         );
         assert_eq!(decode(ID_DOCK, &themes), Some(Command::ToggleDock));
         assert_eq!(
