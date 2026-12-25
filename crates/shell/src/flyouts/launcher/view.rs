@@ -13,7 +13,7 @@ use glaze_ui::{ButtonKind, Frame, HitId, Op, Rect, Rgba, Role, Scheme, TextRole,
 use super::actions::Action;
 use super::details::Details;
 use super::item::{Art, Item, Run};
-use super::{ACTION, ACTIONS, BESIDE, CANCEL, CLEAR, HOLD, LEAVE, Launcher, Over, POWER, PRIMARY, Prompt, SETTINGS, SURE, Scope, TAB};
+use super::{ACTION, ACTIONS, APART, BESIDE, CANCEL, CLEAR, HOLD, LEAVE, Launcher, Over, POWER, PRIMARY, Prompt, SETTINGS, SURE, Scope, TAB};
 use crate::flyouts::LIST;
 use crate::flyouts::kit::{Kit, header_button};
 
@@ -470,6 +470,14 @@ impl Launcher {
             key(f, place, &alias.name);
             rest = left;
         }
+        if let Some(place) = self.marks.iter().position(|mark| item.run == Run::Clip(*mark)) {
+            let side = f.px(18.0);
+            let (badge, left) = rest.take_right(side, f.px(10.0));
+            let badge = badge.place(side, side, Align::Center, Align::Center);
+            f.fill(badge, side / 2.0, c.accent);
+            f.text_in(badge, &(place + 1).to_string(), TextRole::Caption, c.on_accent, Align::Center);
+            rest = left;
+        }
         // Files say where they are on the row, so the name gets at most two thirds of it.
         let most = if item.detail.is_empty() { rest.width() } else { rest.width() * 0.68 };
         let (width, _) = f.text_in(Rect { right: rest.left + most, ..rest }, &item.name, TextRole::Body, c.label, Align::Start);
@@ -638,7 +646,16 @@ impl Launcher {
         }
         rest.left += f.px(8.0);
         let item = self.list.items.get(self.chosen).filter(|_| self.asked.is_none());
-        if self.over.is_none() {
+        if self.over.is_none() && !self.marks.is_empty() {
+            let verb = if self.config.paste { "Paste" } else { "Copy" };
+            let several = self.marks.len() > 1;
+            if self.joins() || !several {
+                rest = hint(f, PRIMARY, rest, &format!("{verb} {}", self.marks.len()), &["Enter"], true);
+            }
+            if several {
+                rest = hint(f, APART, rest, "One per Ctrl+V", if self.joins() { &["Shift", "Enter"] } else { &["Enter"] }, false);
+            }
+        } else if self.over.is_none() {
             let verb = match (&self.asked, item) {
                 (Some(asked), _) => asked.text().map(|_| "Copy answer"),
                 (None, Some(item)) => Some(match item.verb() {

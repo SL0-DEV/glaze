@@ -22,6 +22,17 @@ pub enum Done {
     NotificationCount(Option<usize>),
     /// New notifications, the oldest first (`arrivals`).
     Arrived(Vec<notifications::Notification>),
+    /// How far pasting several clips in order is; `None` once it ended.
+    Pasting(Option<Pasting>),
+}
+
+/// The clip that Ctrl+V pastes next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pasting {
+    /// Its place, from 1.
+    pub at: usize,
+    pub of: usize,
+    pub next: String,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Watched {

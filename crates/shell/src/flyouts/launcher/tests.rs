@@ -56,6 +56,13 @@ impl Launcher {
         self.in_scope(Scope::Clipboard)
     }
 
+    pub fn marked(mut self, clips: &[usize]) -> Self {
+        for clip in clips {
+            self.mark(*clip);
+        }
+        self
+    }
+
     pub fn windows(mut self, windows: &[(&str, &str)]) -> Self {
         let open = |(i, (title, app)): (usize, &(&str, &str))| OpenWindow { hwnd: i as isize + 1, title: (*title).into(), app: (*app).into(), icon: None };
         self.windows = windows.iter().enumerate().map(|w| Rc::new(item::window(&open(w)))).collect();
@@ -303,4 +310,29 @@ fn search_timing() {
         samples.sort();
         eprintln!("{} apps, {query}: median {:?}, p95 {:?}", apps.len(), samples[50], samples[95]);
     }
+}
+
+#[test]
+fn clips_are_chosen_in_the_order_they_are_pasted() {
+    let entry = |kind: clipboard::Kind, text: &str, styled| clipboard::Entry { kind, text: text.into(), image: None, styled, at: None };
+    let clips = clipboard::History {
+        enabled: true,
+        entries: vec![
+            entry(clipboard::Kind::Text, "name", true),
+            entry(clipboard::Kind::Link, "https://a.example/?utm_source=x&id=1", false),
+            entry(clipboard::Kind::Image, "Image", false),
+            entry(clipboard::Kind::Text, "plain", false),
+        ],
+    };
+    let mut launcher = Launcher::with(vec![], "").clips(clips, Details::default()).marked(&[1, 0, 2, 0]);
+    // Choosing one again takes it out.
+    assert_eq!(launcher.marks, [1, 2]);
+    assert!(!launcher.joins(), "a picture can't join a text");
+    launcher.mark(2);
+    launcher.mark(0);
+    assert!(launcher.marks == [1, 0] && launcher.joins());
+    let names = |at: usize| launcher.actions(&launcher.list.items[at]).into_iter().map(|a| a.name).collect::<Vec<_>>();
+    assert_eq!(names(0)[1..3], ["Paste as plain text", "Leave out"]);
+    assert_eq!(names(1)[1..3], ["Paste without trackers", "Leave out"]);
+    assert_eq!(names(3)[1], "Choose several");
 }

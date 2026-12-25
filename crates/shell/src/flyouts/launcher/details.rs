@@ -79,6 +79,9 @@ fn clip(entry: &Entry) -> Details {
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         facts.push(("Length", format!("{}, {}", count(entry.text.chars().count(), "character"), count(lines, "line"))));
     }
+    if let Some((_, gone)) = super::link::cleaned(&entry.text).filter(|_| entry.kind == Kind::Link) {
+        facts.push(("Trackers", gone.join(", ")));
+    }
     let encoded = entry.image.as_deref().and_then(data_url);
     let text = encoded.is_none().then(|| entry.text.clone());
     Details { picture: None, encoded, text, facts }

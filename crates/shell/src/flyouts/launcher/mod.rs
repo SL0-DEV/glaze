@@ -17,6 +17,8 @@ mod currency;
 mod details;
 mod emoji;
 mod item;
+mod link;
+pub(crate) mod paste;
 pub(crate) mod plan;
 mod rank;
 mod view;
@@ -37,7 +39,8 @@ use glaze_bars::system;
 use glaze_ui::{HitId, Image, Rect, Scroll, TextField};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DOWN, VK_ESCAPE, VK_K, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_TAB, VK_UP,
+    GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_K, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP, VK_V,
 };
 
 pub use self::command::Command;
@@ -69,6 +72,8 @@ const SURE: HitId = 16;
 const HOLD: HitId = 17;
 const CANCEL: HitId = 18;
 const BESIDE: HitId = 19;
+/// Pastes what was chosen one after the other.
+const APART: HitId = 20;
 const TAB: HitId = 40;
 const ACTION: HitId = 100;
 
@@ -194,6 +199,8 @@ pub struct Launcher {
     /// When to ask it again: its answers grow while it still reads the drives.
     index_again: Option<Instant>,
     clips: Option<clipboard::History>,
+    /// The clips to paste together or one after the other, in that order.
+    marks: Vec<usize>,
     pins: Vec<Pinned>,
     pin_info: Vec<Option<glaze_bars::icons::Described>>,
     pinned: Vec<Rc<Item>>,
@@ -255,6 +262,7 @@ impl Launcher {
             index: None,
             index_again: None,
             clips: None,
+            marks: Vec::new(),
             pins: Vec::new(),
             pin_info: Vec::new(),
             pinned: Vec::new(),
@@ -699,6 +707,7 @@ impl Launcher {
     fn go(&mut self, scope: Scope, cx: &mut Cx) -> Effect {
         self.over = None;
         self.saved = None;
+        self.marks.clear();
         self.scope = scope;
         match scope {
             Scope::Clipboard => cx.lanes.clipboard(|lane| Reply::Clipboard(lane.read())),
@@ -906,6 +915,47 @@ impl Launcher {
         Effect::Close
     }
 
+    /// Chooses the clip at `at` as the next to paste, or takes that back.
+    fn mark(&mut self, at: usize) -> Effect {
+        match self.marks.iter().position(|mark| *mark == at) {
+            Some(place) => drop(self.marks.remove(place)),
+            None => self.marks.push(at),
+        }
+        self.notice = None;
+        Effect::Redraw
+    }
+
+    /// Whether everything chosen is text, which can go together.
+    fn joins(&self) -> bool {
+        let entries = self.clips.as_ref().map_or(&[][..], |clips| &clips.entries);
+        self.marks.iter().all(|at| entries.get(*at).is_some_and(|e| matches!(e.kind, clipboard::Kind::Text | clipboard::Kind::Link)))
+    }
+
+    /// Pastes what was chosen: together, a line each, or `apart`, the next with each Ctrl+V.
+    fn paste_marked(&mut self, apart: bool, cx: &mut Cx) -> Effect {
+        let apart = apart || !self.joins();
+        let marks = std::mem::take(&mut self.marks);
+        let to = self.config.paste.then_some(self.before);
+        if apart && marks.len() > 1 {
+            paste::start(marks, to, cx.lanes.waker.clone());
+        } else {
+            Self::paste_clips(marks, to, cx);
+        }
+        Effect::Close
+    }
+
+    /// The whole texts of `clips` as one, without their look.
+    fn paste_clips(clips: Vec<usize>, to: Option<isize>, cx: &mut Cx) {
+        cx.lanes.clipboard(move |lane| match lane.texts(&clips) {
+            Ok(texts) if actions::copy(&texts.join("\r\n")) => {
+                to.into_iter().for_each(actions::press_paste);
+                Reply::Done
+            }
+            Ok(_) => Reply::Failed("The clipboard is busy".into()),
+            Err(why) => Reply::Failed(why),
+        });
+    }
+
     fn copy(&mut self, text: &str, close: bool) -> Effect {
         let copied = actions::copy(text);
         if copied && close {
@@ -961,6 +1011,11 @@ impl Launcher {
                 }
             }
             Some(Over::Prompt(prompt)) => self.prompted(prompt, text, cx),
+            None if !self.marks.is_empty() => {
+                // SAFETY: a read-only keyboard query on the input thread.
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                self.paste_marked(shift, cx)
+            }
             None => match (&self.asked, self.list.items.get(self.chosen).cloned()) {
                 (Some(asked), _) => match asked.text().map(str::to_owned) {
                     Some(text) => self.copy(&text, true),
@@ -1069,9 +1124,16 @@ impl Panel for Launcher {
                 Some(scope) => self.go(scope, cx),
                 None => Effect::None,
             },
+            APART => self.paste_marked(true, cx),
             LIST.. => match self.list.items.get((id - LIST) as usize).cloned() {
                 Some(item) => {
                     self.chosen = (id - LIST) as usize;
+                    // Ctrl and a click choose one more; so does a click once something is chosen.
+                    // SAFETY: a read-only keyboard query on the input thread.
+                    let more = !self.marks.is_empty() || unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+                    if let (true, Run::Clip(at)) = (more, &item.run) {
+                        return self.mark(*at);
+                    }
                     self.open(&item, cx)
                 }
                 None => Effect::None,
@@ -1108,6 +1170,18 @@ impl Panel for Launcher {
     }
 
     fn chord(&mut self, key: u16, ctrl: bool, shift: bool, cx: &mut Cx) -> Option<Effect> {
+        let clip = match (&self.over, self.list.items.get(self.chosen).map(|item| &item.run)) {
+            (None, Some(Run::Clip(at))) => Some(*at),
+            _ => None,
+        };
+        if let Some(at) = clip {
+            match key {
+                // A search never begins with a space.
+                k if k == VK_SPACE.0 && (ctrl || self.query.trim().is_empty()) => return Some(self.mark(at)),
+                k if k == VK_V.0 && ctrl && shift => return self.paste_bare(at, cx),
+                _ => {}
+            }
+        }
         if !ctrl {
             // Backspace with nothing left to delete goes back too.
             let back = key == VK_BACK.0 && self.query.is_empty() && (self.over.is_some() || self.scope != Scope::All);
@@ -1167,6 +1241,10 @@ impl Panel for Launcher {
         }
         let grid = self.list.in_grid(self.chosen) && self.query.is_empty();
         match key {
+            k if k == VK_ESCAPE.0 && !self.marks.is_empty() => {
+                self.marks.clear();
+                Some(Effect::Redraw)
+            }
             k if k == VK_ESCAPE.0 && !self.query.is_empty() => Some(self.activate(CLEAR, cx)),
             k if k == VK_ESCAPE.0 && self.scope != Scope::All => Some(self.go(Scope::All, cx)),
             k if k == VK_RIGHT.0 && grid => Some(self.step(Step::Right, cx)),
@@ -1223,6 +1301,7 @@ impl Panel for Launcher {
             }
             Reply::Clipboard(clips) => {
                 self.details = None;
+                self.marks.clear();
                 self.clips = Some(clips.clone());
             }
             Reply::Apps(apps) => {
@@ -1303,8 +1382,31 @@ impl Launcher {
                 learned: self.history.learned.iter().any(|l| l.id == item.id) || self.history.recent.iter().any(|r| r.id == item.id),
                 pastes: self.config.paste,
                 link: self.links().iter().any(|l| item.id == format!("link:{}", l.name) || item.id == format!("find:{}", l.keyword)),
+                clip: match &item.run {
+                    Run::Clip(at) => self.clipped(*at),
+                    _ => None,
+                },
             },
         )
+    }
+
+    fn clipped(&self, at: usize) -> Option<actions::Clipped> {
+        let entry = self.clips.as_ref()?.entries.get(at)?;
+        Some(actions::Clipped {
+            marked: self.marks.contains(&at),
+            styled: entry.styled,
+            clean: (entry.kind == clipboard::Kind::Link).then(|| link::cleaned(&entry.text)).flatten().map(|(link, _)| link),
+        })
+    }
+
+    /// Ctrl+Shift+V: the clip's text alone, a link without its trackers.
+    fn paste_bare(&mut self, at: usize, cx: &mut Cx) -> Option<Effect> {
+        let clip = self.clipped(at)?;
+        if let Some(clean) = clip.clean {
+            return Some(self.paste(&clean));
+        }
+        Self::paste_clips(vec![at], self.config.paste.then_some(self.before), cx);
+        Some(Effect::Close)
     }
 
     fn carry(&mut self, act: Act, item: &Rc<Item>, cx: &mut Cx) -> Effect {
@@ -1319,6 +1421,9 @@ impl Launcher {
                 return Effect::Close;
             }
             Act::Copy(text) => return self.copy(&text, false),
+            Act::Paste(text) => return self.paste(&text),
+            Act::PlainClip(at) => return self.paste_bare(at, cx).unwrap_or(Effect::None),
+            Act::MarkClip(at) => return self.mark(at),
             Act::CopyClip(at) => {
                 cx.lanes.clipboard(move |lane| lane.paste(at).map_or_else(Reply::Failed, |()| Reply::Done));
                 self.notice = Some("Copied".into());
@@ -1408,6 +1513,11 @@ pub fn command(id: &str) -> Option<Command> {
 /// Every command this PC can run: its id, its name and its icon.
 pub fn commands() -> impl Iterator<Item = (&'static str, &'static str, glaze_ui::icons::Icon)> {
     command::TABLE.iter().filter(|c| c.0.available()).map(|c| (c.1, c.2, c.4))
+}
+
+/// The beginning of a longer text, on one line.
+pub fn first_words(text: &str) -> String {
+    item::one_line(text)
 }
 
 pub fn set_dark(dark: bool) {

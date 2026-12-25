@@ -1043,6 +1043,11 @@ impl Flyouts {
                     self.index_due = Some(Instant::now() + Duration::from_secs(3))
                 }
                 Msg::Flyout(Done::Arrived(notes)) => self.arrived(ui, bars, notes),
+                Msg::Flyout(Done::Pasting(pasting)) => {
+                    if let Some(monitor) = monitor_at(None) {
+                        self.toasts.pasting(ui, &self.look, pasting, &monitor);
+                    }
+                }
                 Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
@@ -1958,7 +1963,7 @@ impl Flyouts {
         let key = msg.wParam.0 as u16;
         let (ctrl, shift) = (down(VK_CONTROL.0), down(VK_SHIFT.0));
         let held = msg.lParam.0 & (1 << 30) != 0;
-        if down(VK_MENU.0) || !(ctrl || key == VK_BACK.0) {
+        if down(VK_MENU.0) || !(ctrl || [VK_BACK.0, VK_SPACE.0].contains(&key)) {
             return false;
         }
         if held {

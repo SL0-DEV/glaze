@@ -110,7 +110,7 @@ fn notifications() -> NotificationList {
 }
 
 fn clip(kind: ClipKind, text: &str) -> ClipEntry {
-    ClipEntry { kind, text: text.into(), image: None, at: None }
+    ClipEntry { kind, text: text.into(), image: None, styled: false, at: None }
 }
 
 /// Two days of changing weather and four calmer ones.
@@ -476,6 +476,27 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                     "Air scatters blue light far more than red, because blue has a shorter wavelength. Blue reaches your eyes from every part of the sky, so the whole sky looks blue.\n\nAt sunset the light crosses much more air. Most of the blue is scattered away before it reaches you, and the reds and oranges are left.",
                 )),
             )))),
+        ),
+        (
+            "launcher-clipboard-several",
+            Box::new(
+                Launcher::with(vec![], "").typed_in(field.clone()).clips(
+                    ClipHistory {
+                        enabled: true,
+                        entries: vec![
+                            clip(ClipKind::Link, "https://www.example.com/tickets?day=2&utm_source=mail&fbclid=9"),
+                            clip(ClipKind::Text, "Order 4711"),
+                            clip(ClipKind::Text, "12 Harbour Street"),
+                            clip(ClipKind::Text, "Alex Morgan"),
+                        ],
+                    },
+                    launcher::Details {
+                        text: Some("https://www.example.com/tickets?day=2&utm_source=mail&fbclid=9".into()),
+                        facts: vec![("Copied", "Today at 14:05".into()), ("Trackers", "utm_source, fbclid".into())],
+                        ..Default::default()
+                    },
+                ).marked(&[3, 2, 1]),
+            ),
         ),
         ("launcher-emoji", Box::new(Launcher::with(vec![], "").in_scope(Scope::Emoji))),
         ("launcher-themes", Box::new(Launcher::with(vec![], "").in_scope(Scope::Themes))),

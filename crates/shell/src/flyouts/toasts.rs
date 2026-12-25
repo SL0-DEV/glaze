@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glaze_bars::flyouts::arrivals::Arrivals;
+use glaze_bars::flyouts::Pasting;
 use glaze_bars::flyouts::notifications::Notification;
 use glaze_bars::system;
 use glaze_bars::wake::Waker;
@@ -27,12 +28,15 @@ const STARTS: Duration = Duration::from_secs(30);
 /// The id of a plan's card. Windows counts its own from 1.
 const PLAN: u32 = u32::MAX;
 const LIMIT: u32 = u32::MAX - 1;
+/// Counts along while several clips are pasted in order.
+const PASTE: u32 = u32::MAX - 2;
 
 /// What a click on one of Glaze's own notifications opens, and its icon.
 pub(crate) fn own(id: u32) -> Option<(super::Kind, Icon)> {
     match id {
         PLAN => Some((super::Kind::Calendar, Icon::Calendar)),
         LIMIT => Some((super::Kind::Limits, Icon::Sparkles)),
+        PASTE => Some((super::Kind::Launcher, Icon::Clipboard)),
         _ => None,
     }
 }
@@ -103,6 +107,22 @@ impl Toasts {
         let clock = crate::widgets::time::display_event_time(&event.time);
         let body = if minutes == 0 { format!("Now · {clock}") } else { format!("In {minutes} min · {clock}") };
         self.show(ui, look, note(PLAN, "Calendar", event.title.clone(), body), if minutes == 0 { STARTS } else { STAYS }, monitor);
+    }
+
+    /// Counts along while clips are pasted in order, and goes when that ends. Closing it ends it.
+    pub fn pasting(&mut self, ui: &mut Ui, look: &Look, pasting: Option<Pasting>, monitor: &Monitor) {
+        let Some(Pasting { at, of, next }) = pasting else {
+            self.cards.retain(|card| card.note.id != PASTE);
+            return self.place(ui, look, monitor);
+        };
+        let note = note(PASTE, "Clipboard", format!("Ctrl+V pastes {at} of {of}"), super::launcher::first_words(&next));
+        // The same card from one to the next: it neither fades nor moves.
+        if let Some(card) = self.cards.iter_mut().find(|card| card.note.id == PASTE) {
+            card.note = note;
+            return self.place(ui, look, monitor);
+        }
+        // `paste.rs` ends it.
+        self.show(ui, look, note, Duration::from_secs(60 * 60), monitor);
     }
 
     pub fn say(&mut self, ui: &mut Ui, look: &Look, note: Notification, monitor: &Monitor) {
@@ -185,7 +205,7 @@ impl Toasts {
                         if let Some(aumid) = &card.note.aumid {
                             system::open(format!("shell:AppsFolder\\{aumid}"));
                         }
-                        if let Some((kind, _)) = own(card.note.id) {
+                        if let Some((kind, _)) = own(card.note.id).filter(|_| card.note.id != PASTE) {
                             let work = monitor.work;
                             let corner = Rect::new((work.x + work.width) as f32 - 1.0, work.y as f32 - 1.0, 1.0, 1.0);
                             super::open(kind, corner, monitor);
@@ -198,6 +218,9 @@ impl Toasts {
                 };
                 if done {
                     let card = self.cards.remove(at);
+                    if card.note.id == PASTE {
+                        super::launcher::paste::stop();
+                    }
                     if let Some(arrivals) = self.arrivals.as_ref().filter(|_| own(card.note.id).is_none()) {
                         arrivals.dismiss(card.note.id);
                     }

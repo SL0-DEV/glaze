@@ -15,7 +15,12 @@ pub enum Act {
     Admin(String),
     Location(String),
     Copy(String),
+    Paste(String),
     CopyClip(usize),
+    /// Pastes a clip's text without its look.
+    PlainClip(usize),
+    /// Chooses a clip as the next of several, or takes that back.
+    MarkClip(usize),
     DeleteClip(usize),
     /// Keeps a clip as a snippet.
     SaveClip(usize),
@@ -51,6 +56,16 @@ pub struct Known<'a> {
     pub pastes: bool,
     /// It is one of the links.
     pub link: bool,
+    pub clip: Option<Clipped>,
+}
+
+/// What the launcher knows about a clip.
+#[derive(Default)]
+pub struct Clipped {
+    pub marked: bool,
+    pub styled: bool,
+    /// A link without its trackers.
+    pub clean: Option<String>,
 }
 
 /// What can be done with `item`, the first being what Enter does.
@@ -91,6 +106,13 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
             add("End the app", Icon::Power, "", Act::ForceQuit(*window));
         }
         Run::Clip(at) => {
+            let clip = known.clip.as_ref();
+            if let Some(clean) = clip.and_then(|clip| clip.clean.clone()) {
+                add(if known.pastes { "Paste without trackers" } else { "Copy without trackers" }, Icon::Globe, "Ctrl Shift V", Act::Paste(clean));
+            } else if clip.is_some_and(|clip| clip.styled) {
+                add(if known.pastes { "Paste as plain text" } else { "Copy as plain text" }, Icon::File, "Ctrl Shift V", Act::PlainClip(*at));
+            }
+            add(if clip.is_some_and(|clip| clip.marked) { "Leave out" } else { "Choose several" }, Icon::Check, "Space", Act::MarkClip(*at));
             if known.pastes {
                 add("Copy", Icon::Copy, "", Act::CopyClip(*at));
             }

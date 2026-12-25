@@ -63,7 +63,12 @@ With an [assistant](assistant.md) on, a question that ends in **?** offers to as
 ## Lists of its own
 
 - **Clipboard** is Windows' own history (Win+V), with the whole text or picture beside it. Enter
-  pastes into the window you came from (`launcher.paste`; off, it only copies).
+  pastes into the window you came from (`launcher.paste`; off, it only copies). Ctrl+Shift+V pastes
+  plain text, and a link without the parts that only follow you around (`utm_…`, `fbclid`, `si`).
+  - **Several at once:** Space (Ctrl+Space while you search) or Ctrl+click numbers entries in the
+    order you choose them. Enter pastes them together, one per line; Shift+Enter hands them out one
+    per Ctrl+V, for forms. A card shows what comes next; closing it, copying something else or five
+    minutes end it, and Ctrl+V is an ordinary paste again.
 - **Files** searches Glaze's index, with a preview, size and dates beside the list.
 - **Windows** switches to an open window; its actions close, minimize or end it.
 - **Emoji** has Unicode's whole set, by name and search word.
