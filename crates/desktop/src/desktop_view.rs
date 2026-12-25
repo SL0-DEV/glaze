@@ -14,8 +14,8 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{HWND, POINT, PROPERTYKEY};
+use anyhow::{Context, Result, bail, ensure};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, PROPERTYKEY, WPARAM};
 use windows::Win32::Storage::EnhancedStorage::{
     PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size,
 };
@@ -28,23 +28,24 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_Desktop, FVM_ICON, FWF_NOICONS, IContextMenu,
     IFolderView2, ILFindLastID, IShellBrowser, IShellView, IShellWindows, KF_FLAG_DEFAULT,
-    _SVSIF, SHCNE_CREATE, SHCNE_ID, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
+    SHCNE_CREATE, SHCNE_ID, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
     SHParseDisplayName, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
-    SVGIO_ALLVIEW, SVGIO_BACKGROUND, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE,
+    SVGIO_ALLVIEW, SVGIO_BACKGROUND, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE,
     SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetDesktopWindow, SW_SHOWNORMAL,
+    CreatePopupMenu, DestroyMenu, FindWindowExW, GetDesktopWindow, GetShellWindow, SW_SHOWNORMAL, SendMessageW,
+    SetForegroundWindow,
 };
-use windows::core::{HSTRING, Interface, PCSTR, PCWSTR};
+use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, w};
 
 use crate::Rect;
 
 /// `CSIDL_DESKTOP`: "the desktop" for `FindWindowSW`.
-const CSIDL_DESKTOP: i32 = 0;
+pub const CSIDL_DESKTOP: i32 = 0;
 
 /// A `VT_I4` variant.
-fn variant_i4(value: i32) -> VARIANT {
+pub fn variant_i4(value: i32) -> VARIANT {
     let inner = VARIANT_0_0 {
         vt: VT_I4,
         wReserved1: 0,
@@ -332,27 +333,42 @@ impl DesktopView {
         let (base, extension) = item.name();
         let name = unique_name(base, extension, |n| desktop.join(n).exists());
         let path = desktop.join(name);
-        let event = match item {
-            NewItem::Folder => {
-                std::fs::create_dir(&path)?;
-                SHCNE_MKDIR
-            }
-            NewItem::TextDocument => {
-                std::fs::File::create_new(&path)?;
-                SHCNE_CREATE
-            }
-        };
-        self.show_new(&path, event, SVSI_EDIT)
+        match item {
+            NewItem::Folder => std::fs::create_dir(&path)?,
+            NewItem::TextDocument => drop(std::fs::File::create_new(&path)?),
+        }
+        self.name(&path)
+    }
+
+    /// Selects something just made on the desktop, its name open for typing. The keys go to the
+    /// window in front, so that has to be the desktop: for a caller that may bring one there.
+    pub fn name(&self, path: &Path) -> Result<()> {
+        /// `LVM_GETNEXTITEM` and `LVM_EDITLABELW` take and give plain numbers, so another
+        /// process may send them; -1 and `LVNI_FOCUSED | LVNI_SELECTED` ask for the chosen icon.
+        const NEXT_ITEM: u32 = 0x100C;
+        const EDIT_LABEL: u32 = 0x1076;
+        // SAFETY: a request about Windows' own window; without the right to it nothing happens.
+        let _ = unsafe { SetForegroundWindow(GetShellWindow()) };
+        self.show_new(path, if path.is_dir() { SHCNE_MKDIR } else { SHCNE_CREATE })?;
+        // On Windows 11 `SVSI_EDIT` opens nothing and `IFolderView2::DoRename` fails here.
+        // SAFETY: messages without pointers to the desktop's own list.
+        unsafe {
+            let list = FindWindowExW(Some(self.window()?), None, w!("SysListView32"), PCWSTR::null())?;
+            let ask = |message, item: isize, what| SendMessageW(list, message, Some(WPARAM(item as usize)), Some(LPARAM(what))).0;
+            let chosen = ask(NEXT_ITEM, -1, 3);
+            ensure!(chosen >= 0 && ask(EDIT_LABEL, chosen, 0) != 0, "the new item's name didn't open");
+        }
+        Ok(())
     }
 
     /// Makes a new file of the picture, text or link on the clipboard and selects it.
     pub fn paste_as_file(&self) -> Result<()> {
         let path = crate::clipboard_file::Copied::read()?.save(&desktop_folder()?)?;
-        self.show_new(&path, SHCNE_CREATE, SVSI_SELECT)
+        self.show_new(&path, SHCNE_CREATE)
     }
 
-    /// Tells the desktop of a new item and selects it; with `SVSI_EDIT` its name can be typed.
-    fn show_new(&self, path: &Path, event: SHCNE_ID, how: _SVSIF) -> Result<()> {
+    /// Tells the desktop of a new item and selects it.
+    fn show_new(&self, path: &Path, event: SHCNE_ID) -> Result<()> {
         let wide = HSTRING::from(path.as_os_str());
         // SAFETY: `wide` is a NUL-terminated path that outlives the calls; the flush makes the
         // view learn of the item before we select it. The ID list is freed after use.
@@ -366,7 +382,6 @@ impl DesktopView {
             let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
             SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut id, 0, None)?;
             let flags = [
-                how,
                 SVSI_SELECT,
                 SVSI_ENSUREVISIBLE,
                 SVSI_FOCUSED,

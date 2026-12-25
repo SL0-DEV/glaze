@@ -10,6 +10,8 @@
 //! that process has ended meanwhile. The UI thread never waits: an extension that hangs longer
 //! than [`HANG`] leaves the menu without extensions, and its process is ended.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use glaze_bars::outside::{self, Outside};
+use glaze_desktop::desktop_view::DesktopView;
 use glaze_ui::Image;
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -318,11 +321,56 @@ fn command(items: &[ShellItem], id: u32, label: &str, verb: &str) -> Option<u32>
     })
 }
 
+/// The commands of Windows' New menu: the submenu that has "Folder".
+fn makers(items: &[ShellItem]) -> Vec<u32> {
+    let folder = |item: &ShellItem| matches!(item, ShellItem::Action { verb, .. } if verb.eq_ignore_ascii_case("newfolder"));
+    items
+        .iter()
+        .filter_map(|item| match item {
+            ShellItem::Submenu { items, .. } if items.iter().any(folder) => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| if let ShellItem::Action { id, .. } = item { Some(*id) } else { None })
+        .collect()
+}
+
+/// Everything on the desktop, to tell what a command added.
+fn on_desktop() -> Result<HashSet<PathBuf>> {
+    let entries = std::fs::read_dir(glaze_desktop::desktop_view::desktop_folder()?)?;
+    Ok(entries.flatten().map(|entry| entry.path()).collect())
+}
+
+/// Runs `make` and opens the name of what it put on the desktop, as Explorer does; a shortcut's
+/// name is asked for by Windows' own window.
+fn make_and_name(make: impl FnOnce() -> Result<()>) -> Result<()> {
+    let before = on_desktop()?;
+    make()?;
+    // Some kinds are made by a program that takes a moment.
+    for _ in 0..20 {
+        if let Some(new) = on_desktop()?.difference(&before).next() {
+            let asked = new.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            return if asked { Ok(()) } else { DesktopView::open()?.name(new) };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// A built `IContextMenu` and the `HMENU` it filled.
 struct Built {
     generation: u64,
     menu: IContextMenu,
     hmenu: HMENU,
+    /// See [`makers`].
+    makers: Vec<u32>,
+}
+
+impl Built {
+    fn run(&self, id: u32, at: (i32, i32)) -> Result<()> {
+        let run = || invoke(&self.menu, id, at);
+        if self.makers.contains(&id) { make_and_name(run) } else { run() }
+    }
 }
 
 impl Drop for Built {
@@ -357,10 +405,10 @@ pub fn serve() {
             }
             Ok(Job::Invoke { generation, id, label, verb, at }) => {
                 let ran = match built.iter().find(|b| b.generation == generation) {
-                    Some(built) => invoke(&built.menu, id, at),
+                    Some(built) => built.run(id, at),
                     None => build(generation, 16).and_then(|(built, items)| {
                         let id = command(&items, id, &label, &verb).context("it is no longer there")?;
-                        invoke(&built.menu, id, at)
+                        built.run(id, at)
                     }),
                 };
                 if let Err(e) = ran {
@@ -382,10 +430,11 @@ fn build(generation: u64, icon: i32) -> Result<(Built, Vec<ShellItem>)> {
             .CreateViewObject(GetDesktopWindow())
             .context("the desktop's background menu")?;
         let hmenu = CreatePopupMenu()?;
-        let built = Built {
+        let mut built = Built {
             generation,
             menu: menu.clone(),
             hmenu,
+            makers: Vec::new(),
         };
         menu.QueryContextMenu(hmenu, 0, FIRST, LAST, CMF_NORMAL)
             .ok()?;
@@ -396,6 +445,7 @@ fn build(generation: u64, icon: i32) -> Result<(Built, Vec<ShellItem>)> {
             icon,
         };
         let items = walker.walk(hmenu, 0);
+        built.makers = makers(&items);
         Ok((built, items))
     }
 }
@@ -1057,6 +1107,7 @@ mod tests {
         assert_eq!(command(&menu(7), 3, &label, &verb), Some(9), "its new number");
         assert_eq!(command(&menu(2), 3, &label, &verb), Some(4), "3 is another one now");
         assert_eq!(command(&menu(1), 1, "Undo Rename", "undo"), None, "never a different one");
+        assert_eq!(makers(&menu(1)), [2, 3], "what New makes gets its name typed");
     }
 
     #[test]

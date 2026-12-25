@@ -25,6 +25,8 @@ use crate::appbars::{AppBars, Rect};
 const MOVED: usize = 1;
 /// A program with an app bar has ended.
 const GONE: u32 = WM_APP + 1;
+/// The desktop is up: its thread, which this window shares, enters it in Windows' list.
+const LIST: u32 = WM_APP + 2;
 
 thread_local! {
     static BARS: RefCell<AppBars> = RefCell::default();
@@ -70,6 +72,12 @@ pub fn create() -> Result<HWND> {
     }
 }
 
+/// Has the desktop's thread enter it in Windows' list of shell windows.
+pub fn list_desktop(tray: isize) {
+    // SAFETY: a post to our own window.
+    let _ = unsafe { PostMessageW(Some(HWND(tray as *mut c_void)), LIST, WPARAM(0), LPARAM(0)) };
+}
+
 /// Asks every program to add its tray icons and reserve its bands, as after Explorer's start.
 pub fn announce() {
     // SAFETY: a broadcast that waits for nobody.
@@ -108,6 +116,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         }
         GONE => {
             forget_dead();
+            LRESULT(0)
+        }
+        LIST => {
+            crate::desktop::enter_in_list();
             LRESULT(0)
         }
         WM_ENDSESSION if wparam.0 != 0 => {

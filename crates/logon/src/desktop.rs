@@ -3,17 +3,23 @@
 
 #![allow(non_snake_case)]
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::mpsc::Sender;
 
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Controls::{LV_MAX_WORKAREAS, LVA_SNAPTOGRID, LVM_ARRANGE, LVM_SETWORKAREAS};
+use windows::Win32::UI::Shell::{IShellBrowser, IShellWindows, SID_STopLevelBrowser, SWC_DESKTOP, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface, w};
+use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface, w};
+
+use glaze_desktop::desktop_view::{CSIDL_DESKTOP, variant_i4};
 
 use crate::appbars::Rect;
 use crate::tray;
@@ -62,9 +68,73 @@ impl IDeskTray_Impl for DeskTray_Impl {
     }
 }
 
-/// Makes the taskbar's window and the desktop on this thread, says so through `made`, and runs
-/// both until the desktop ends.
-pub fn run(made: &Sender<Result<()>>) {
+/// The desktop's entry in Windows' list of shell windows: whoever finds it there asks it for the
+/// desktop's browser, and that one for the icons.
+#[implement(IDispatch, IServiceProvider)]
+struct Listed(IShellBrowser);
+
+impl IServiceProvider_Impl for Listed_Impl {
+    fn QueryService(&self, service: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> windows::core::Result<()> {
+        // SAFETY: the caller's GUIDs and out value, checked by the interfaces they are passed to.
+        unsafe {
+            if *service == SID_STopLevelBrowser {
+                return self.0.query(iid, out).ok();
+            }
+            let services: IServiceProvider = self.0.cast()?;
+            (Interface::vtable(&services).QueryService)(services.as_raw(), service, iid, out).ok()
+        }
+    }
+}
+
+/// Only its presence matters: the list takes nothing but an `IDispatch`.
+impl IDispatch_Impl for Listed_Impl {
+    fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        Ok(0)
+    }
+    fn GetTypeInfo(&self, _: u32, _: u32) -> windows::core::Result<ITypeInfo> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> windows::core::Result<()> {
+        Err(DISP_E_UNKNOWNNAME.into())
+    }
+    fn Invoke(&self, _: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> windows::core::Result<()> {
+        Err(DISP_E_MEMBERNOTFOUND.into())
+    }
+}
+
+thread_local! {
+    /// What `SHCreateDesktop` gave this thread. It passes for a handle, but is Windows' desktop
+    /// object itself: each of its tables starts with `QueryInterface` (public symbols of Windows
+    /// 11 builds 26100 and 26300).
+    static DESKTOP: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Enters the desktop in Windows' list of shell windows, as Explorer does. Glaze's desktop menu
+/// finds the icons through it, and installers start programs without their own admin rights.
+/// On the desktop's thread, once it runs: this process then serves the list itself.
+pub fn enter_in_list() {
+    let enter = || -> Result<()> {
+        // SAFETY: the object above, alive as long as its thread; borrowed, so not released here.
+        unsafe {
+            let desktop = DESKTOP.get();
+            let desktop = IUnknown::from_raw_borrowed(&desktop).context("no desktop on this thread")?;
+            let browser: IShellBrowser = desktop.cast().context("the desktop's browser")?;
+            let list: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+            let entry: IDispatch = Listed(browser).into();
+            let cookie = list.Register(&entry, GetShellWindow().0 as i32, SWC_DESKTOP)?;
+            // Without its place nobody finds it.
+            list.OnNavigate(cookie, &variant_i4(CSIDL_DESKTOP))?;
+        }
+        Ok(())
+    };
+    if let Err(error) = enter() {
+        log::warn!("entering the desktop in the list of shell windows: {error:#}");
+    }
+}
+
+/// Makes the taskbar's window and the desktop on this thread, says so through `made` with that
+/// window, and runs both until the desktop ends.
+pub fn run(made: &Sender<Result<isize>>) {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Loop = unsafe extern "system" fn(*mut c_void) -> i32;
     let create = || -> Result<_> {
@@ -80,13 +150,14 @@ pub fn run(made: &Sender<Result<()>>) {
             let desk: IDeskTray = DeskTray(taskbar).into();
             let desktop = create(desk.into_raw());
             ensure!(!desktop.is_null(), "Windows made no desktop");
+            DESKTOP.set(desktop);
             ensure!(!GetShellWindow().is_invalid(), "Windows made a desktop without a shell window");
-            Ok((run, desktop))
+            Ok((run, desktop, taskbar.0 as isize))
         }
     };
     match create() {
-        Ok((run, desktop)) => {
-            let _ = made.send(Ok(()));
+        Ok((run, desktop, taskbar)) => {
+            let _ = made.send(Ok(taskbar));
             // SAFETY: the desktop made above, on its own thread.
             unsafe { run(desktop) };
             log::error!("the desktop ended by itself");

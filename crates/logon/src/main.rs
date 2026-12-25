@@ -50,9 +50,10 @@ fn host(store_apps: bool) -> Result<()> {
     desktop::hide_minimized();
     let (made, is_made) = channel();
     let icons = std::thread::Builder::new().name("desktop".into()).spawn(move || desktop::run(&made))?;
-    is_made.recv_timeout(Duration::from_secs(10)).context("the desktop didn't start")??;
+    let taskbar = is_made.recv_timeout(Duration::from_secs(10)).context("the desktop didn't start")??;
     desktop::announce();
     desktop::show();
+    tray::list_desktop(taskbar);
     desktop::watch_files();
     if store_apps {
         no_widgets_ahead();

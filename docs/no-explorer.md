@@ -45,6 +45,10 @@ screens instead of the 83 MB here, because the card's driver comes with it.
 These don't work: Windows' widgets board, the layout picker of Win+Z, startup entries of Store apps,
 and one-time setup steps that an installer leaves for an administrator (`HKLM\…\RunOnce`).
 
+The desktop is entered in Windows' list of shell windows, as Explorer does it. The desktop menu's View,
+Sort, New and Paste reach the icons through that entry, and so do installers that start a program
+without their own admin rights at the end.
+
 ## The ways back
 
 - **This time only:** hold **Shift** while signing in, for the first seconds after the password. Quitting
