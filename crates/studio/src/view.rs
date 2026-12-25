@@ -463,7 +463,7 @@ struct Group {
 
 const SETTINGS: [Group; 7] = [
     Group { name: "General", short: "General", glyph: glyph::SLIDERS, pages: &[(Page::General, "General"), (Page::Time, "Time & calendar")] },
-    Group { name: "Desktop", short: "Desktop", glyph: glyph::DESKTOP, pages: &[(Page::DesktopMenu, "Right-click menu"), (Page::Extras, "Extras")] },
+    Group { name: "Desktop", short: "Desktop", glyph: glyph::DESKTOP, pages: &[(Page::DesktopMenu, "Right-click menu"), (Page::Arrange, "Moving windows"), (Page::Extras, "Extras")] },
     Group { name: "Apps", short: "Apps", glyph: glyph::WIDGETS, pages: &[(Page::Replace, "In place of Windows"), (Page::Files, "Files & search"), (Page::Capture, "Capture")] },
     Group { name: "Performance", short: "Performance", glyph: glyph::GAUGE, pages: &[(Page::Performance, "Performance")] },
     Group { name: "AI & agents", short: "AI & agents", glyph: glyph::SHADER, pages: &[(Page::Assistant, "AI & agents")] },
@@ -1151,6 +1151,7 @@ mod layout_tests {
                     (Page::Widgets, "widgets"),
                     (Page::Widget, "widget"),
                     (Page::DesktopMenu, "desktop-menu"),
+                    (Page::Arrange, "arrange"),
                     (Page::Connections, "connections"),
                 ] {
                     let mut app = crate::goldens::window_app(dark, &ui, size);

@@ -1,8 +1,9 @@
-//! Where windows go on the screen: a part of it, the next display, or where one was let go. The
-//! launcher's commands and a preview that is dragged out of the dock put them there.
+//! Where windows go on the screen: a part of it, a zone of one's own, the next display, or where
+//! one was let go. The launcher's commands, the Windows key with the arrows, a preview that is
+//! dragged out of the dock and a window that is dragged itself put them there.
 
 use glaze_desktop::{Monitor, Rect};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -28,7 +29,79 @@ pub enum Place {
     Center,
 }
 
+/// The arrow keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The room left around windows, in px at 100 %, and the zones, as the person set them.
+pub fn chosen() -> glaze_config::ArrangeConfig {
+    glaze_config::Config::load().map(|c| c.arrange).unwrap_or_default()
+}
+
 impl Place {
+    const ALL: [Self; 16] = [
+        Self::LeftHalf,
+        Self::RightHalf,
+        Self::TopHalf,
+        Self::BottomHalf,
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+        Self::FirstThird,
+        Self::CenterThird,
+        Self::LastThird,
+        Self::FirstTwoThirds,
+        Self::LastTwoThirds,
+        Self::Full,
+        Self::AlmostFull,
+        Self::Center,
+    ];
+
+    /// Where an arrow takes a window from `from`; none is anywhere else. The same arrow again
+    /// goes through the widths of that side, another one to its corners and to the other side.
+    pub fn after(from: Option<Self>, arrow: Arrow) -> Self {
+        use Arrow::*;
+        use Place::*;
+        match (arrow, from) {
+            (Left, Some(LeftHalf | CenterThird)) => FirstThird,
+            (Left, Some(FirstThird)) => FirstTwoThirds,
+            (Left, Some(LastThird)) | (Right, Some(FirstThird)) => CenterThird,
+            (Left, Some(TopHalf | TopRight)) | (Up, Some(LeftHalf | FirstThird | FirstTwoThirds)) => TopLeft,
+            (Left, Some(BottomHalf | BottomRight)) | (Down, Some(LeftHalf | FirstThird | FirstTwoThirds)) => BottomLeft,
+            (Left, _) | (Down, Some(TopLeft)) | (Up, Some(BottomLeft)) => LeftHalf,
+            (Right, Some(RightHalf | CenterThird)) => LastThird,
+            (Right, Some(LastThird)) => LastTwoThirds,
+            (Right, Some(TopHalf | TopLeft)) | (Up, Some(RightHalf | LastThird | LastTwoThirds)) => TopRight,
+            (Right, Some(BottomHalf | BottomLeft)) | (Down, Some(RightHalf | LastThird | LastTwoThirds)) => BottomRight,
+            (Right, _) | (Down, Some(TopRight)) | (Up, Some(BottomRight)) => RightHalf,
+            (Up, Some(Center)) => AlmostFull,
+            (Up, Some(Full | TopLeft | TopRight | BottomHalf)) => TopHalf,
+            (Up, _) => Full,
+            (Down, Some(Center | TopHalf | BottomLeft | BottomRight)) => BottomHalf,
+            (Down, _) => Center,
+        }
+    }
+
+    /// Where `window` is on `display`, if that is one of these.
+    pub fn of(window: HWND, display: &Monitor) -> Option<Self> {
+        // SAFETY: a read-only query; a stale handle isn't maximized.
+        if unsafe { IsZoomed(window) }.as_bool() {
+            return Some(Self::Full);
+        }
+        let shape = Shape::of(window)?;
+        let (seen, gap, least) = (shape.seen, chosen().gap, shape.least(window, display));
+        let near = |a: Rect, b: Rect| {
+            [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height].iter().all(|d| d.abs() <= 3)
+        };
+        let size = (seen.width, seen.height);
+        Self::ALL.into_iter().find(|p| near(p.landing(size, display).area(display, gap, least), seen))
+    }
     /// Left, top, width and height, in fractions of the screen.
     pub fn area(self) -> [f32; 4] {
         const THIRD: f32 = 1.0 / 3.0;
@@ -53,18 +126,20 @@ impl Place {
     }
 
     /// Where a window that is `size` large goes in `work`. Only its place changes for Center.
-    fn target(self, work: Rect, size: (i32, i32)) -> Rect {
-        if self == Self::Center {
-            return centered(work, size);
+    fn target(self, work: Rect, size: (i32, i32), gap: i32) -> Rect {
+        match self {
+            Self::Center => centered(work, size),
+            // Maximized, a window leaves no room.
+            Self::Full | Self::AlmostFull => part(work, self.area(), 0),
+            _ => part(work, self.area(), gap),
         }
-        let [x, y, width, height] = self.area();
-        let at = |start: i32, span: i32, part: f32| start + (span as f32 * part).round() as i32;
-        let (left, top) = (at(work.x, work.width, x), at(work.y, work.height, y));
-        Rect {
-            x: left,
-            y: top,
-            width: at(work.x, work.width, x + width) - left,
-            height: at(work.y, work.height, y + height) - top,
+    }
+
+    /// This place for a window that is `size` large on `display`.
+    pub fn landing(self, size: (i32, i32), display: &Monitor) -> Landing {
+        match self {
+            Self::Center => Landing::Here(centered(display.work, size)),
+            place => Landing::Part(place),
         }
     }
 
@@ -87,8 +162,39 @@ impl Place {
             let _ = unsafe { ShowWindowAsync(window, SW_MAXIMIZE) };
             return;
         }
-        shape.go(window, self.target(display.work, size));
+        self.landing(size, display).put(window, display);
     }
+}
+
+/// The part `area` of `work`, `gap` away from its edges and from the parts beside it.
+fn part(work: Rect, area: [f32; 4], gap: i32) -> Rect {
+    let [x, y, width, height] = area;
+    // Both ends of a side: halves of the gap where another part begins.
+    let side = |start: i32, span: i32, from: f32, to: f32| {
+        let at = |share: f32| (span as f32 * share).round() as i32;
+        let (from, to) = (at(from), at(to));
+        let from = from + if from <= 1 { gap } else { gap / 2 };
+        let to = to - if to >= span - 1 { gap } else { gap - gap / 2 };
+        (start + from, (to - from).max(1))
+    };
+    let (x, width) = side(work.x, work.width, x, x + width);
+    let (y, height) = side(work.y, work.height, y, y + height);
+    Rect { x, y, width, height }
+}
+
+/// `to` at least as large as `least`, and then still whole on the screen.
+fn fit(to: Rect, least: (i32, i32), work: Rect, gap: i32) -> Rect {
+    let side = |start: i32, size: i32, least: i32, near: i32, room: i32| {
+        let size = size.max(least);
+        (start.min(near + room - gap - size).max(near), size)
+    };
+    let (x, width) = side(to.x, to.width, least.0, work.x, work.width);
+    let (y, height) = side(to.y, to.height, least.1, work.y, work.height);
+    Rect { x, y, width, height }
+}
+
+fn gap_on(display: &Monitor, gap: u8) -> i32 {
+    i32::from(gap) * display.dpi as i32 / 96
 }
 
 fn centered(work: Rect, size: (i32, i32)) -> Rect {
@@ -97,7 +203,7 @@ fn centered(work: Rect, size: (i32, i32)) -> Rect {
 }
 
 /// The display `window` is on, or nearest to.
-fn display_of(window: HWND) -> Option<Monitor> {
+pub fn display_of(window: HWND) -> Option<Monitor> {
     let on = crate::apps::window_monitor(window);
     glaze_desktop::monitor_infos().into_iter().find(|m| crate::apps::monitor_handle(m.rect) == on)
 }
@@ -141,6 +247,8 @@ fn moved(from: Rect, work: Rect, to: Rect, size: (i32, i32)) -> Rect {
 pub enum Landing {
     /// The edges and corners take it, as they take a window that is dragged by its title bar.
     Part(Place),
+    /// A zone of one's own, in fractions of the work area.
+    Zone([f32; 4]),
     /// Anywhere else it keeps its size.
     Here(Rect),
 }
@@ -177,20 +285,45 @@ impl Landing {
         )
     }
 
-    /// What it covers of `display`.
-    pub fn area(self, display: &Monitor) -> Rect {
+    /// The zone at `at`: the smallest one there, else the one whose middle is nearest.
+    pub fn zone(at: (i32, i32), display: &Monitor, zones: &[[f32; 4]]) -> Option<Self> {
+        let work = display.work;
+        let (x, y) = (
+            (at.0 - work.x) as f32 / work.width.max(1) as f32,
+            (at.1 - work.y) as f32 / work.height.max(1) as f32,
+        );
+        let rank = |&[left, top, width, height]: &[f32; 4]| {
+            let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+            let far = (x - left - width / 2.0).hypot(y - top - height / 2.0);
+            // A place in a zone comes before any distance to one.
+            if inside { width * height - 2.0 } else { far }
+        };
+        zones.iter().copied().min_by(|a, b| rank(a).total_cmp(&rank(b))).map(Self::Zone)
+    }
+
+    /// The same part of `to` as `window` has of its own display.
+    pub fn beside(window: HWND, to: &Monitor) -> Option<Self> {
+        let (here, shape) = (display_of(window)?, Shape::of(window)?);
+        Some(Self::Here(moved(shape.seen, here.work, to.work, shape.size_on(to))))
+    }
+
+    /// What it covers of `display`, with this much room left around windows, for one that is no
+    /// smaller than `least` ([`Shape::least`]).
+    pub fn area(self, display: &Monitor, gap: u8, least: (i32, i32)) -> Rect {
+        let (work, gap) = (display.work, gap_on(display, gap));
         match self {
-            Self::Part(place) => place.target(display.work, (0, 0)),
+            Self::Part(place) => fit(place.target(work, (0, 0), gap), least, work, gap),
+            Self::Zone(area) => fit(part(work, area, gap), least, work, gap),
             Self::Here(rect) => rect,
         }
     }
 
     pub fn put(self, window: HWND, display: &Monitor) {
         match self {
-            Self::Part(place) => place.put_on(window, display),
-            Self::Here(to) => {
+            Self::Part(Place::Full) => Place::Full.put_on(window, display),
+            _ => {
                 if let Some(shape) = Shape::of(window) {
-                    shape.go(window, to);
+                    shape.go(window, self.area(display, chosen().gap, shape.least(window, display)));
                 }
             }
         }
@@ -260,6 +393,23 @@ impl Shape {
         (scaled(self.seen.width), scaled(self.seen.height))
     }
 
+    /// The smallest that is seen of `window` on `display`. Asks the window, for a moment at most.
+    pub fn least(&self, window: HWND, display: &Monitor) -> (i32, i32) {
+        if !self.resizes {
+            return (0, 0);
+        }
+        let mut info = MINMAXINFO::default();
+        // SAFETY: Windows copies this message's structure to the other process and back; `info`
+        // outlives the call, which gives up on a window that hangs.
+        unsafe {
+            let to = LPARAM(&raw mut info as isize);
+            SendMessageTimeoutW(window, WM_GETMINMAXINFO, WPARAM(0), to, SMTO_ABORTIFHUNG, 150, None);
+        }
+        let [left, top, right, bottom] = self.border;
+        let scaled = |v: i32| (i64::from(v.max(0)) * i64::from(display.dpi) / i64::from(self.dpi)) as i32;
+        (scaled(info.ptMinTrackSize.x - left - right), scaled(info.ptMinTrackSize.y - top - bottom))
+    }
+
     /// Puts what is seen of `window` at `to`, without bringing it to the front. One that can't be resized goes in
     /// the middle of it. The window does it when it gets to it, so one that hangs holds up nothing.
     /// Returns whether Windows allowed it: not for a window that runs as administrator.
@@ -312,7 +462,7 @@ mod tests {
 
     #[test]
     fn the_parts_of_a_screen_cover_it_without_gaps() {
-        let at = |place: Place| place.target(WORK, (800, 600));
+        let at = |place: Place| place.target(WORK, (800, 600), 0);
         let right = |r: Rect| r.x + r.width;
         assert_eq!(right(at(Place::LeftHalf)), at(Place::RightHalf).x);
         assert_eq!(right(at(Place::FirstThird)), at(Place::CenterThird).x);
@@ -320,6 +470,38 @@ mod tests {
         assert_eq!(right(at(Place::LastThird)), 1920);
         assert_eq!(at(Place::TopLeft).y + at(Place::TopLeft).height, at(Place::BottomLeft).y);
         assert_eq!(at(Place::Center), super::tests::at(560, 260, 800, 600));
+    }
+
+    #[test]
+    fn room_is_left_around_windows_and_shared_between_them() {
+        let gap = |place: Place| place.target(WORK, (800, 600), 9);
+        assert_eq!(gap(Place::LeftHalf), at(9, 49, 946, 1022));
+        assert_eq!(gap(Place::RightHalf), at(964, 49, 947, 1022));
+        assert_eq!(gap(Place::Full), WORK);
+        let below = gap(Place::BottomLeft);
+        assert_eq!(below.y - (gap(Place::TopLeft).y + gap(Place::TopLeft).height), 9);
+    }
+
+    #[test]
+    fn the_arrows_go_through_widths_corners_and_sides() {
+        use Arrow::*;
+        let after = |arrows: &[Arrow]| arrows.iter().fold(None, |place, arrow| Some(Place::after(place, *arrow))).unwrap();
+        assert_eq!(after(&[Left]), Place::LeftHalf);
+        assert_eq!(after(&[Left, Left, Left]), Place::FirstTwoThirds);
+        assert_eq!(after(&[Left; 4]), Place::LeftHalf);
+        assert_eq!(after(&[Right; 4]), Place::RightHalf);
+        assert_eq!(after(&[Left, Right]), Place::RightHalf);
+        assert_eq!((after(&[Left, Up]), after(&[Up, Left, Down])), (Place::TopLeft, Place::BottomLeft));
+        assert_eq!((after(&[Left, Up, Down]), after(&[Left, Up, Right])), (Place::LeftHalf, Place::TopRight));
+        assert_eq!((after(&[Up]), after(&[Up, Up]), after(&[Up, Down])), (Place::Full, Place::TopHalf, Place::Center));
+        assert_eq!((after(&[Down, Down]), after(&[Down, Up, Up])), (Place::BottomHalf, Place::Full));
+        assert_eq!(after(&[Left, Left, Right, Right]), Place::LastThird);
+        // Every place can be left again.
+        for place in Place::ALL {
+            for arrow in [Left, Right, Up, Down] {
+                assert_ne!(Place::after(Some(place), arrow), place, "{place:?} {arrow:?}");
+            }
+        }
     }
 
     #[test]
@@ -340,7 +522,17 @@ mod tests {
         assert_eq!(land(1919, 1000), Landing::Part(Place::BottomRight));
         // The top bar is part of the screen's edge.
         assert_eq!((land(900, 0), land(900, 45)), (Landing::Part(Place::Full), Landing::Part(Place::Full)));
-        assert_eq!(land(4, 560).area(&display), at(0, 40, 960, 1040));
+        assert_eq!(land(4, 560).area(&display, 0, (0, 0)), at(0, 40, 960, 1040));
+        // Of zones that lie over each other the smaller one is meant.
+        let zones = [[0.0, 0.0, 0.5, 1.0], [0.1, 0.4, 0.2, 0.2], [0.6, 0.0, 0.4, 1.0]];
+        let zone = |x, y| Landing::zone((x, y), &display, &zones).unwrap();
+        assert_eq!((zone(20, 60), zone(300, 560)), (Landing::Zone(zones[0]), Landing::Zone(zones[1])));
+        assert_eq!(zone(1140, 560), Landing::Zone(zones[2]));
+        assert_eq!(zone(1400, 560).area(&display, 0, (0, 0)), at(1152, 40, 768, 1040));
+        // One that can't be that small stays whole on the screen.
+        assert_eq!(zone(1400, 560).area(&display, 10, (1000, 300)), at(910, 50, 1000, 1020));
+        assert_eq!(land(1919, 1000).area(&display, 0, (500, 700)), at(960, 380, 960, 700));
+        assert_eq!(Landing::zone((0, 0), &display, &[]), None);
     }
 
     /// A real window, which nobody sees: it is wholly transparent, has no taskbar button and is
@@ -361,7 +553,7 @@ mod tests {
                 (owner, window)
             };
             let seen = || Shape::of(window).unwrap().seen;
-            let half = Place::RightHalf.target(screen.work, (0, 0));
+            let half = Place::RightHalf.target(screen.work, (0, 0), 0);
             for from in ["normal", "minimized", "maximized"] {
                 // SAFETY: as above. SW_MAXIMIZE would also ask for the front.
                 unsafe {

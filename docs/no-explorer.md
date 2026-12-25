@@ -32,7 +32,7 @@ screens instead of the 83 MB here, because the card's driver comes with it.
 |---|---|
 | Desktop icons, wallpaper, file dialogs | Windows' own, hosted by `glaze-logon` |
 | Settings and other Store apps | Work |
-| Snapping: Win+arrows, dragging to an edge | Windows' own. The picker for the other half is off |
+| Snapping: Win+arrows, dragging to an edge | Windows' own, or [Glaze's](desktop-tools.md#moving-windows) once switched on. Windows' picker for the other half is off |
 | Virtual desktops: Win+Ctrl+D, F4, arrows | Windows' own; the top bar shows them |
 | More than one monitor, media keys | Work |
 | Taskbar, Start, search, tray icons | The dock, the top bar and the launcher |

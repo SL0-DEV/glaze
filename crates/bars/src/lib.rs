@@ -10,6 +10,7 @@ pub mod clock;
 pub mod config;
 pub mod custom;
 pub mod desktops;
+pub mod drag;
 pub mod events;
 pub mod files;
 #[path = "flyouts/config.rs"]

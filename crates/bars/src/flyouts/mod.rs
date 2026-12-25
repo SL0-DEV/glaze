@@ -22,6 +22,8 @@ pub enum Done {
     NotificationCount(Option<usize>),
     /// New notifications, the oldest first (`arrivals`).
     Arrived(Vec<notifications::Notification>),
+    /// Where a window that is dragged goes; `None` once it stays where it is, or is let go.
+    Aim(Option<crate::drag::Aim>),
     /// How far pasting several clips in order is; `None` once it ended.
     Pasting(Option<Pasting>),
 }

@@ -203,6 +203,70 @@ fn rows(app: &App, b: &mut B, c: &mut Col, ids: &[&'static str]) {
     }
 }
 
+/// Zones that people use, with their names.
+const ZONES: [(&str, &[[f32; 4]]); 8] = [
+    ("None", &[]),
+    ("Halves", &[[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0]]),
+    ("Wide and narrow", &[[0.0, 0.0, 0.65, 1.0], [0.65, 0.0, 0.35, 1.0]]),
+    ("One and two", &[[0.0, 0.0, 0.6, 1.0], [0.6, 0.0, 0.4, 0.5], [0.6, 0.5, 0.4, 0.5]]),
+    ("Thirds", &[[0.0, 0.0, 0.3333, 1.0], [0.3333, 0.0, 0.3334, 1.0], [0.6667, 0.0, 0.3333, 1.0]]),
+    ("Wide middle", &[[0.0, 0.0, 0.25, 1.0], [0.25, 0.0, 0.5, 1.0], [0.75, 0.0, 0.25, 1.0]]),
+    ("Quarters", &[[0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 0.5, 0.5], [0.0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]]),
+    ("Middle and corners", &[
+        [0.0, 0.0, 0.25, 0.5],
+        [0.0, 0.5, 0.25, 0.5],
+        [0.25, 0.0, 0.5, 1.0],
+        [0.75, 0.0, 0.25, 0.5],
+        [0.75, 0.5, 0.25, 0.5],
+    ]),
+];
+
+pub fn arrange(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Moving windows", "");
+    group(b, c, "With the Windows key", |b, c| rows(app, b, c, &["arrange_drag", "arrange_keys"]));
+    group(b, c, "", |b, c| rows(app, b, c, &["arrange_gap"]));
+    let s = crate::settings::Setting::get("arrange_zones").unwrap();
+    crate::ui::anchor(app, s.id, c.view, c.y);
+    crate::panel::controls::section(b, c, s.label);
+    let now: Vec<[f32; 4]> = app
+        .get(DocId::Config, "/arrange/zones")
+        .and_then(|zones| serde_json::from_value(zones.clone()).ok())
+        .unwrap_or_default();
+    let same = |zones: &[[f32; 4]]| {
+        zones.len() == now.len() && zones.iter().flatten().zip(now.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.001)
+    };
+    let own = !ZONES.iter().any(|(_, zones)| same(zones));
+    let mut choices: Vec<(&str, &[[f32; 4]])> = ZONES.to_vec();
+    if own {
+        choices.push(("Your own", &now));
+    }
+    let tiles: Vec<_> = choices
+        .iter()
+        .map(|(name, zones)| {
+            let value = if zones.is_empty() { Value::Null } else { serde_json::json!(zones) };
+            (*name, same(zones), Action::Set(Edit::new(DocId::Config, "/arrange/zones", s.label), value))
+        })
+        .collect();
+    crate::panel::choosers::tiles(app, b, c, key("panel-zones"), 4, &tiles, &[], |b, i, picture| {
+        let gap = b.px(2.0);
+        let inside = picture.inflate(-b.px(8.0));
+        // The card says which one is chosen; here only the parts of the screen.
+        let fill = b.p.ink3.with_alpha(0.3);
+        let whole = [[0.0, 0.0, 1.0, 1.0]];
+        let zones: &[[f32; 4]] = if choices[i].1.is_empty() { &whole } else { choices[i].1 };
+        for [x, y, w, h] in zones {
+            let zone = Rect::new(
+                inside.left + inside.width() * x,
+                inside.top + inside.height() * y,
+                inside.width() * w,
+                inside.height() * h,
+            );
+            b.fill(zone.inflate(-gap), b.px(4.0), fill);
+        }
+    });
+    notice(b, c, s.hint);
+}
+
 pub fn files(app: &App, b: &mut B, c: &mut Col) {
     page_title(app, b, c, "Files & search", "");
     group(b, c, "Glaze Files and launcher", |b, c| {

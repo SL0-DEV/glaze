@@ -441,6 +441,7 @@ fn settings_section(mut args: impl Iterator<Item = String>) -> Option<actions::S
         "backup" | "history" => Section::Backup,
         "extras" | "fun" | "experiments" => Section::Extras,
         "desktop" | "desktop-menu" | "desktop menu" => Section::Desktop,
+        "arrange" | "zones" | "moving windows" => Section::Arrange,
         "keyboard" | "shortcuts" => Section::Keyboard,
         "troubleshoot" => Section::Troubleshoot,
         "about" => Section::About,

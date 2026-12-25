@@ -44,7 +44,7 @@ pub fn put(input: &Move) -> Result<Value> {
     let open = layouts::windows();
     let before = find(&open, &input.window)?;
     let window = before.window;
-    layouts::remember(&[window]);
+    layouts::remember(window);
     match input.to {
         To::Place(place) => place.put(system::hwnd(window)),
         To::Other(Other::NextDisplay) => next_display(system::hwnd(window)),

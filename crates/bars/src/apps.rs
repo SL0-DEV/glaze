@@ -21,9 +21,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
+    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetWindow,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IsWindowVisible, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -423,6 +423,16 @@ pub fn open_windows() -> Vec<HWND> {
     windows
 }
 
+/// Whether `hwnd` is a window that a person moves around: an app's, or one of its dialogs with a
+/// title bar.
+pub fn is_movable(hwnd: HWND) -> bool {
+    let facts = facts(hwnd, std::process::id()).0;
+    // SAFETY: a read-only query; a stale handle has no style.
+    let titled = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+    taskbar_eligible(&facts)
+        || titled && facts.visible && !facts.cloaked && !facts.ours && !NOT_APPS.contains(&facts.class.as_str())
+}
+
 /// The top-level window that owns `hwnd` (itself if unowned).
 pub fn root_owner(hwnd: isize) -> isize {
     // SAFETY: a read-only query; an invalid handle gives a null result.
@@ -565,6 +575,14 @@ struct ProcessIdentity {
 fn renamed_aside(path: &str) -> Option<String> {
     let (exe, _) = path.rsplit_once(".exe.old-")?;
     Some(format!("{exe}.exe"))
+}
+
+/// The lowercase path of the program that `hwnd` belongs to.
+pub fn program_of(hwnd: HWND) -> Option<String> {
+    let mut pid = 0;
+    // SAFETY: a read-only query; a stale handle leaves the process at zero.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    process_identity(pid).exe
 }
 
 /// Packaged desktop apps can have only a process AppID, with no window property.

@@ -4,6 +4,7 @@
 //! out of the popup, a cell carries its window: it follows the pointer, over what of the screen
 //! the window gets when it is let go.
 use super::look::Tokens;
+use crate::landing::{self, Plate};
 use glaze_bars::arrange::{Landing, Shape};
 use anyhow::Result;
 use glaze_bars::{
@@ -49,8 +50,12 @@ struct Carry {
     held: (f32, f32),
     /// The pointer, from the popup's corner.
     grip: (f32, f32),
-    /// Click-through, under the popup: what of the screen the window gets.
-    plate: Surface,
+    /// Under the popup: what of the screen the window gets.
+    plate: Plate,
+    /// The room left around windows.
+    gap: u8,
+    /// The window is no smaller than this.
+    least: (i32, i32),
     /// None over the dock, which leaves it where it is.
     to: Option<(Landing, Monitor)>,
 }
@@ -299,17 +304,6 @@ fn view(
     f.list
 }
 
-/// What marks the part of the screen that a carried window gets.
-fn plate(size: (u32, u32), scale: f32, accent: Rgba) -> DisplayList {
-    let mut list = DisplayList::default();
-    let width = (2.0 * scale).round();
-    let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32).inflate(-width / 2.0);
-    let radius = 8.0 * scale;
-    list.ops.push(Op::Fill { rect, radius, color: accent.with_alpha(0.18) });
-    list.ops.push(Op::Stroke { rect, radius, width, color: accent.with_alpha(0.75) });
-    list
-}
-
 impl Preview {
     /// Opens the previews of `item`'s windows above `anchor` (its dock icon, in screen px).
     pub fn open(
@@ -508,27 +502,17 @@ impl Preview {
             carry.plate.hide();
             return Ok(());
         };
-        let (area, scale) = (landing.area(on), on.dpi as f32 / 96.0);
-        let size = (area.width as u32, area.height as u32);
-        carry.plate.present(ui, (area.x, area.y), size, plate(size, scale, self.tokens.theme.color.accent))?;
-        if !carry.plate.is_visible() {
-            carry.plate.show();
-            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
-            // SAFETY: puts one window of ours right under another.
-            unsafe {
-                SetWindowPos(carry.plate.hwnd(), Some(self.surface.hwnd()), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)?;
-            }
-        }
-        Ok(())
+        let accent = self.tokens.theme.color.accent;
+        let frame = landing::Frame { area: landing.area(on, carry.gap, carry.least), zones: Vec::new(), scale: on.dpi as f32 / 96.0, accent };
+        carry.plate.show(ui, frame, Some(self.surface.hwnd()), None)
     }
 
     /// Leaves only the cell at `at` in the popup, which is held there from now on.
     fn pick_up(&mut self, ui: &mut Ui, at: Point) -> Result<()> {
         let Some(k) = self.cells.iter().position(|c| c.rect.contains(at)) else { return Ok(()) };
         let Some(window) = self.item.windows.get(self.start + k).cloned() else { return Ok(()) };
-        let Some(shape) = Shape::of(system::hwnd(window.hwnd)) else { return Ok(()) };
-        let plate = Surface::new(Kind::Popup { activate: false }, "Where the window goes", Role::Group)?;
-        plate.set_click_through(true);
+        let hwnd = system::hwnd(window.hwnd);
+        let Some(shape) = Shape::of(hwnd) else { return Ok(()) };
         let from = self.cells[k];
         let part = |at: f32, start: f32, size: f32| ((at - start) / size).clamp(0.0, 1.0);
         let held = (
@@ -540,7 +524,9 @@ impl Preview {
         self.lay_out(ui)?;
         let to = self.cells.first().map_or(from.rect, |c| c.rect);
         let grip = (at.x - from.rect.left + to.left, at.y - from.rect.top + to.top);
-        self.carry = Some(Carry { shape, held, grip, plate, to: None });
+        let gap = glaze_bars::arrange::chosen().gap;
+        let least = glaze_bars::arrange::display_of(hwnd).map_or((0, 0), |on| shape.least(hwnd, &on));
+        self.carry = Some(Carry { shape, held, grip, plate: Plate::default(), gap, least, to: None });
         Ok(())
     }
 
@@ -607,7 +593,9 @@ mod tests {
             windows: vec![window("Release notes")],
         };
         let (cells, size) = layout(&[1.6], (900.0, 500.0), 1.0, false);
-        let mut list = plate((560, 350), 1.0, tokens.theme.color.accent);
+        let area = glaze_desktop::Rect { x: 0, y: 0, width: 560, height: 350 };
+        let accent = tokens.theme.color.accent;
+        let mut list = landing::Frame { area, zones: Vec::new(), scale: 1.0, accent }.list(area, area);
         let card = view(&item, &cells, 0, size, &tokens, 1.0, &mut ui, None, None);
         list.ops.extend(card.translated(170.0, 90.0).ops);
         list.ops.extend(masks(&cells, &tokens, 1.0).translated(170.0, 90.0).ops);

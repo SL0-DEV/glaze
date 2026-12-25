@@ -12,8 +12,9 @@
 //! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Win and a number are the dock's
 //! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
 //! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
-//! Win+X, Win+Pause) are Glaze's too; Win and an arrow and the virtual desktops still are
-//! Windows' own. Every other key passes through.
+//! Win+X, Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
+//! and an arrow unless `arrange.keys` is on. With `arrange.drag` the mouse is followed for as long
+//! as the Windows key is held ([`crate::drag`]). Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
 //!   stays closed (AutoHotkey's "menu mask key"), and the launcher opens.
@@ -25,7 +26,8 @@
 //! - Print Screen and Ctrl+Shift+Esc are swallowed whole and open their app at once; the mask key
 //!   is the last input then.
 //! - Win+D and the like need no right to the foreground: they act at once as well, and again with
-//!   every press while the Windows key stays down.
+//!   every press while the Windows key stays down. Win and an arrow only show where the window
+//!   goes; the release of the Windows key puts it there, and Escape before that doesn't.
 //! - Alt+Tab, and Alt with the key above Tab for one app's windows, open the window switcher, which
 //!   never has the keyboard: the hook keeps every key while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
 //!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
@@ -57,6 +59,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::actions::{Direction, MediaAction};
+use crate::arrange::Arrow;
+use crate::drag;
 use crate::flyouts::Done;
 use crate::system::Desk;
 use crate::wake::{Msg, Waker};
@@ -99,6 +103,8 @@ pub enum Target {
     Desk(Desk),
     /// Win+Space: the next keyboard layout, with Shift the one before.
     Layout(Direction),
+    /// Win and an arrow, and what comes of it.
+    Arrange(Step),
     /// Win+X.
     Power,
     /// Win+Pause.
@@ -134,6 +140,18 @@ pub enum Switch {
     Cancel,
 }
 
+/// Choosing where the window in front goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Go(Arrow),
+    /// With Shift: the same place on the display beside this one.
+    Display(Direction),
+    /// The Windows key came up: put it there.
+    Put,
+    /// Escape: leave it.
+    Leave,
+}
+
 /// The keyboard's volume keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
@@ -164,6 +182,10 @@ impl Wants {
     pub const ALONE: Self = Self(1 << 8);
     /// Win and a number.
     pub const DOCK: Self = Self(1 << 9);
+    /// Win and an arrow.
+    pub const ARROWS: Self = Self(1 << 10);
+    /// Win and the mouse buttons.
+    pub const DRAG: Self = Self(1 << 11);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -226,7 +248,15 @@ impl Target {
     fn of_window_key(vk: u16, mods: Held, wants: Wants) -> Option<Self> {
         const D: VIRTUAL_KEY = VIRTUAL_KEY(b'D' as u16);
         const M: VIRTUAL_KEY = VIRTUAL_KEY(b'M' as u16);
-        if !wants.has(Wants::ALONE) || mods.ctrl || mods.alt || mods.win {
+        if mods.ctrl || mods.alt || mods.win {
+            return None;
+        }
+        if wants.has(Wants::ARROWS)
+            && let Some(step) = Step::of(VIRTUAL_KEY(vk), mods.shift)
+        {
+            return Some(Self::Arrange(step));
+        }
+        if !wants.has(Wants::ALONE) {
             return None;
         }
         Some(match (VIRTUAL_KEY(vk), mods.shift) {
@@ -252,6 +282,20 @@ impl Target {
             _ => return None,
         };
         wants.has(needs).then_some(target)
+    }
+}
+
+impl Step {
+    fn of(key: VIRTUAL_KEY, shift: bool) -> Option<Self> {
+        Some(match (key, shift) {
+            (VK_LEFT, false) => Self::Go(Arrow::Left),
+            (VK_RIGHT, false) => Self::Go(Arrow::Right),
+            (VK_UP, false) => Self::Go(Arrow::Up),
+            (VK_DOWN, false) => Self::Go(Arrow::Down),
+            (VK_LEFT, true) => Self::Display(Direction::Left),
+            (VK_RIGHT, true) => Self::Display(Direction::Right),
+            _ => return None,
+        })
     }
 }
 
@@ -405,9 +449,18 @@ impl Machine {
                 Action::Pass
             }
             (Some(_), true) => {
+                const PUT: Option<Target> = Some(Target::Arrange(Step::Put));
+                if vk == VK_ESCAPE.0 && self.panel == PUT {
+                    self.panel = None;
+                    self.swallowing = Some(vk);
+                    return Action::Now(Target::Arrange(Step::Leave));
+                }
                 if let Some(target) = Target::of_window_key(vk, mods, wants) {
                     self.combo = true;
                     self.swallowing = Some(vk);
+                    if matches!(target, Target::Arrange(_)) {
+                        self.panel = PUT;
+                    }
                     return Action::Now(target);
                 }
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
@@ -582,6 +635,12 @@ impl WinKey {
         }
     }
 
+    /// Whether the Windows key is down.
+    pub fn held() -> bool {
+        // SAFETY: read-only queries of the keyboard's state.
+        [VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+    }
+
     /// The hook starts over with the next key (the session locked or unlocked, or the window
     /// switcher closed by itself).
     pub fn reset() {
@@ -623,6 +682,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ours = key.dwExtraInfo == OURS;
         let vk = by_place(key.vkCode as u16, key.scanCode);
+        if vk == VK_ESCAPE.0 && drag::take_back() {
+            return LRESULT(1);
+        }
         let mut mods = modifiers_held();
         mods.win = is_win(vk) && other_win_held(vk);
         let action = HOOK.with(|hook| {
@@ -639,6 +701,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             }
             hook.0.on_key(vk, down, ours, wants, mods)
         });
+        if is_win(vk) && !ours {
+            follow_mouse(down);
+        }
         if action != Action::Pass || is_win(vk) {
             log::debug!(
                 "Windows key hook: vk {:#x} down={down} ours={ours} {mods:?}: {action:?}",
@@ -688,6 +753,26 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     }
     // SAFETY: passes the event on, as every hook must.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// The Windows key went down or up: the mouse is followed in between, where that is wanted.
+fn follow_mouse(down: bool) {
+    if !down {
+        return drag::leave();
+    }
+    if !Wants(WANTS.load(Ordering::Relaxed)).has(Wants::DRAG) || FULLSCREEN.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(waker) = HOOK.with(|hook| hook.try_borrow().ok().and_then(|hook| hook.1.clone())) {
+        drag::listen(&waker);
+    }
+}
+
+/// The Windows key that is held was for something else: neither Start nor the launcher opens
+/// when it comes up. On the hook's thread; false if that can't be promised.
+pub(crate) fn used() -> bool {
+    let told = HOOK.with(|hook| hook.try_borrow_mut().map(|mut hook| hook.0.combo = true).is_ok());
+    told && send_mask()
 }
 
 /// Tells the main loop to open `target`'s flyout.
@@ -1176,6 +1261,39 @@ mod tests {
         assert_eq!(machine.on_key(VK_ESCAPE.0, true, false, wants, ALT), now(Switch::Cancel));
         assert_eq!(machine.on_key(VK_ESCAPE.0, false, false, wants, ALT), Action::Swallow);
         assert_eq!(machine.on_key(ALT_KEY, false, false, wants, ALT), Action::Pass);
+    }
+
+    #[test]
+    fn arrows_choose_a_place_until_the_windows_key_comes_up() {
+        const LEFT: u16 = VK_LEFT.0;
+        let wants = Wants::ARROWS;
+        let step = |step| Target::Arrange(step);
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, wants, NONE);
+        assert_eq!(machine.on_key(LEFT, true, false, PANELS, NONE), Action::Pass, "Windows' own");
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, wants, NONE);
+        for _ in 0..2 {
+            assert_eq!(machine.on_key(LEFT, true, false, wants, NONE), Action::Now(step(Step::Go(Arrow::Left))));
+            // Held down it goes on by one only.
+            assert_eq!(machine.on_key(LEFT, true, false, wants, NONE), Action::Swallow);
+            assert_eq!(machine.on_key(LEFT, false, false, wants, NONE), Action::Swallow);
+        }
+        let shift = Held { shift: true, ..NONE };
+        assert_eq!(machine.on_key(LEFT, true, false, wants, shift), Action::Now(step(Step::Display(Direction::Left))));
+        machine.on_key(LEFT, false, false, wants, shift);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Open(step(Step::Put)));
+
+        // Escape leaves the window, and the Windows key opens nothing then.
+        machine.on_key(LWIN, true, false, wants, NONE);
+        machine.on_key(LEFT, true, false, wants, NONE);
+        machine.on_key(LEFT, false, false, wants, NONE);
+        assert_eq!(machine.on_key(VK_ESCAPE.0, true, false, wants, NONE), Action::Now(step(Step::Leave)));
+        assert_eq!(machine.on_key(VK_ESCAPE.0, false, false, wants, NONE), Action::Swallow);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Pass);
+        // The virtual desktops stay Windows' own.
+        machine.on_key(LWIN, true, false, wants, CTRL);
+        assert_eq!(machine.on_key(LEFT, true, false, wants, CTRL), Action::Pass);
     }
 
     #[test]

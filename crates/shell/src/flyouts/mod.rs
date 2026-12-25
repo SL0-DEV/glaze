@@ -15,6 +15,7 @@
 //! - **Providers** run on lanes (`glaze_bars::flyouts::Lane`) started on first use and
 //!   dropped a few seconds after the flyout closes; nothing polls while closed.
 
+mod arranging;
 mod ask;
 mod bluetooth;
 pub(crate) mod calendar;
@@ -785,6 +786,7 @@ pub struct Flyouts {
     main: HWND,
     /// What the volume and media keys show.
     level: level::Level,
+    arranging: arranging::Arranging,
     /// New notifications, where Windows shows none.
     toasts: toasts::Toasts,
     /// Without Explorer, nobody else shows them.
@@ -898,6 +900,7 @@ impl Flyouts {
             winkey: None,
             main,
             level: level::Level::new(waker),
+            arranging: Default::default(),
             toasts: toasts::Toasts::default(),
             alone: false,
             plans: Default::default(),
@@ -932,6 +935,7 @@ impl Flyouts {
             self.release_due,
             self.index_due,
             self.level.due(),
+            self.arranging.due(),
             self.toasts.due(),
             self.plans.due(),
             self.open
@@ -986,7 +990,11 @@ impl Flyouts {
         self.toasts.follow(alone || live, &self.lanes.waker, &self.lanes.icons);
         let hidden = config.as_ref().is_some_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
         let ours = self.look.win_key && hidden;
+        let arrange = glaze_bars::arrange::chosen();
+        self.arranging.follow(!arrange.zones.is_empty(), &self.lanes.waker);
         let wants = wanted_keys(alone)
+            .with(Wants::ARROWS, arrange.keys)
+            .with(Wants::DRAG, arrange.drag)
             .with(Wants::PANELS, ours)
             .with(Wants::DOCK, (ours || alone) && config.is_some_and(|c| c.dock.enabled));
         WinKey::set_wants(wants);
@@ -1050,6 +1058,7 @@ impl Flyouts {
                         self.toasts.pasting(ui, &self.look, pasting, &monitor);
                     }
                 }
+                Msg::Flyout(Done::Aim(aim)) => self.arranging.aim(ui, &self.look, aim),
                 Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
@@ -1111,6 +1120,7 @@ impl Flyouts {
         });
         let now = Instant::now();
         self.level.tick(now);
+        self.arranging.tick(ui, &self.look, now);
         self.toasts.tick(&self.look, now);
         self.remind(ui, bars, now);
         self.warn(ui, bars);
@@ -1314,6 +1324,7 @@ impl Flyouts {
                 bars.hear();
             }
             Target::Media(action) => self.level.media(action),
+            Target::Arrange(step) => self.arranging.step(ui, &self.look, step),
             Target::App(place) => bars.dock_app(place.into()),
             Target::Desk(what) => glaze_bars::system::desk(what),
             Target::Layout(side) => {

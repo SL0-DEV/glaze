@@ -221,7 +221,7 @@ pub fn set_dark(dark: bool, who: &str) {
 /// Moves `window` with `how`, and keeps where it was for [`Command::PutBack`].
 fn moving(window: isize, how: impl FnOnce(HWND) + Send + 'static) {
     windows_work(move || {
-        layouts::remember(&[window]);
+        layouts::remember(window);
         how(system::hwnd(window));
         Ok(())
     });

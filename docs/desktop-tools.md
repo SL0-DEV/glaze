@@ -220,6 +220,17 @@ Agents can read these six pages with `system_list` and request a single change w
 
 Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.
 
+## Moving windows
+
+**Studio → Settings → Desktop → Moving windows** has two switches, both off at first. Without them these keys do what they do in Windows.
+
+- **Win and the mouse.** Hold Win and drag a window from anywhere inside it, no title bar needed. The right button changes its size from the nearest side or corner. At a screen's edge a frame shows where the window lands: sides, corners, and the whole screen at the top.
+- **Win and the arrows.** A frame shows where the window goes. The same arrow again goes from a half to a third to two thirds, and up or down makes a corner of it. Letting go of Win puts the window there. Add Shift for the screen next to this one. Escape leaves the window where it was.
+- **Zones.** Choose one of eight arrangements, or keep your own in `arrange.zones` of `config.json`, each as left, top, width and height between 0 and 1. Hold Shift while dragging, by the title bar or with Win, and the window drops into the zone under the pointer.
+- **Room between windows** leaves up to 32 px around windows placed this way.
+
+A window that can't be as small as its place gets the size it needs and stays on the screen. **Put windows back** in the launcher takes back the last move. Full-screen apps and games keep their keys and mouse: Glaze listens to the mouse only while Win is held.
+
 ## Your background
 
 New installs leave your wallpaper as it is. **Glaze wallpaper** under **Wallpapers** or **Settings → General** in Studio switches the engine on and off, and applying a wallpaper switches it on. Off stops its process and keeps your choice, with bars and widgets still running. Widgets that use the wallpaper's glass draw their own surface meanwhile.

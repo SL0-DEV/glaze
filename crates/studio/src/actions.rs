@@ -77,6 +77,7 @@ pub enum Section {
     General,
     Time,
     Desktop,
+    Arrange,
     Extras,
     Replace,
     Files,
@@ -91,10 +92,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 15] = [
         Section::General,
         Section::Time,
         Section::Desktop,
+        Section::Arrange,
         Section::Extras,
         Section::Replace,
         Section::Files,
@@ -113,6 +115,7 @@ impl Section {
             Section::General => "General",
             Section::Time => "Time & calendar",
             Section::Desktop => "Right-click menu",
+            Section::Arrange => "Moving windows",
             Section::Extras => "Extras",
             Section::Replace => "In place of Windows",
             Section::Files => "Files & search",
@@ -133,6 +136,7 @@ impl Section {
             Section::General => glyph::SLIDERS,
             Section::Time => glyph::CALENDAR,
             Section::Desktop => glyph::DESKTOP,
+            Section::Arrange => glyph::APP,
             Section::Extras => glyph::STAR,
             Section::Replace => glyph::WIDGETS,
             Section::Files => glyph::FOLDER,
@@ -153,6 +157,7 @@ impl Section {
             Section::General => "Startup, the wallpaper, Studio",
             Section::Time => "Hours, Hijri dates and weeks",
             Section::Desktop => "What a right-click on the desktop offers",
+            Section::Arrange => "With the Windows key, zones, and the room between them",
             Section::Extras => "Fun and experiments",
             Section::Replace => "What opens Glaze's apps instead of Windows' own",
             Section::Files => "Explorer, folders and the file index",

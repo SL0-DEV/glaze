@@ -709,6 +709,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   goes there, Delete or the card's button closes a window, Escape leaves.
   Win+Tab stays Windows' own page with its virtual desktops; without Explorer it opens the
   switcher and keeps it open for the pointer.
+- **Win and the arrows, Win and the mouse** move windows while `arrange.keys` and `arrange.drag` in `config.json`
+  are on ([desktop-tools.md](desktop-tools.md#moving-windows)). `glaze_bars::arrange` has the places and
+  `glaze_bars::drag` the mouse, whose hook exists only while Win is held; `landing::Plate` in the shell draws the frame.
 - **The volume keys** show a small panel over the dock while `replace.volume` is on.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
   Win+M, Win+Home, Win+Space, Win+X and Win+Pause.

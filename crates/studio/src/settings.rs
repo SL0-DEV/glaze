@@ -72,6 +72,7 @@ impl Place {
             Place::Settings(Section::General) => "Settings › General",
             Place::Settings(Section::Time) => "Settings › Time & calendar",
             Place::Settings(Section::Desktop) => "Settings › Right-click menu",
+            Place::Settings(Section::Arrange) => "Settings › Moving windows",
             Place::Settings(Section::Extras) => "Settings › Extras",
             Place::Settings(Section::Replace) => "Settings › In place of Windows",
             Place::Settings(Section::Files) => "Settings › Files & search",
@@ -267,6 +268,7 @@ const GENERAL: Place = Place::Settings(Section::General);
 const PERF: Place = Place::Settings(Section::Performance);
 const DESKTOP: Place = Place::Settings(Section::Desktop);
 const EXTRAS: Place = Place::Settings(Section::Extras);
+const ARRANGE: Place = Place::Settings(Section::Arrange);
 const ASSISTANT: Place = Place::Settings(Section::Assistant);
 const BACKUP: Place = Place::Settings(Section::Backup);
 const FILES: Place = Place::Settings(Section::Files);
@@ -468,6 +470,15 @@ pub static SETTINGS: &[Setting] = &[
         .words("replace windows photos image viewer default app"),
     sw("replace_media", "Music and video", "Offers Media for them", C, "/replace/media", false, REPLACE)
         .words("replace windows media player movies default app"),
+    // Moving windows
+    sw("arrange_drag", "Win and the mouse", "Hold the Windows key and drag a window from anywhere in it. The right button resizes it", C, "/arrange/drag", false, ARRANGE)
+        .words("move resize window drag alt super linux modifier anywhere"),
+    sw("arrange_keys", "Win and the arrows", "A frame shows where the window goes. The same arrow again shows other sizes, letting go puts it there", C, "/arrange/keys", false, ARRANGE)
+        .words("move window half third corner tile snap keyboard shortcut rectangle"),
+    sl("arrange_gap", "Room between windows", C, "/arrange/gap", (0.0, 32.0, 1.0), "px", 1.0, 0.0, ARRANGE)
+        .words("gap margin padding space tile snap window"),
+    custom("arrange_zones", "Zones", "Hold Shift while you drag a window, and it drops into one", ARRANGE)
+        .words("zones fancyzones grid columns ultrawide layout tile snap window"),
     // Time & calendar
     sel("hours", "Time format", "", C, "/time/hours",
         &[(r#""auto""#, "Like Windows"), (r#""12""#, "12 hour"), (r#""24""#, "24 hour")], r#""auto""#, TIME)

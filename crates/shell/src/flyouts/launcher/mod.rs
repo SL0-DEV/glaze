@@ -43,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_TAB, VK_UP, VK_V,
 };
 
-pub use self::command::Command;
+pub use self::command::{Command, windows_work};
 pub use self::currency::Rates;
 pub use self::details::{Details, picture, start as start_pictures};
 
@@ -828,7 +828,7 @@ impl Launcher {
             }
             Run::Layout(name) => {
                 let name = name.clone();
-                command::windows_work(move || {
+                windows_work(move || {
                     let came = layouts::restore(&name, true)?;
                     log::info!("a window layout: {} moved, {} started, {} left out", came.moved, came.started, came.left_out.len());
                     Ok(())

@@ -11,12 +11,12 @@ use anyhow::{Context, Result, ensure};
 use glaze_desktop::{Monitor, Rect};
 use serde::{Deserialize, Serialize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOP, IsZoomed, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    HWND_TOP, IsIconic, IsZoomed, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetWindowPos, ShowWindowAsync,
 };
 
-use crate::apps::{Apps, file_stem, monitor_handle, stacking};
-use crate::arrange::Shape;
+use crate::apps::{Apps, file_stem, monitor_handle, program_of, stacking};
+use crate::arrange::{self, Shape};
 use crate::{files, icons, system};
 
 /// How long apps get to show their windows.
@@ -161,16 +161,10 @@ pub fn restore(name: &str, front: bool) -> Result<Outcome> {
     Ok(bring(&store.layouts[at].windows, &mut open, &now, true, front))
 }
 
-/// Notes where `windows` are, just before Glaze moves them.
-pub fn remember(windows: &[isize]) {
-    let mut now = Open::default().read();
-    now.retain(|w| windows.contains(&w.window));
-    let kept = Store::read().and_then(|mut store| {
-        store.before = lean(now);
-        store.write()
-    });
-    if let Err(e) = kept {
-        log::warn!("{e:#}");
+/// Notes where `window` is, just before Glaze moves it.
+pub fn remember(window: isize) {
+    if let Some(now) = Kept::of(window) {
+        now.remember();
     }
 }
 
@@ -234,6 +228,37 @@ impl Open {
 }
 
 impl Kept {
+    /// `window` as it is now, known by its handle and its program alone.
+    pub fn of(window: isize) -> Option<Self> {
+        let handle = system::hwnd(window);
+        let display = arrange::display_of(handle)?;
+        // SAFETY: read-only queries; a stale handle is neither.
+        let state = match unsafe { (IsIconic(handle).as_bool(), IsZoomed(handle).as_bool()) } {
+            (true, _) => State::Minimized,
+            (_, true) => State::Maximized,
+            _ => State::Normal,
+        };
+        Some(Self {
+            window,
+            exe: program_of(handle),
+            area: part(Shape::of(handle)?.seen(), display.work),
+            display: display.device,
+            state,
+            ..Self::default()
+        })
+    }
+
+    /// Makes this what [`put_back`] brings back.
+    pub fn remember(self) {
+        let kept = Store::read().and_then(|mut store| {
+            store.before = vec![self];
+            store.write()
+        });
+        if let Err(e) = kept {
+            log::warn!("{e:#}");
+        }
+    }
+
     fn find_name(&mut self) {
         let about = icons::app(self.aumid.clone(), self.exe.clone());
         self.name = about.name.unwrap_or_else(|| self.exe.as_deref().map(file_stem).unwrap_or_default());

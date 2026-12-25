@@ -87,6 +87,7 @@ pub enum Page {
     General,
     Time,
     Extras,
+    Arrange,
     Replace,
     Files,
     Capture,
@@ -131,6 +132,7 @@ impl Page {
             Self::AddWallpaper => "Add a wallpaper",
             Self::Connection => "Connection",
             Self::Time => "Time & calendar",
+            Self::Arrange => "Moving windows",
             Self::Replace => "In place of Windows",
             Self::Files => "Files & search",
             Self::Extras => "Extras",
@@ -158,6 +160,7 @@ impl Page {
             Self::Performance
             | Self::Time
             | Self::Extras
+            | Self::Arrange
             | Self::Replace
             | Self::Files
             | Self::Capture

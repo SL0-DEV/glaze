@@ -7,6 +7,7 @@
 pub mod agenda;
 pub mod apps;
 mod apps_options;
+mod arrange;
 pub mod desktop_menu;
 mod engine;
 mod rotation;
@@ -23,6 +24,7 @@ pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, Render
 pub use rotation::{RotateFrom, Rotation};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
+pub use arrange::ArrangeConfig;
 pub use apps_options::{AgentsConfig, AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig, RecordingConfig};
 pub use look::Look;
 pub use time::TimeConfig;
@@ -100,6 +102,9 @@ pub struct Config {
     pub agents: AgentsConfig,
     #[serde(skip_serializing_if = "Replace::is_default")]
     pub replace: Replace,
+    /// How windows are moved.
+    #[serde(skip_serializing_if = "ArrangeConfig::is_default")]
+    pub arrange: ArrangeConfig,
 }
 
 impl Default for Config {
@@ -127,6 +132,7 @@ impl Default for Config {
             assistant: AssistantConfig::default(),
             agents: AgentsConfig::default(),
             replace: Replace::default(),
+            arrange: ArrangeConfig::default(),
         }
     }
 }
@@ -273,6 +279,7 @@ impl Config {
         config.engine.validate()?;
         config.look.validate()?;
         config.time.validate()?;
+        config.arrange.validate()?;
         Ok(config)
     }
 

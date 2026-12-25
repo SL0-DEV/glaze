@@ -383,6 +383,7 @@ pub fn relevant_docs(page: super::Page) -> &'static [crate::docs::DocId] {
         | Page::Privacy
         | Page::Performance
         | Page::DesktopMenu
+        | Page::Arrange
         | Page::Wallpapers
         | Page::Wallpaper
         | Page::AddWallpaper => &[DocId::Config],
