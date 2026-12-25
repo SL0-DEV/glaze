@@ -1,7 +1,9 @@
 //! What the person's own agents can ask of Task Manager (`glaze_agent`, `--agent`), behind the
 //! same checks as its own buttons: never Windows' processes, Glaze's, or another person's.
 use crate::{
-    action, hardware, performance, rows,
+    action, hardware,
+    kernel::{self, Kernel},
+    performance, rows,
     sample::{Kind, Sample, Sampler, Task, Usage},
     slow,
     startup::{self, Startup},
@@ -21,8 +23,11 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
         "performance" => Ok(performance_json(&*sample(true)?).into()),
         "whats_slow" => {
             let snap = sample(false)?;
-            let boot = slow::read_boot_report();
-            Ok(slow_json(&snap, &boot).into())
+            let (boot, kernel) = std::thread::scope(|scope| {
+                let kernel = scope.spawn(kernel::read);
+                (slow::read_boot_report(), kernel.join().unwrap_or_default())
+            });
+            Ok(slow_json(&snap, &boot, &kernel).into())
         }
         "app_history" => Ok(app_history_json(&*sample(false)?, &call.read()?).into()),
         "startup_programs" => {
@@ -286,10 +291,16 @@ fn record_json(record: &Record) -> Value {
     out
 }
 
-fn slow_json(s: &Sample, boot: &slow::BootReport) -> Value {
+fn slow_json(s: &Sample, boot: &slow::BootReport, kernel: &Kernel) -> Value {
     let summary = slow::analyze(s);
     json!({
-        "issues": summary.issue_count(),
+        "issues": summary.issue_count() + kernel.leaks.len(),
+        "windows_and_drivers": {
+            "memory": size(kernel.fixed + kernel.paged),
+            "never_paged_out": size(kernel.fixed),
+            "leaks": kernel.leaks.iter().map(|l| json!({"title": l.title, "detail": l.detail})).collect::<Vec<_>>(),
+            "largest": kernel.largest(8).into_iter().map(|(name, bytes)| json!({"for": name, "memory": size(bytes)})).collect::<Vec<_>>(),
+        },
         "unresponsive_windows": summary.hung.iter().map(|h| json!({
             "pid": h.id.0,
             "name": h.name,
@@ -605,7 +616,8 @@ mod tests {
         assert!(past["Wi-Fi"]["peak"].as_str().unwrap().ends_with("/s") && past["send:Wi-Fi"]["peak_at"].is_string());
         assert_eq!(perf["since_sign_in"], Value::Null);
 
-        let slow_out = slow_json(&s, &crate::fixture::boot_report());
+        let slow_out = slow_json(&s, &crate::fixture::boot_report(), &crate::fixture::kernel());
+        assert!(slow_out["windows_and_drivers"]["leaks"][0]["detail"].as_str().unwrap().contains("Radeon"));
         assert!(slow_out["issues"].as_u64().unwrap() >= 2);
         assert_eq!(slow_out["unresponsive_windows"].as_array().unwrap().len(), 1);
         assert_eq!(slow_out["boot"]["last_bios_seconds"], 14.2);

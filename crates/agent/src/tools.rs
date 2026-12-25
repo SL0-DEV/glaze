@@ -658,7 +658,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "whats_slow",
         title: "Find what is slow",
-        about: "Why the PC feels slow: windows that don't answer, full memory, busy disks, slow start-ups.",
+        about: "Why the PC feels slow: windows that don't answer, full memory, leaks in drivers, busy disks, slow start-ups.",
         program: Tasks,
         effect: Reads,
         first: "",

@@ -1,7 +1,8 @@
 use crate::{
-    app::App,
+    app::{App, Prompt},
     glaze::Reading,
     hardware,
+    kernel::{Fix, Kernel},
     rows::Page,
     sample::{Device, Id, Kind, Sample, Task},
     slow,
@@ -1641,10 +1642,74 @@ pub fn glaze(m: &App) -> El<App> {
     panel.pad_y(4.)
 }
 
+/// What Windows and its drivers hold, which no program's row shows, and the leaks behind it.
+fn kernel_card(m: &App, kernel: &Kernel) -> El<App> {
+    let line = |title: String, detail: String| {
+        col()
+            .w(0.)
+            .grow(1.)
+            .gap(2.)
+            .child(text(title).font(TextRole::Callout).color(token::LABEL))
+            .child(text(detail).font(TextRole::Footnote).color(token::SECONDARY).wrap(5))
+    };
+    let action = |label: &str, key: &str| Button::new(label.to_owned()).key(key.to_owned()).kind(ButtonKind::Gray);
+    let mut card = col().pad(8.).gap(8.).radius(8.).fill(parts::SIDE).child(
+        row()
+            .align(Align::Center)
+            .child(text("Memory of Windows and its drivers").font(TextRole::Headline).color(token::LABEL).grow(1.))
+            .child(text(size(kernel.fixed + kernel.paged)).font(TextRole::Callout).color(token::SECONDARY)),
+    );
+    for (i, leak) in kernel.leaks.iter().enumerate() {
+        let mut r = row().gap(10.).align(Align::Center).child(line(leak.title.clone(), leak.detail.clone()));
+        let key = format!("kernel-fix/{i}");
+        let button = match leak.fix.clone() {
+            Some(Fix::TurnOff(adapter)) => {
+                Some(action("Turn off…", &key).on_press(move |m: &mut App| m.prompt = Some(Prompt::Adapter(adapter.clone(), false))))
+            }
+            Some(Fix::Page(url)) => Some(action("Open AMD's page", &key).on_press(move |m: &mut App| m.open_page(url))),
+            Some(Fix::Program(pid)) => m.sample.tasks.iter().find(|t| t.id.0 == pid).map(|t| {
+                let id = t.id;
+                action(&format!("Show {}", t.info.name), &key).on_press(move |m: &mut App| m.inspect_task(id))
+            }),
+            None => None,
+        };
+        if let Some(button) = button {
+            r = r.child(button.build());
+        }
+        card = card.child(r);
+    }
+    for adapter in kernel.adapters.iter().filter(|a| a.off) {
+        let on = adapter.clone();
+        card = card.child(
+            row()
+                .gap(10.)
+                .align(Align::Center)
+                .child(line(format!("{} is turned off", adapter.name), "A screen connected to it stays dark.".into()))
+                .child(
+                    action("Turn on…", &format!("kernel-on/{}", adapter.device))
+                        .on_press(move |m: &mut App| m.prompt = Some(Prompt::Adapter(on.clone(), true)))
+                        .build(),
+                ),
+        );
+    }
+    let mut parts = col().gap(2.);
+    for (name, bytes) in kernel.largest(5) {
+        parts = parts.child(
+            row()
+                .h(20.)
+                .gap(12.)
+                .align(Align::Center)
+                .child(text(name).font(TextRole::Footnote).color(token::SECONDARY).grow(1.).min_w(0.))
+                .child(text(size(bytes)).font(TextRole::Footnote).color(token::LABEL)),
+        );
+    }
+    card.child(parts)
+}
+
 /// Honest, zero-admin responsiveness diagnostics: hung windows, disk queues, pressure, boot times.
 pub fn slow_page(m: &App) -> El<App> {
     let summary = slow::analyze(&m.sample);
-    let issues = summary.issue_count();
+    let issues = summary.issue_count() + m.kernel.as_ref().map_or(0, |k| k.leaks.len());
 
     let mut page = col()
         .w_full()
@@ -1787,6 +1852,10 @@ pub fn slow_page(m: &App) -> El<App> {
             pcard = pcard.child(r);
         }
         page = page.child(pcard);
+    }
+
+    if let Some(kernel) = &m.kernel {
+        page = page.child(kernel_card(m, kernel));
     }
 
     // 3. Disk queues and response times

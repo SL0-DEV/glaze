@@ -8,6 +8,7 @@ mod fixture;
 mod glaze;
 mod hardware;
 mod indexing;
+mod kernel;
 mod lookup;
 mod performance;
 mod rows;

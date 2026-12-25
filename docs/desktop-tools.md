@@ -105,6 +105,7 @@ The pages are in a rail at the left: icons only, or with their names after **Ctr
 - **Startup apps** lists Run entries, Startup folders and scheduled tasks triggered at boot or sign-in. Dates appear where available. Current memory is a guide to the cost of keeping an app open. Changing a scheduled task affects all of its triggers.
 - **App history** adds up the processor time and disk use of each app since you opened Task Manager, with the most memory it held.
 - **What's slow** names what is in the way now: windows that don't answer, a busy processor or disk, memory that is nearly full. It also shows how long the last starts of Windows took.
+  **Memory of Windows and its drivers** shows what no program's row does, and names the leaks behind it: a version of AMD's display driver that keeps something of every program that starts, programs that have ended but are still held by another, or a driver with more than 2 GB. If no screen uses the leaking display adapter, it can be turned off there, and on again.
 - **Services** shows dependencies and the host process. Right-click to change start type after confirmation, start, stop or restart. Windows may ask for permission.
 
 Ctrl+1 through Ctrl+9 open the pages in the rail's order: Processes, Performance, App history, Startup apps, Users, Details, Services, Glaze and What's slow. Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies details and Delete ends the selected task. Sampling runs once a second while visible.

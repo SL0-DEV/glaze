@@ -1,6 +1,7 @@
 //! Entirely invented data; fixture actions never reach Windows.
 use crate::{
     hardware::{CpuInfo, MemoryInfo},
+    kernel::{Adapter, Fix, Kernel, Leak, Part},
     sample::*,
     services::Service,
     slow::{AppDelay, BootReport, BootTiming},
@@ -329,6 +330,28 @@ pub fn sample(frame: usize) -> Sample {
         });
     }
     s
+}
+
+pub fn kernel() -> Kernel {
+    let part = |tag: &str, name, bytes: u64, fixed| Part { tag: tag.into(), name, bytes: bytes << 20, pieces: 9_800_000, fixed };
+    let adapter = Adapter { name: "Radeon Graphics".into(), amd: true, version: [32, 0, 21030, 2001], in_use: false, off: false, device: r"PCI\RADEON\1".into() };
+    Kernel {
+        paged: 1240 << 20,
+        fixed: 4380 << 20,
+        parts: vec![
+            part("File", Some("Open files"), 3740, true),
+            part("D2d", None, 300, false),
+            part("DxgK", Some("Graphics"), 210, false),
+            part("MmSt", Some("Files kept in memory"), 180, false),
+            part("FMfn", Some("Filters over the file system, such as antivirus programs"), 120, false),
+        ],
+        leaks: vec![Leak {
+            title: "AMD's display driver doesn't give memory back".into(),
+            detail: "3.9 GB so far. It keeps something of every program that starts, until Windows restarts. No screen is connected to Radeon Graphics, so it can also be turned off.".into(),
+            fix: Some(Fix::TurnOff(adapter.clone())),
+        }],
+        adapters: vec![adapter],
+    }
 }
 
 pub fn boot_report() -> BootReport {

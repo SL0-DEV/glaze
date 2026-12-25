@@ -3,6 +3,7 @@ use crate::{
     fixture,
     glaze::{Edit, Measurement, Reading},
     indexing::{self, Plan},
+    kernel::{self, Adapter, Kernel},
     performance::History,
     rows::{self, AppHistory, Column, GroupKind, Page, Table},
     sample::{Id, Sample, Sampler, Task},
@@ -60,6 +61,7 @@ pub enum Message {
     Services(u64, Result<Vec<Service>>),
     Startup(u64, Result<Vec<Startup>>),
     Boot(BootReport),
+    Kernel(Kernel),
     /// A program's icon, and what it calls itself.
     Icon(String, Option<Arc<Image>>, Option<Arc<str>>),
     Done(Result<Effect>),
@@ -92,6 +94,8 @@ pub enum Prompt {
     EndTree(Vec<Task>),
     Index(Plan),
     Efficiency(Edit),
+    /// Turn this display adapter off, or on again.
+    Adapter(Adapter, bool),
 }
 #[derive(Default)]
 pub struct Run {
@@ -115,6 +119,8 @@ pub struct App {
     pub history: History,
     pub app_history: AppHistory,
     pub boot_report: Option<BootReport>,
+    /// What the kernel holds, since What's slow was opened.
+    pub kernel: Option<Kernel>,
     pub boot_loading: bool,
     pub device: String,
     pub small: bool,
@@ -184,6 +190,7 @@ impl App {
             history: History::default(),
             app_history: AppHistory::default(),
             boot_report: None,
+            kernel: None,
             boot_loading: false,
             device: "CPU".into(),
             small: false,
@@ -267,6 +274,13 @@ impl App {
             std::process::Command::new(std::env::current_exe()?.with_file_name("glaze-files.exe"))
                 .args(["--storage", &path])
                 .spawn()?;
+            Ok(Effect::Refresh)
+        });
+    }
+
+    pub fn open_page(&mut self, url: &'static str) {
+        self.work(move || {
+            glaze_desktop::opening::open("open", url, None, None)?;
             Ok(Effect::Refresh)
         });
     }
@@ -390,6 +404,7 @@ impl App {
     pub fn load_boot_report(&mut self) {
         if self.fixture {
             self.boot_report = Some(fixture::boot_report());
+            self.kernel = Some(fixture::kernel());
             self.boot_loading = false;
             return;
         }
@@ -397,6 +412,9 @@ impl App {
             return;
         }
         self.boot_loading = true;
+        self.handle.spawn("tasks-kernel", |h| {
+            h.send(Message::Kernel(kernel::read()));
+        });
         self.handle.spawn("tasks-boot", |h| {
             h.send(Message::Boot(slow::read_boot_report()));
         });
@@ -839,6 +857,11 @@ impl App {
             Some(Prompt::Freeze(task)) => {
                 self.work(move || Ok(Effect::Note(action::perform(&task, Action::Freeze(true))?)))
             }
+            Some(Prompt::Adapter(adapter, on)) => self.work(move || {
+                kernel::turn(&adapter, on)?;
+                let done = if on { "is on again" } else { "is off. Restart Windows to get the memory back" };
+                Ok(Effect::Note(format!("{} {done}.", adapter.name)))
+            }),
             Some(Prompt::Restart(task)) => self.work(move || {
                 action::restart(&task)?;
                 Ok(Effect::Refresh)
@@ -942,6 +965,7 @@ impl App {
                 self.boot_loading = false;
                 self.boot_report = Some(report);
             }
+            Message::Kernel(now) => self.kernel = Some(now),
             Message::Icon(path, image, name) => {
                 self.icons.borrow_mut().insert(path.clone(), image);
                 if let Some(name) = name {

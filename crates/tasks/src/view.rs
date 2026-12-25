@@ -1398,6 +1398,21 @@ fn prompt(m: &App, p: &Prompt) -> Overlay<App> {
             "Freeze",
         )
         .build(),
+        Prompt::Adapter(a, false) => dialog(
+            "Turn off this display adapter?",
+            format!(
+                "{} is turned off in Device Manager. No screen uses it now, and one that is connected to it later stays dark until it is turned on again here. The memory comes back when Windows restarts.",
+                a.name
+            ),
+            "Turn off",
+        )
+        .build(),
+        Prompt::Adapter(a, true) => dialog(
+            "Turn on this display adapter?",
+            format!("Windows uses {} again. Screens may flicker for a moment.", a.name),
+            "Turn on",
+        )
+        .build(),
         Prompt::Restart(t) => dialog(
             "Restart app?",
             format!(
