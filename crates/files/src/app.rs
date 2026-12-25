@@ -10,6 +10,7 @@ use crate::{
     trash,
 };
 use anyhow::Result;
+pub(crate) use glaze_desktop::clipboard_file::Kind as Clip;
 use glaze_ui::{icons::Icon, *};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -294,15 +295,6 @@ pub fn control() -> bool {
 pub fn shift() -> bool {
     // SAFETY: GetKeyState is a read-only query on this UI thread.
     unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
-}
-
-pub fn clipboard_has_files() -> bool {
-    // SAFETY: this read-only format query neither opens the clipboard nor borrows its data.
-    unsafe {
-        use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-        IsClipboardFormatAvailable(15).is_ok()
-            || IsClipboardFormatAvailable(RegisterClipboardFormatW(windows::Win32::UI::Shell::CFSTR_SHELLIDLIST)).is_ok()
-    }
 }
 
 impl App {
@@ -1461,6 +1453,14 @@ impl App {
         self.shown.get(*self.selection.items.first()?)
     }
 
+    /// What Paste would put into this folder. Only a real folder takes a new file.
+    pub(crate) fn pasting(&self) -> Option<Clip> {
+        let location = self.location.as_ref().filter(|l| l.accepts_files())?;
+        glaze_desktop::clipboard_file::kind().filter(|kind| {
+            *kind == Clip::Files || (location.filesystem && !trash::is(&location.path))
+        })
+    }
+
     fn folder_target(&self) -> Option<&str> {
         self.single_item()
             .filter(|e| e.directory)
@@ -1597,12 +1597,17 @@ impl App {
                     self.status = "An operation is already running".into();
                     return Ok(());
                 }
-                if let Some(location) = self.location.as_ref().filter(|l| l.accepts_files())
-                    && clipboard_has_files()
-                {
-                    let folder = location.path.clone();
-                    self.backend.ask_shell(move |_| Ok(Some(Reply::Paste(transfer::paste(folder)?))));
-                }
+                let Some(kind) = self.pasting() else { return Ok(()) };
+                let folder = self.location.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+                self.backend.ask_shell(move |_| {
+                    Ok(Some(match kind {
+                        Clip::Files => Reply::Paste(transfer::paste(folder)?),
+                        Clip::Text | Clip::Picture => {
+                            let path = glaze_desktop::clipboard_file::Copied::read()?.save(Path::new(&folder))?;
+                            Reply::Made(path.to_string_lossy().into_owned())
+                        }
+                    }))
+                });
             }
             Command::Delete => self.delete_selection(false)?,
             Command::Fullscreen => self.surface.toggle_fullscreen(),
@@ -2201,10 +2206,14 @@ impl App {
                 action("New folder…", Command::NewFolder, '\u{E8F4}', writable),
                 action("New text file…", Command::NewFile, '\u{E8A5}', writable),
                 action(
-                    "Paste",
+                    match self.pasting() {
+                        Some(Clip::Text) => "Paste as a text file",
+                        Some(Clip::Picture) => "Paste as a picture file",
+                        _ => "Paste",
+                    },
                     Command::Paste,
                     '\u{E77F}',
-                    !self.busy && self.location.as_ref().is_some_and(Location::accepts_files) && clipboard_has_files(),
+                    !self.busy && self.pasting().is_some(),
                 ),
             ]);
         }
@@ -3807,6 +3816,14 @@ impl App {
                     } else {
                         self.operation(operation)?;
                     }
+                }
+                Reply::Made(path) => {
+                    changed = true;
+                    if self.location.as_ref().is_some_and(|l| Path::new(&path).parent() == Some(Path::new(&l.path))) {
+                        self.columns.pending_select = Some(path);
+                        self.refresh()?;
+                    }
+                    self.status = "Pasted as a new file. F2 renames it".into();
                 }
                 Reply::ShellMenu(done) => {
                     changed = true;

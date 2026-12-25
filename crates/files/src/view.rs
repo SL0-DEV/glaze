@@ -1369,17 +1369,16 @@ fn tools(f: &mut Frame<'_>, app: &App, mut nav: Rect, width: f32, preview: bool)
 }
 
 /// What can be done with the selected files, at the right end of the status row, and Paste while
-/// there is something to paste. Gives back what is left of the row.
+/// there are files or a picture to paste (some text nearly always is). Gives back what is left of the row.
 fn selection_tools(f: &mut Frame<'_>, app: &App, mut row: Rect) -> Rect {
     if app.in_bin() || app.busy {
         return row;
     }
     let chosen = !app.selection.items.is_empty();
-    let accepts = app.location.as_ref().is_some_and(shell::Location::accepts_files);
     let all = [
         (CUT, SCISSORS, "Cut (Ctrl+X)", app.can_modify_selection()),
         (COPY, Icon::Copy, "Copy (Ctrl+C)", chosen),
-        (PASTE, Icon::Clipboard, "Paste (Ctrl+V)", accepts && clipboard_has_files()),
+        (PASTE, Icon::Clipboard, "Paste (Ctrl+V)", matches!(app.pasting(), Some(Clip::Files | Clip::Picture))),
         (RENAME, Icon::Edit, "Rename (F2)", app.can_rename_selection()),
         (DELETE, Icon::Delete, "Recycle (Delete)", app.can_modify_selection()),
     ];

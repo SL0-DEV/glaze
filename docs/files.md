@@ -75,7 +75,7 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 - One row holds the way back and up, the address, the search field and at its end New folder, the
   layouts (**Details**, **Icons**, **Columns**), the second pane and the preview; a narrow window
   keeps the layouts in the **More** menu. What can be done with a selection (cut, copy, rename,
-  recycle, and paste while there is something to paste) stands at the end of the bottom row.
+  recycle, and paste while there are files or a picture to paste) stands at the end of the bottom row.
   Switching
   layouts keeps the visible focus or the first visible item in view. **View** also sets the
   size of icons (`Ctrl++`, `Ctrl+-`, `Ctrl+0`), compact or comfortable rows, and hidden items.
@@ -219,6 +219,9 @@ and the dock's bin open it too.
 
 - **Restore** beside the address or on a right click puts the selected items back, and **Restore all**
   everything. Folders that are gone are made again, and Windows asks before anything is replaced.
+- **Ctrl+V with something else than files makes a file of it:** a copied picture becomes a PNG named
+  by the time, a text a `.txt` named by its first words, a link an internet shortcut named by its
+  site. Nothing is ever replaced. The desktop's own menu does the same.
 - Drag an item onto a folder, or cut and paste it, to put it somewhere else. Drop anything on the
   bin in the sidebar to delete it.
 - Opening a deleted file shows it in Quick Look, where nothing can be saved into the bin by mistake.

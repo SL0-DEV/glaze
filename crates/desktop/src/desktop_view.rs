@@ -28,7 +28,7 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_Desktop, FVM_ICON, FWF_NOICONS, IContextMenu,
     IFolderView2, ILFindLastID, IShellBrowser, IShellView, IShellWindows, KF_FLAG_DEFAULT,
-    SHCNE_CREATE, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
+    _SVSIF, SHCNE_CREATE, SHCNE_ID, SHCNE_MKDIR, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
     SHParseDisplayName, SID_STopLevelBrowser, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN,
     SVGIO_ALLVIEW, SVGIO_BACKGROUND, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE,
     SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
@@ -342,6 +342,17 @@ impl DesktopView {
                 SHCNE_CREATE
             }
         };
+        self.show_new(&path, event, SVSI_EDIT)
+    }
+
+    /// Makes a new file of the picture, text or link on the clipboard and selects it.
+    pub fn paste_as_file(&self) -> Result<()> {
+        let path = crate::clipboard_file::Copied::read()?.save(&desktop_folder()?)?;
+        self.show_new(&path, SHCNE_CREATE, SVSI_SELECT)
+    }
+
+    /// Tells the desktop of a new item and selects it; with `SVSI_EDIT` its name can be typed.
+    fn show_new(&self, path: &Path, event: SHCNE_ID, how: _SVSIF) -> Result<()> {
         let wide = HSTRING::from(path.as_os_str());
         // SAFETY: `wide` is a NUL-terminated path that outlives the calls; the flush makes the
         // view learn of the item before we select it. The ID list is freed after use.
@@ -355,7 +366,7 @@ impl DesktopView {
             let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
             SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut id, 0, None)?;
             let flags = [
-                SVSI_EDIT,
+                how,
                 SVSI_SELECT,
                 SVSI_ENSUREVISIBLE,
                 SVSI_FOCUSED,

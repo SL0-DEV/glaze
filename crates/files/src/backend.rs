@@ -46,6 +46,8 @@ pub enum Reply {
     },
     /// The clipboard's files, to be put where they were asked for.
     Paste(Operation),
+    /// A new file made of the clipboard's text or picture.
+    Made(String),
     Places(Vec<crate::places::Place>),
     /// Windows' own menu is closed, and what it did is done.
     ShellMenu(Result<(), String>),

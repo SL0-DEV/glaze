@@ -59,7 +59,7 @@ gap.
 | `sort` | Name / size / item type / date modified, ascending / descending (`IFolderView2::SetSortColumns`) |
 | `refresh` | `IShellView::Refresh` |
 | `new` | Folder, text document: created in the Desktop folder, announced to the shell (`SHChangeNotify`) and put into rename mode (`IShellView::SelectItem(SVSI_EDIT)`), like Explorer's "New" |
-| `paste` | The `paste` verb of the desktop's own background `IContextMenu`, so copy/move semantics and conflict prompts are Explorer's. Greyed out unless the clipboard holds files |
+| `paste` | The `paste` verb of the desktop's own background `IContextMenu`, so copy/move semantics and conflict prompts are Explorer's. A copied picture, text or link becomes a new file, and the entry says so. Greyed out when there is nothing to paste |
 | `wallpaper` | Opens Studio |
 | `widgets` | Toggles widget edit mode |
 | `display`, `personalize` | `ms-settings:display`, `ms-settings:personalization` |
@@ -187,7 +187,6 @@ All by design or by the limits of a hook that must stay cheap; in each, the next
 - Only the **bare desktop** is handled. Right-clicking a desktop *widget* is the widget's business.
 - A hung window under the cursor can slow the press decision (`WindowFromPoint`); the hook never
   waits longer than Windows' own hook timeout.
-- *Paste* is enabled for files only (`CF_HDROP`); Explorer can paste more.
 - Menu items are English.
 - A cursor that is over the desktop while another app has a modal dialog still gets our menu.
 - Security tools may flag any low-level mouse hook. Turn the option off if yours does.

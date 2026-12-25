@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use glaze_config::desktop_menu::{Builtin, DesktopMenu, Entry as Configured};
+use glaze_desktop::clipboard_file::Kind as Clip;
 use glaze_desktop::desktop_view::{IconSize, NewItem, SortKey};
 use glaze_ui::{Entry, Image, MenuIcon};
 
@@ -88,7 +89,8 @@ pub struct ViewState {
     pub align_to_grid: bool,
     /// The sort column and whether it is ascending.
     pub sort: Option<(SortKey, bool)>,
-    pub can_paste: bool,
+    /// What the clipboard holds that can go on the desktop.
+    pub paste: Option<Clip>,
     /// Wallpapers change by themselves, so "Next wallpaper" follows "Change wallpaper".
     pub rotating: bool,
 }
@@ -461,10 +463,15 @@ fn builtin_item(builtin: Builtin, state: ViewState, sources: Sources) -> Item {
             .with_icon(icon(glyph::NEW))
         }
         Builtin::Paste => Entry::Action {
-            label: "Paste".into(),
+            label: match state.paste {
+                Some(Clip::Text) => "Paste as a text file",
+                Some(Clip::Picture) => "Paste as a picture file",
+                _ => "Paste",
+            }
+            .into(),
             command: Command::Paste,
             checked: None,
-            enabled: state.can_paste,
+            enabled: state.paste.is_some(),
         }
         .with_icon(icon(glyph::PASTE)),
         Builtin::Wallpaper => Entry::action("Change wallpaper", Command::OpenStudio),
@@ -715,7 +722,7 @@ mod tests {
             auto_arrange: false,
             align_to_grid: true,
             sort: Some((SortKey::Modified, false)),
-            can_paste: false,
+            paste: None,
             rotating: false,
         };
         let items = build_with(&DesktopMenu::default(), state, Sources::default());
@@ -774,7 +781,7 @@ mod tests {
             auto_arrange: false,
             align_to_grid: true,
             sort: Some((SortKey::Name, true)),
-            can_paste: false,
+            paste: None,
             rotating: false,
         };
         let shell = shell();

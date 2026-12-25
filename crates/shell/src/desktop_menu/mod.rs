@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use glaze_config::DesktopMenu as MenuConfig;
+use glaze_desktop::clipboard_file;
 use glaze_desktop::desktop_hit::IconMap;
 use glaze_desktop::desktop_view::{self, DesktopView, SortKey};
 use glaze_desktop::hold::Fact;
@@ -472,7 +473,11 @@ fn run_on_desktop(command: Command) -> Result<()> {
         }
         Command::Refresh => DesktopView::open()?.refresh()?,
         Command::New(item) => DesktopView::open()?.create(item)?,
-        Command::Paste => DesktopView::open()?.paste()?,
+        Command::Paste => match clipboard_file::kind() {
+            Some(clipboard_file::Kind::Files) => DesktopView::open()?.paste()?,
+            Some(_) => DesktopView::open()?.paste_as_file()?,
+            None => {}
+        },
         Command::Terminal => open_terminal()?,
         Command::Custom { command, args } => run_custom(&command, &args)?,
         _ => unreachable!("handled on the menu thread"),
@@ -530,7 +535,7 @@ unsafe extern "system" fn on_foreground(
 }
 
 fn view_state() -> ViewState {
-    let clipboard = clipboard_has_files();
+    let paste = clipboard_file::kind();
     match DesktopView::open() {
         Ok(view) => {
             let (auto_arrange, align_to_grid) = view.arrangement().unwrap_or_default();
@@ -540,7 +545,7 @@ fn view_state() -> ViewState {
                 auto_arrange,
                 align_to_grid,
                 sort: view.sort().ok().flatten(),
-                can_paste: clipboard,
+                paste,
                 rotating: false,
             }
         }
@@ -548,7 +553,7 @@ fn view_state() -> ViewState {
             log::debug!("desktop menu: view state unavailable: {e:#}");
             ViewState {
                 icons_visible: true,
-                can_paste: clipboard,
+                paste,
                 ..ViewState::default()
             }
         }
@@ -583,13 +588,6 @@ fn mark(px: u32) -> Option<Arc<Image>> {
 fn icon_pixels(tokens: &Tokens, dpi: u32) -> i32 {
     (glaze_ui::menu::ICON_SIZE * dpi.max(96) as f32 / 96.0 * tokens.scale.clamp(0.5, 2.0)).round()
         as i32
-}
-
-fn clipboard_has_files() -> bool {
-    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
-    // CF_HDROP: files copied or cut in Explorer.
-    // SAFETY: no preconditions.
-    unsafe { IsClipboardFormatAvailable(15) }.is_ok()
 }
 
 /// An on-demand Files launch is offered only while the same folder-routing experiment is on.
