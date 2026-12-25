@@ -289,7 +289,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
             ui::Row::new(own.name.clone())
                 .key(format!("paired/{}", own.id))
                 .detail(detail)
-                .icon(own.icon.clone())
+                .icon(own.icon)
                 .end(app, ui::buttons(connect.into_iter().chain([remove])))
         }),
     ));
@@ -300,7 +300,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
     let add = if looking { add.button(app, "Stop", stop) } else { add.button(app, "Look for devices", start_looking) };
     let mut new = vec![add];
     new.extend(state.near.iter().map(|own| {
-        let row = ui::Row::new(own.name.clone()).key(format!("near/{}", own.id)).icon(own.icon.clone());
+        let row = ui::Row::new(own.name.clone()).key(format!("near/{}", own.id)).icon(own.icon);
         if state.pairing.as_ref() == Some(&own.id) {
             return row.fact(app, "Pairing…");
         }

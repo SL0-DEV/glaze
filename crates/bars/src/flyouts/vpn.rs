@@ -60,9 +60,9 @@ fn entries() -> Result<Vec<Entry>> {
         let name = wide(&item.szEntryName);
         let first = RASENTRYW { dwSize: size_of::<RASENTRYW>() as u32, ..Default::default() };
         let props = array(first, |buffer, bytes, count| {
-            // SAFETY: RASENTRY can have variable length data following the fixed entry.
-            // Keep the full buffer aligned and only inspect the first record.
             *count = 1;
+            // SAFETY: RASENTRY can have variable length data following the fixed entry.
+            // The full buffer stays aligned and only the first record is read.
             unsafe {
                 RasGetEntryPropertiesW(&HSTRING::from(&book), &HSTRING::from(&name), Some(buffer), bytes, None, None)
             }
