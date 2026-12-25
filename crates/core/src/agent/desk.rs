@@ -322,6 +322,7 @@ impl Desk {
                 })?;
                 Ok(on_shelf(&shelf))
             }
+            "sound" => sound(&read(tool, input)?),
             "open" => open(&read(tool, input)?),
             "windows" => {
                 let Nothing {} = read(tool, input)?;
@@ -466,6 +467,54 @@ struct Limit {
 struct Shelve {
     add: Vec<PathBuf>,
     remove: Vec<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Sound {
+    level: Option<u8>,
+    mute: Option<bool>,
+    program: Option<String>,
+    output: Option<String>,
+}
+
+/// Changes what is asked for, and says how loud everything is then.
+fn sound(ask: &Sound) -> Result<Value> {
+    use glaze_bars::{audio::Audio, flyouts::mixer::MixerLane, wake::Waker};
+    let waker = || Waker::new(std::sync::mpsc::channel().0, 0);
+    let mut mixer = MixerLane::new(waker(), std::env::temp_dir());
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    if let Some(name) = &ask.output {
+        let devices = mixer.devices();
+        let to = devices.iter().find(|d| same(&d.name, name)).with_context(|| {
+            format!("There is no output {name:?}, only {}.", devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "))
+        })?;
+        mixer.set_output(&to.id).map_err(|e| anyhow!(e))?;
+    }
+    let level = ask.level.map(|level| f32::from(level.min(100)) / 100.0);
+    let changes = level.is_some() || ask.mute.is_some();
+    match &ask.program {
+        Some(name) => {
+            let theirs: Vec<_> = mixer.read().sessions.into_iter().filter(|s| same(&s.name, name)).collect();
+            ensure!(!theirs.is_empty(), "{name} plays nothing right now.");
+            for session in theirs.iter().filter(|_| changes) {
+                mixer.set_session(&session.id, level, ask.mute).map_err(|e| anyhow!(e))?;
+            }
+        }
+        None if changes => {
+            let audio = Audio::new(waker()).context("This PC has no sound output")?;
+            audio.change(level, ask.mute, None).context("The volume can't be changed")?;
+        }
+        None => {}
+    }
+    let percent = |level: f32| (level * 100.0).round() as u8;
+    let now = Audio::new(waker()).and_then(|audio| audio.read());
+    let state = mixer.read();
+    Ok(json!({
+        "level": now.map(|v| percent(v.level)), "muted": now.map(|v| v.muted),
+        "outputs": state.devices.iter().map(|d| json!({"name": d.name, "used": d.default})).collect::<Vec<_>>(),
+        "programs": state.sessions.iter().map(|s| json!({"name": s.name, "level": percent(s.level), "muted": s.muted, "plays": s.active})).collect::<Vec<_>>(),
+    }))
 }
 
 fn on_shelf(shelf: &Shelf) -> Value {

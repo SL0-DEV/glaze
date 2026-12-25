@@ -566,9 +566,9 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
 }
 
 #[derive(Default)]
-struct ProcessIdentity {
-    exe: Option<String>,
-    aumid: Option<String>,
+pub(crate) struct ProcessIdentity {
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
 }
 
 /// `x.exe` for `x.exe.old-<anything>`.
@@ -585,8 +585,17 @@ pub fn program_of(hwnd: HWND) -> Option<String> {
     process_identity(pid).exe
 }
 
+/// The program that `hwnd` belongs to, as its lowercase path and its AppUserModelID.
+pub fn identity_of(hwnd: HWND) -> (Option<String>, Option<String>) {
+    let mut pid = 0;
+    // SAFETY: as in `program_of`.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let process = process_identity(pid);
+    (process.exe, window_aumid(hwnd).or(process.aumid))
+}
+
 /// Packaged desktop apps can have only a process AppID, with no window property.
-fn process_identity(pid: u32) -> ProcessIdentity {
+pub(crate) fn process_identity(pid: u32) -> ProcessIdentity {
     // SAFETY: both queries share a limited handle; buffers outlive the calls.
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {

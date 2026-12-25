@@ -43,6 +43,7 @@ Any other MCP client takes this:
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
 | Plans and to-dos | `agenda_read`, `agenda_change` |
 | The shelf | `shelf_read`, `shelf_change` |
+| Volume of the PC and of each program, and the output | `sound` |
 | What is left of AI plans | `ai_limits` |
 | Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open`, `notes_compare` |
 | Capture | `capture_read` (text and QR codes in a picture file) |

@@ -1404,6 +1404,7 @@ pub static SETTINGS: &[Setting] = &[
     .more("Apps"),
     sel("dock_app_click", "Click on the app in front", "", B, "/dock/app_click", &[(r#""minimize""#, "Minimizes it"), (r#""cycle""#, "Goes to its next window"), (r#""previews""#, "Shows its windows"), (r#""keep""#, "Does nothing")], r#""minimize""#, DOCK).more("Apps"),
     sel("dock_app_middle", "Middle click on an app", "", B, "/dock/app_middle", &[(r#""new""#, "Opens another window"), (r#""close""#, "Closes its window"), (r#""none""#, "Does nothing")], r#""new""#, DOCK).more("Apps"),
+    sel("dock_app_wheel", "Wheel over an app", "", B, "/dock/app_wheel", &[(r#""windows""#, "Goes through its windows"), (r#""volume""#, "Changes its volume"), (r#""none""#, "Does nothing")], r#""windows""#, DOCK).more("Apps").words("scroll sound loud"),
     sel("dock_folders", "Click on a folder", "", B, "/dock/folders", &[(r#""grid""#, "Shows its newest files"), (r#""list""#, "Shows them as a list"), (r#""open""#, "Opens it")], r#""grid""#, DOCK).more("Apps").words("downloads stack newest pinned"),
     sel("dock_app_icons", "Icon colors", "", B, "/dock/app_icons", &[(r#""color""#, "Their own"), (r#""gray""#, "Gray"), (r#""mono""#, "The text color")], r#""color""#, DOCK).more("Apps").words("monochrome grayscale"),
     sw("dock_dim", "Fade the apps behind", "Only the app in front stays bright", B, "/dock/dim", false, DOCK).more("Apps"),

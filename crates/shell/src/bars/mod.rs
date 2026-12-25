@@ -32,10 +32,11 @@ pub(crate) mod view;
 use crate::{flyouts, glass};
 use anyhow::Result;
 use bar::Bar;
+use glaze_bars::flyouts::winkey::Sound;
 use glaze_bars::{
     self as providers, BarsConfig, Module, ModuleRef, TaskbarMode,
     actions::{BarKind, bar_modules, Button as TrayButton, Direction, MediaAction, PowerAction},
-    config::{self, Action, AppClick, AppMiddle, BuiltinAction, Clicks, Extra, Filled, FolderClick, Pinned, Trigger},
+    config::{self, Action, AppClick, AppMiddle, AppWheel, BuiltinAction, Clicks, Extra, Filled, FolderClick, Pinned, Trigger},
     events::{self, Broadcast},
     style::Family,
     system,
@@ -289,6 +290,8 @@ pub struct Bars {
     /// The displays where the frontmost window that fills them is one of those.
     full_displays: Vec<String>,
     last_wheel: Option<Instant>,
+    /// The part of a notch that a touchpad has turned so far.
+    turned: i32,
     /// A click that waits to see whether a second one makes it a double click.
     single_due: Option<Single>,
     /// The second click of a double click is still held down.
@@ -543,6 +546,7 @@ impl Bars {
             full_windows: Vec::new(),
             full_displays: Vec::new(),
             last_wheel: None,
+            turned: 0,
             single_due: None,
             doubled: false,
             preview: None,
@@ -2304,14 +2308,24 @@ impl Bars {
                 }
             }
             Event::Wheel(p, delta) => {
-                if *delta != 0
-                    && self
-                        .last_wheel
-                        .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(120))
-                {
+                let target = self.bars[index].frame.target(p.at).map(|(_, t)| t);
+                let input = if *delta > 0 { Trigger::WheelUp } else { Trigger::WheelDown };
+                let since = self.last_wheel.map_or(Duration::MAX, |last| now.duration_since(last));
+                if *delta == 0 {
+                } else if by_notches(&self.bars[index], target.as_ref(), input) {
+                    // A touchpad sends parts of a notch.
+                    if since > Duration::from_millis(400) || self.turned.signum() != i32::from(delta.signum()) {
+                        self.turned = 0;
+                    }
                     self.last_wheel = Some(now);
-                    let target = self.bars[index].frame.target(p.at).map(|(_, t)| t);
-                    let input = if *delta > 0 { Trigger::WheelUp } else { Trigger::WheelDown };
+                    self.turned += i32::from(*delta);
+                    let notches = self.turned / 120;
+                    self.turned %= 120;
+                    for _ in 0..notches.abs() {
+                        self.act(ui, index, target.clone(), input, p.screen);
+                    }
+                } else if since >= Duration::from_millis(120) {
+                    self.last_wheel = Some(now);
                     self.act(ui, index, target, input, p.screen);
                 }
             }
@@ -2767,9 +2781,9 @@ impl Bars {
                 }
                 self.preview = None;
                 self.preview_due = None;
-                let (click, middle) = {
+                let (click, middle, wheel) = {
                     let dock = &self.bars[index].config.dock;
-                    (dock.app_click, dock.app_middle)
+                    (dock.app_click, dock.app_middle, dock.app_wheel)
                 };
                 match input {
                     Trigger::Left => {
@@ -2813,6 +2827,11 @@ impl Bars {
                         AppMiddle::None => {}
                     },
                     Trigger::Double => {}
+                    Trigger::WheelUp | Trigger::WheelDown if wheel == AppWheel::Volume => {
+                        let who = flyouts::Who { exe: item.exe, aumid: item.aumid, name: item.name };
+                        flyouts::program_sound(Some(who), if input == Trigger::WheelUp { Sound::Louder } else { Sound::Quieter });
+                    }
+                    Trigger::WheelUp | Trigger::WheelDown if wheel == AppWheel::None => {}
                     Trigger::WheelUp | Trigger::WheelDown => {
                         if let Some(hwnd) =
                             cycle_window_hwnd(&item.windows, input == Trigger::WheelDown)
@@ -2939,6 +2958,9 @@ impl Bars {
                     VolumeUp => self.volume(Some(0.04), false),
                     VolumeDown => self.volume(Some(-0.04), false),
                     VolumeMute => self.volume(Option::None, true),
+                    AppVolumeUp => flyouts::program_sound(Option::None, Sound::Louder),
+                    AppVolumeDown => flyouts::program_sound(Option::None, Sound::Quieter),
+                    AppVolumeMute => flyouts::program_sound(Option::None, Sound::Mute),
                     WorkspaceNext => system::switch_desktop(Direction::Right),
                     WorkspacePrevious => system::switch_desktop(Direction::Left),
                     Lock => system::power(PowerAction::Lock),
@@ -3574,6 +3596,24 @@ pub(super) fn cycle_window_hwnd(
         (current + windows.len() - 1) % windows.len()
     };
     Some(windows[next].hwnd)
+}
+
+/// Whether the wheel makes something a little more or less here, so that each notch counts.
+/// Elsewhere it goes from one thing to the next, one turn at a time.
+fn by_notches(bar: &Bar, target: Option<&Target>, input: Trigger) -> bool {
+    use BuiltinAction::*;
+    let chosen = clicks(bar, target).and_then(|c| c.get(input)).filter(|a| **a != Action::Builtin(Default));
+    match (chosen, target) {
+        (Some(Action::Builtin(action)), _) => {
+            matches!(action, VolumeUp | VolumeDown | AppVolumeUp | AppVolumeDown | BrightnessUp | BrightnessDown)
+        }
+        (Some(_), _) => false,
+        (_, Some(Target::Module(ModuleRef::Builtin(module)))) => {
+            matches!(module, Module::Volume | Module::Live | Module::Microphone | Module::Brightness | Module::Timer)
+        }
+        (_, Some(Target::Dock(_))) => bar.config.dock.app_wheel == AppWheel::Volume,
+        _ => false,
+    }
 }
 
 fn builtin_flyout(action: BuiltinAction) -> Option<flyouts::Kind> {

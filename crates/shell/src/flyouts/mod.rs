@@ -132,6 +132,7 @@ struct Request {
 
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    static SOUNDS: RefCell<Vec<(Option<Who>, winkey::Sound)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Opens flyout `kind` for `anchor_rect` (the clicked module, in physical **screen** pixels) on
@@ -149,6 +150,13 @@ pub fn run(id: &str, anchor: Rect, monitor: &Monitor) -> bool {
     command.is_some()
 }
 
+/// A program made louder, quieter or silent from a bar; `None`: the one in front.
+pub fn program_sound(who: Option<Who>, key: winkey::Sound) {
+    SOUNDS.with_borrow_mut(|sounds| sounds.push((who, key)));
+}
+
+/// A program whose volume is asked for.
+pub use level::Who;
 /// Light or dark, for Glaze and the apps.
 pub use launcher::set_dark;
 /// The launcher's commands by id, with what each is called and its icon.
@@ -1043,6 +1051,9 @@ impl Flyouts {
             }
             self.toggle(ui, bars, request);
         }
+        for (who, key) in SOUNDS.with_borrow_mut(std::mem::take) {
+            self.program_sound(ui, bars, who, key);
+        }
         self.toggle.settle(buttons_down);
         if bars.take_explorer_change() {
             self.follow_session();
@@ -1171,6 +1182,13 @@ impl Flyouts {
         }
         self.follow_field();
         self.animate(ui, Instant::now());
+    }
+
+    /// A live pill only says the PC's own volume, so a program's always shows by itself.
+    fn program_sound(&mut self, ui: &mut Ui, bars: &Bars, who: Option<Who>, key: winkey::Sound) {
+        if let Some(who) = who.or_else(Who::in_front) {
+            self.level.program(ui, &self.look, who, key, panel_place(bars));
+        }
     }
 
     /// What scrolling or a change brings under a resting pointer is what it points at. The
@@ -1350,6 +1368,7 @@ impl Flyouts {
                 self.level.sound(ui, &self.look, key, level_place(bars));
                 bars.hear();
             }
+            Target::ProgramSound(key) => self.program_sound(ui, bars, None, key),
             Target::Media(action) => self.level.media(action),
             Target::Arrange(step) => self.arranging.step(ui, &self.look, step),
             Target::App(place) => bars.dock_app(place.into()),

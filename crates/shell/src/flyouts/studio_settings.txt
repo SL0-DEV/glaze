@@ -188,6 +188,7 @@ dock_attention	Attention	Dock
 dock_indicator	Running indicator	Dock	
 dock_app_click	Click on the app in front	Dock	
 dock_app_middle	Middle click on an app	Dock	
+dock_app_wheel	Wheel over an app	Dock	scroll sound loud
 dock_folders	Click on a folder	Dock	downloads stack newest pinned
 dock_app_icons	Icon colors	Dock	monochrome grayscale
 dock_dim	Fade the apps behind	Dock	

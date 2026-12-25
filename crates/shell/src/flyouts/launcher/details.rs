@@ -112,6 +112,11 @@ pub fn preview(path: &str, side: u32, icon: u32) -> Option<Arc<Image>> {
     image(glaze_bars::icons::preview(path, side, icon)?)
 }
 
+/// The icon of a program or file in `side` px.
+pub fn icon(path: &str, side: u32) -> Option<Arc<Image>> {
+    image(glaze_bars::icons::app_icon(path, side)?)
+}
+
 fn image((width, height, mut pixels): (u32, u32, Vec<u8>)) -> Option<Arc<Image>> {
     // Old icons come without any transparency at all.
     let (each, _) = pixels.as_chunks_mut::<4>();

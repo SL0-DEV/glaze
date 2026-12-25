@@ -45,7 +45,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 pub use self::command::{Command, windows_work};
 pub use self::currency::Rates;
-pub use self::details::{Details, picture, preview, size, start as start_pictures, when};
+pub use self::details::{Details, icon, picture, preview, size, start as start_pictures, when};
 
 use self::actions::{Act, Action};
 use self::answer::Answer;

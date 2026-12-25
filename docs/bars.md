@@ -560,13 +560,15 @@ renders in bold primary ink; an accompanying date segment renders in secondary i
 `default` uses the module's behavior; `none` consumes the input. An action is one of:
 
 - a built-in by name, such as `calendar`, `quick-settings`, `mixer`, `task-manager`, `show-desktop`,
-  `media-toggle`, `volume-up`, `workspace-next`, `lock` or `explorer`. Studio lists them all;
+  `media-toggle`, `volume-up`, `app-volume-up` (the program in front), `workspace-next`, `lock` or
+  `explorer`. Studio lists them all;
 - `{ "run": "<command>" }`, any command of the [launcher](launcher.md), such as `lock` or tiling the
   window in front;
 - `{ "open": pathOrUri }` or `{ "exec": program, "args": [] }`, which run from the host's own configuration.
 
-With a `double` action, a single click waits until Windows' double-click time has passed. Wheel
-bindings are throttled to 120 ms. `top.click` and `dock.click` take the same actions for the parts of
+With a `double` action, a single click waits until Windows' double-click time has passed. The wheel
+goes one step at a time (120 ms) from one window, song or desktop to the next, and by every notch
+where it makes something louder or brighter. `top.click` and `dock.click` take the same actions for the parts of
 a bar without an item.
 
 Custom modules keep their command/args/interval, first-line or typed JSON output, ten-second timeout
@@ -608,6 +610,8 @@ pinned shortcuts. The icon worker resolves shortcuts, app names and icons.
   `indicator` is `dot`, `dots` (one for each window, up to four), `bar`, `line`, `pill`, `tile`, `glow` or `none`.
 - `app_click` chooses what a click on the app already in front does: `minimize`, `cycle` through its
   windows, open its `previews`, or `keep` it. `app_middle` is `new`, `close` or `none`.
+  `app_wheel` is `windows` (through its windows), `volume` or `none`; 0.6.15 and older can't read it once
+  it is set.
 - `app_icons` draws icons in `color`, `gray` or `mono`, and `dim` fades the apps that aren't in front.
 - Magnification moves icon edges continuously with a cosine falloff. Icons and dividers outside
   the magnified region stay still as the pointer crosses a gap. Springs
@@ -720,7 +724,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Win and the arrows, Win and the mouse** move windows while `arrange.keys` and `arrange.drag` in `config.json`
   are on ([desktop-tools.md](desktop-tools.md#moving-windows)). `glaze_bars::arrange` has the places and
   `glaze_bars::drag` the mouse, whose hook exists only while Win is held; `landing::Plate` in the shell draws the frame.
-- **The volume keys** show a small panel over the dock while `replace.volume` is on.
+- **The volume keys** show a small panel over the dock while `replace.volume` is on. With **Ctrl** held
+  they are for the program in front, in steps of 5 %: all it plays on the default output together, what
+  a browser inside it plays (Teams, Steam) included.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
   Win+M, Win+Home, Win+Space, Win+X and Win+Pause.
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while

@@ -8,11 +8,12 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eCapture, eConsole, eRender,
+    AUDIO_VOLUME_NOTIFICATION_DATA, AudioSessionStateExpired, DEVICE_STATE, EDataFlow, ERole,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
-use windows::core::{GUID, PCWSTR, implement};
+use windows::core::{GUID, Interface, PCWSTR, implement};
 
 use crate::wake::{Msg, Waker};
 
@@ -98,6 +99,84 @@ pub fn playing(on: Option<bool>) -> Option<bool> {
         }
         Some(!volume.GetMute().ok()?.as_bool())
     }
+}
+
+/// What one program plays on the default output: all of its sessions, changed together.
+pub struct Program(Vec<ISimpleAudioVolume>);
+
+impl Program {
+    /// `None` while it plays nothing. `exe` is a lowercase path. Needs COM on the calling thread.
+    pub fn of(exe: Option<&str>, aumid: Option<&str>) -> Option<Self> {
+        let mut parents = None;
+        let mut theirs = |pid: u32| {
+            let mut pid = pid;
+            // A browser inside a program plays for it (Teams, Outlook, Steam).
+            for _ in 0..4 {
+                let process = crate::apps::process_identity(pid);
+                let same = |a: Option<&str>, b: Option<&str>| a.is_some_and(|a| b.is_some_and(|b| a.eq_ignore_ascii_case(b)));
+                if same(process.exe.as_deref(), exe) || same(process.aumid.as_deref(), aumid) {
+                    return true;
+                }
+                if !process.exe.as_deref().is_some_and(helps) {
+                    return false;
+                }
+                let parents = parents.get_or_insert_with(glaze_desktop::others::parents);
+                match parents.get(&pid) {
+                    Some(parent) => pid = *parent,
+                    None => return false,
+                }
+            }
+            false
+        };
+        // SAFETY: COM calls on objects made here.
+        let sessions = unsafe {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let list = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()?.GetSessionEnumerator().ok()?;
+            (0..list.GetCount().unwrap_or(0))
+                .filter_map(|i| list.GetSession(i).ok()?.cast::<IAudioSessionControl2>().ok())
+                .filter(|session| session.GetState().is_ok_and(|state| state != AudioSessionStateExpired))
+                .filter(|session| session.GetProcessId().is_ok_and(|pid| pid != 0 && theirs(pid)))
+                .filter_map(|session| session.cast().ok())
+                .collect::<Vec<_>>()
+        };
+        (!sessions.is_empty()).then_some(Self(sessions))
+    }
+
+    /// The loudest of its sessions; muted when all of them are.
+    pub fn read(&self) -> Option<Volume> {
+        // SAFETY: COM calls on live sessions; one that ended fails.
+        let each = self.0.iter().filter_map(|s| unsafe { Some((s.GetMasterVolume().ok()?, s.GetMute().ok()?.as_bool())) });
+        each.fold(None, |all: Option<Volume>, (level, muted)| {
+            Some(all.map_or(Volume { level, muted }, |all| Volume { level: all.level.max(level), muted: all.muted && muted }))
+        })
+    }
+
+    /// As [`Audio::change`].
+    pub fn change(&self, set: Option<f32>, mute: Option<bool>, delta: Option<f32>) -> Option<Volume> {
+        let current = self.read()?;
+        let level = set.or(delta.map(|d| current.level + d)).map(|l| l.clamp(0.0, 1.0));
+        let louder = level.is_some_and(|level| level > current.level);
+        let mute = mute.or((louder && current.muted).then_some(false));
+        for session in &self.0 {
+            // SAFETY: as in `read`; a null event context.
+            unsafe {
+                if let Some(level) = level {
+                    let _ = session.SetMasterVolume(level, std::ptr::null());
+                }
+                if let Some(mute) = mute {
+                    let _ = session.SetMute(mute, std::ptr::null());
+                }
+            }
+        }
+        self.read()
+    }
+}
+
+/// Whether a program is a part of another one that shows web pages for it.
+fn helps(exe: &str) -> bool {
+    let name = crate::apps::file_stem(exe);
+    name.contains("webview") || name.contains("webhelper")
 }
 
 /// A default device's volume, followed across device changes.

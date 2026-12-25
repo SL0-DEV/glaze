@@ -62,6 +62,15 @@ pub fn among<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'static Other
 
 /// The id and the file name of every process.
 pub fn processes() -> Vec<(u32, String)> {
+    snapshot(|entry, name| (entry.th32ProcessID, name))
+}
+
+/// The process that started each running one, by their numbers.
+pub fn parents() -> std::collections::HashMap<u32, u32> {
+    snapshot(|entry, _| (entry.th32ProcessID, entry.th32ParentProcessID)).into_iter().collect()
+}
+
+fn snapshot<T>(take: impl Fn(&PROCESSENTRY32W, String) -> T) -> Vec<T> {
     // SAFETY: a snapshot handle closed below.
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
@@ -76,7 +85,7 @@ pub fn processes() -> Vec<(u32, String)> {
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            found.push((entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+            found.push(take(&entry, String::from_utf16_lossy(&entry.szExeFile[..len])));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);

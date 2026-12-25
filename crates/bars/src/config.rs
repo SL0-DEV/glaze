@@ -591,6 +591,18 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+/// What the wheel does over an app in the dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppWheel {
+    /// Goes through its windows.
+    #[default]
+    Windows,
+    /// Makes it louder or quieter.
+    Volume,
+    None,
+}
+
 /// What a click on a folder kept on the dock does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -702,6 +714,9 @@ pub struct DockConfig {
     pub click: Clicks,
     pub app_click: AppClick,
     pub app_middle: AppMiddle,
+    /// Written only when changed, as `folders`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub app_wheel: AppWheel,
     /// Written only when changed: Glaze 0.6 doesn't know it.
     #[serde(skip_serializing_if = "is_default")]
     pub folders: FolderClick,
@@ -770,6 +785,7 @@ impl Default for DockConfig {
             click: Clicks::default(),
             app_click: AppClick::Minimize,
             app_middle: AppMiddle::New,
+            app_wheel: AppWheel::Windows,
             folders: FolderClick::Grid,
             app_icons: AppIcons::Color,
             dim: false,
@@ -1032,6 +1048,10 @@ pub enum BuiltinAction {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    /// The volume of the program in front.
+    AppVolumeUp,
+    AppVolumeDown,
+    AppVolumeMute,
     MicrophoneMute,
     BrightnessUp,
     BrightnessDown,

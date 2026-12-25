@@ -96,6 +96,8 @@ pub enum Target {
     /// Alt+Tab, Win+Tab, and every key while the window switcher is open.
     Switch(Switch),
     Sound(Sound),
+    /// The volume keys with Ctrl: the program in front.
+    ProgramSound(Sound),
     Media(MediaAction),
     /// Win and a number: the dock's app at this place, from 0.
     App(u8),
@@ -271,11 +273,13 @@ impl Target {
     }
 
     /// A key of its own that has nothing to do with the others held.
-    fn of_media_key(vk: u16, wants: Wants) -> Option<Self> {
+    /// With Ctrl the volume keys are for the program in front.
+    fn of_media_key(vk: u16, wants: Wants, mods: Held) -> Option<Self> {
+        let sound = |key| (if mods.ctrl { Self::ProgramSound(key) } else { Self::Sound(key) }, Wants::SOUND);
         let (target, needs) = match VIRTUAL_KEY(vk) {
-            VK_VOLUME_UP => (Self::Sound(Sound::Louder), Wants::SOUND),
-            VK_VOLUME_DOWN => (Self::Sound(Sound::Quieter), Wants::SOUND),
-            VK_VOLUME_MUTE => (Self::Sound(Sound::Mute), Wants::SOUND),
+            VK_VOLUME_UP => sound(Sound::Louder),
+            VK_VOLUME_DOWN => sound(Sound::Quieter),
+            VK_VOLUME_MUTE => sound(Sound::Mute),
             VK_MEDIA_PLAY_PAUSE => (Self::Media(MediaAction::Toggle), Wants::ALONE),
             VK_MEDIA_NEXT_TRACK => (Self::Media(MediaAction::Next), Wants::ALONE),
             VK_MEDIA_PREV_TRACK => (Self::Media(MediaAction::Previous), Wants::ALONE),
@@ -402,7 +406,7 @@ impl Machine {
             return Action::Pass;
         }
         let modifiers_down = mods.any();
-        if let Some(target) = Target::of_media_key(vk, wants) {
+        if let Some(target) = Target::of_media_key(vk, wants, mods) {
             // Its repeats count too.
             return if down { Action::Now(target) } else { Action::Swallow };
         }
@@ -1338,6 +1342,11 @@ mod tests {
             assert_eq!(machine.on_key(VK_VOLUME_UP.0, true, false, Wants::SOUND, ALT), louder);
         }
         assert_eq!(machine.on_key(VK_VOLUME_UP.0, false, false, Wants::SOUND, ALT), Action::Swallow);
+        let ctrl = Held { ctrl: true, ..NONE };
+        assert_eq!(
+            machine.on_key(VK_VOLUME_MUTE.0, true, false, Wants::SOUND, ctrl),
+            Action::Now(Target::ProgramSound(Sound::Mute))
+        );
         assert_eq!(machine.on_key(VK_VOLUME_UP.0, true, false, FILES, NONE), Action::Pass);
         assert_eq!(machine.on_key(VK_MEDIA_PLAY_PAUSE.0, true, false, Wants::SOUND, NONE), Action::Pass);
         assert_eq!(

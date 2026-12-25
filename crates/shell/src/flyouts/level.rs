@@ -1,17 +1,18 @@
 //! What the keyboard's volume and media keys and Win+Space show: a small panel over the dock with
-//! the volume, what is playing now, or the keyboard layout. It takes no focus, goes by itself, and exists only meanwhile.
+//! the volume, one program's volume, what is playing now, or the keyboard layout. It takes no focus, goes by itself, and exists only meanwhile.
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use glaze_bars::actions::MediaAction;
-use glaze_bars::audio::{Audio, Volume};
+use glaze_bars::audio::{Audio, Program, Volume};
 use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::winkey::Sound;
 use glaze_bars::media::{Media, MediaInfo};
 use glaze_bars::wake::{Msg, Waker};
 use glaze_ui::icons::Icon;
 use glaze_ui::{
-    Align, Button, DisplayList, Event, Frame, HitId, Interaction, Kind, Rect, Role, Surface, SurfaceId, Text,
+    Align, Button, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Surface, SurfaceId, Text,
     TextRole, Ui,
 };
 
@@ -24,6 +25,8 @@ const FADES: Duration = Duration::from_millis(160);
 const FRAME: Duration = Duration::from_millis(15);
 /// Windows' own step.
 const STEPS: f32 = 50.0;
+/// One program's volume goes in larger steps.
+const PROGRAM_STEPS: f32 = 20.0;
 /// Between the panel and what is below it, design px.
 const GAP: f32 = 24.0;
 const SLIDER: HitId = 1;
@@ -37,9 +40,35 @@ pub(super) struct Place {
     pub scale: f32,
 }
 
+/// A program whose volume is asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Who {
+    /// Its lowercase path.
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
+    pub name: String,
+}
+
+impl Who {
+    /// The program of the window in front.
+    pub fn in_front() -> Option<Self> {
+        use glaze_bars::apps;
+        let hwnd = glaze_bars::system::hwnd(apps::front_window(None)?);
+        let (exe, aumid) = apps::identity_of(hwnd);
+        // Windows' own frame around a Store app says nothing about it.
+        let framed = exe.as_deref().is_none_or(|exe| exe.ends_with("\\applicationframehost.exe"));
+        let name = exe.as_deref().filter(|_| !framed).map(|exe| {
+            glaze_bars::icons::version_description(exe).unwrap_or_else(|| apps::file_stem(exe))
+        });
+        Some(Self { exe, aumid, name: name.unwrap_or_else(|| apps::window_title(hwnd)) })
+    }
+}
+
 pub(super) struct Level {
     waker: Waker,
     audio: Option<Audio>,
+    /// The program whose volume shows, and what it plays.
+    program: Option<(Who, Option<Program>)>,
     media: Option<Media>,
     shown: Option<Shown>,
 }
@@ -58,13 +87,15 @@ struct Shown {
 #[derive(Clone, PartialEq)]
 enum What {
     Volume(Volume),
+    /// One program's icon, name and volume, or that it plays nothing.
+    Program(Option<Arc<Image>>, String, Option<Volume>),
     Playing(MediaInfo),
     Layout(Layout),
 }
 
 impl Level {
     pub fn new(waker: Waker) -> Self {
-        Self { waker, audio: None, media: None, shown: None }
+        Self { waker, audio: None, program: None, media: None, shown: None }
     }
 
     /// A volume key: the sound changes at once; `place` is where to show it, if at all.
@@ -84,6 +115,39 @@ impl Level {
             Some(place) => self.show(ui, look, What::Volume(changed.unwrap_or(now)), place),
             None => self.audio = None,
         }
+    }
+
+    /// The volume of one program, as [`sound`](Self::sound).
+    pub fn program(&mut self, ui: &mut Ui, look: &Look, who: Who, key: Sound, place: Option<Place>) {
+        if self.program.as_ref().is_none_or(|(old, _)| *old != who) {
+            let playing = Program::of(who.exe.as_deref(), who.aumid.as_deref());
+            self.program = Some((who, playing));
+        }
+        let Some((who, playing)) = &self.program else { return };
+        let volume = playing.as_ref().and_then(|program| {
+            let now = program.read()?;
+            let to = |steps: f32| Some((((now.level * PROGRAM_STEPS).round() + steps) / PROGRAM_STEPS).clamp(0.0, 1.0));
+            match key {
+                Sound::Louder => program.change(to(1.0), None, None),
+                Sound::Quieter => program.change(to(-1.0), None, None),
+                Sound::Mute => program.change(None, Some(!now.muted), None),
+            }
+        });
+        let Some(place) = place else {
+            self.program = None;
+            return;
+        };
+        let icon = match self.shown.as_ref().map(|shown| &shown.what) {
+            Some(What::Program(icon, name, _)) if *name == who.name => icon.clone(),
+            _ => {
+                let side = (32.0 * place.scale).round() as u32;
+                let app = who.aumid.as_ref().map(|id| format!("shell:AppsFolder\\{id}"));
+                app.and_then(|app| super::launcher::icon(&app, side))
+                    .or_else(|| super::launcher::icon(who.exe.as_deref()?, side))
+            }
+        };
+        let what = What::Program(icon, who.name.clone(), volume);
+        self.show(ui, look, what, place);
     }
 
     /// A media key, where no one else handles them; what it led to is shown once it is known.
@@ -149,7 +213,7 @@ impl Level {
     }
 
     fn leave(&mut self) {
-        (self.shown, self.audio, self.media) = (None, None, None);
+        (self.shown, self.audio, self.program, self.media) = (None, None, None, None);
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -180,13 +244,19 @@ impl Level {
             Event::Leave => shown.over = shown.drag.is_some(),
             _ => {}
         }
-        let What::Volume(volume) = &mut shown.what else { return };
-        let Some(audio) = &self.audio else { return };
+        // What the slider, its glyph and the wheel change.
+        let playing = self.program.as_ref().and_then(|(_, program)| program.as_ref());
+        let (volume, change): (_, &dyn Fn(Option<f32>, Option<bool>, Option<f32>) -> Option<Volume>) =
+            match (&mut shown.what, &self.audio, playing) {
+                (What::Volume(volume), Some(audio), _) => (volume, &|set, mute, by| audio.change(set, mute, by)),
+                (What::Program(_, _, Some(volume)), _, Some(program)) => (volume, &|set, mute, by| program.change(set, mute, by)),
+                _ => return,
+            };
         let hit = |p: &glaze_ui::Pointer| shown.surface.shown().hit_at(p.at).map(|h| (h.id, h.rect));
         match event {
             Event::Press(p, Button::Left) | Event::DoubleClick(p, Button::Left) => match hit(p) {
                 Some((SLIDER, rect)) => shown.drag = Some(Drag::start(SLIDER, rect, 28.0, shown.place.scale, p.at.x)),
-                Some((MUTE, _)) => *volume = audio.change(None, Some(!volume.muted), None).unwrap_or(*volume),
+                Some((MUTE, _)) => *volume = change(None, Some(!volume.muted), None).unwrap_or(*volume),
                 _ => return,
             },
             Event::Move(p) => match &mut shown.drag {
@@ -195,7 +265,7 @@ impl Level {
             },
             Event::Wheel(_, delta) => {
                 let by = f32::from(*delta) / 120.0 / STEPS;
-                *volume = audio.change(None, None, Some(by)).unwrap_or(*volume);
+                *volume = change(None, None, Some(by)).unwrap_or(*volume);
             }
             Event::Release(..) | Event::CaptureLost => {
                 shown.drag = None;
@@ -204,7 +274,7 @@ impl Level {
             _ => return,
         }
         if let Some(drag) = &shown.drag {
-            audio.set_level(drag.value, volume.muted);
+            change(Some(drag.value), Some(false), None);
             *volume = Volume { level: drag.value, muted: false };
         }
         let _ = shown.paint(ui, look);
@@ -230,19 +300,24 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
     let pad = f.px(12.0);
     let (width, height) = match what {
         What::Volume(_) => (f.px(296.0), f.px(52.0)),
+        What::Program(_, _, Some(_)) => (f.px(328.0), f.px(52.0)),
+        What::Program(_, _, None) => (f.px(296.0), f.px(60.0)),
         What::Playing(_) | What::Layout(_) => (f.px(296.0), f.px(60.0)),
     };
     let inside = Rect::new(pad, 0.0, width - pad * 2.0, height);
     match what {
-        What::Volume(volume) => {
-            let level = level(*volume);
-            let (value, track) = inside.take_right(f.px(34.0), f.px(8.0));
-            let bar = track.place(track.width(), f.px(28.0), Align::Start, Align::Center);
-            f.slider(SLIDER, bar, level, "Volume", Some(volume_icon(level, volume.muted)));
-            let glyph = Rect::new(bar.left, bar.top, bar.height(), bar.height());
-            f.hit(MUTE, glyph, Role::Button, if volume.muted { "Sound on" } else { "Mute" }, true, None);
-            let percent = format!("{}", (level * 100.0).round());
-            f.text_in(value, &percent, TextRole::Headline, c.label, Align::End);
+        What::Volume(volume) => volume_row(&mut f, inside, "Volume", *volume),
+        What::Program(icon, name, Some(volume)) => {
+            let side = f.px(28.0);
+            let (sign, rest) = inside.take_left(side, f.px(10.0));
+            program_icon(&mut f, sign.place(side, side, Align::Center, Align::Center), icon.as_ref());
+            volume_row(&mut f, rest, name, *volume);
+        }
+        What::Program(icon, name, None) => {
+            let side = f.px(36.0);
+            let at = Rect::new(inside.left, ((inside.height() - side) / 2.0).round(), side, side);
+            program_icon(&mut f, at, icon.as_ref());
+            words(&mut f, inside, at, name, "Plays nothing right now");
         }
         What::Playing(info) => {
             let icon = if info.playing { Icon::Play } else { Icon::Pause };
@@ -258,6 +333,25 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
         }
     }
     (f.list, (width as u32, height as u32))
+}
+
+/// The slider with its glyph, which mutes, and the percentage.
+fn volume_row(f: &mut Frame, inside: Rect, name: &str, volume: Volume) {
+    let level = level(volume);
+    let (value, track) = inside.take_right(f.px(34.0), f.px(8.0));
+    let bar = track.place(track.width(), f.px(28.0), Align::Start, Align::Center);
+    f.slider(SLIDER, bar, level, name, Some(volume_icon(level, volume.muted)));
+    let glyph = Rect::new(bar.left, bar.top, bar.height(), bar.height());
+    f.hit(MUTE, glyph, Role::Button, if volume.muted { "Sound on" } else { "Mute" }, true, None);
+    let percent = format!("{}", (level * 100.0).round());
+    f.text_in(value, &percent, TextRole::Headline, f.theme.color.label, Align::End);
+}
+
+fn program_icon(f: &mut Frame, rect: Rect, icon: Option<&Arc<Image>>) {
+    match icon {
+        Some(image) => f.push(Op::Image { rect, image: image.clone(), opacity: 1.0, source: None }),
+        None => f.icon(rect, Icon::Window, 20.0, f.theme.color.secondary),
+    }
 }
 
 /// The square at the left of `inside`.
@@ -280,6 +374,7 @@ fn words(f: &mut Frame, inside: Rect, sign: Rect, title: &str, below: &str) {
 #[cfg(test)]
 pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, DisplayList, (u32, u32))> {
     let playing = MediaInfo { title: "Clair de Lune".into(), artist: "Claude Debussy".into(), app: "Music".into(), playing: true };
+    let icon = Arc::new(Image { width: 1, height: 1, pixels: vec![90, 180, 30, 255] });
     let english = Layout {
         id: "04090409".into(),
         language: "English (United States)".into(),
@@ -290,6 +385,8 @@ pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, Displa
     [
         ("volume", What::Volume(Volume { level: 0.64, muted: false })),
         ("muted", What::Volume(Volume { level: 0.64, muted: true })),
+        ("program", What::Program(Some(icon.clone()), "Spotify".into(), Some(Volume { level: 0.35, muted: false }))),
+        ("program-silent", What::Program(Some(icon), "Notepad".into(), None)),
         ("playing", What::Playing(playing)),
         ("layout", What::Layout(english)),
     ]

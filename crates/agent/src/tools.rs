@@ -245,6 +245,20 @@ pub static TOOLS: &[Tool] = &[
         })),
     },
     Tool {
+        name: "sound",
+        title: "Sound and volume",
+        about: "How loud the PC and each program are in percent, and where sound comes out. Give `level`, `mute` or `output` to change that; with `program`, one program's.",
+        program: Ctl,
+        effect: Changes,
+        first: "level",
+        input: || object(&[], json!({
+            "level": {"type": "integer", "minimum": 0, "maximum": 100},
+            "mute": yes("Silent or not"),
+            "program": text("A name from `programs` in the answer"),
+            "output": text("A name from `outputs` in the answer"),
+        })),
+    },
+    Tool {
         name: "ai_limits",
         title: "AI limits",
         about: "How much of the person's Claude, Codex, Cursor and other AI plans is used, when each limit starts over, and whether it runs out sooner.",

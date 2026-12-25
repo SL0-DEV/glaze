@@ -217,7 +217,7 @@ const TRIGGERS: [(&str, &str); 6] = [
 ];
 
 /// Built-in actions, as people know them.
-pub const ACTIONS: [(BuiltinAction, &str); 29] = [
+pub const ACTIONS: [(BuiltinAction, &str); 32] = [
     (BuiltinAction::Start, "Launcher"),
     (BuiltinAction::Search, "Windows Search"),
     (BuiltinAction::Home, "Today"),
@@ -237,6 +237,9 @@ pub const ACTIONS: [(BuiltinAction, &str); 29] = [
     (BuiltinAction::VolumeUp, "Volume up"),
     (BuiltinAction::VolumeDown, "Volume down"),
     (BuiltinAction::VolumeMute, "Mute the sound"),
+    (BuiltinAction::AppVolumeUp, "App in front louder"),
+    (BuiltinAction::AppVolumeDown, "App in front quieter"),
+    (BuiltinAction::AppVolumeMute, "Mute the app in front"),
     (BuiltinAction::MicrophoneMute, "Mute the microphone"),
     (BuiltinAction::BrightnessUp, "Brighter"),
     (BuiltinAction::BrightnessDown, "Darker"),

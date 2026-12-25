@@ -408,6 +408,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/dock/indicator": { "type": "enum", "values": ["dot", "dots", "bar", "line", "pill", "tile", "glow", "none"] },
                 "/dock/app_click": { "type": "enum", "values": ["minimize", "cycle", "previews", "keep"], "description": "A click on the app that is already in front." },
                 "/dock/app_middle": { "type": "enum", "values": ["new", "close", "none"] },
+                "/dock/app_wheel": { "type": "enum", "values": ["windows", "volume", "none"], "description": "The wheel over an app: its windows in turn, or its volume." },
                 "/dock/folders": { "type": "enum", "values": ["grid", "list", "open"], "description": "A click on a folder kept on the dock: its newest things as pictures or as a list, or its window." },
                 "/dock/app_icons": { "type": "enum", "values": ["color", "gray", "mono"] },
                 "/dock/dim": { "type": "boolean", "description": "Fade the apps that aren't in front." },
