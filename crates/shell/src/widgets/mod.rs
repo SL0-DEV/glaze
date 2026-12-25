@@ -244,6 +244,8 @@ struct Picker {
     at: Option<[u32; 2]>,
     hot: glaze_ui::Interaction,
     scroll: glaze_ui::Scroll,
+    /// The wheel's glide needs another frame.
+    gliding: bool,
     reveal_selection: bool,
     field: Option<TextField>,
     query: String,
@@ -1236,11 +1238,14 @@ impl Widgets {
                     && (m.next.is_some_and(|at| at <= instant)
                         || (self.motion_frame
                             && (m.photo.fade.is_some()
+                                || m.glide.is_some()
+                                || m.face_moves(instant)
                                 || m.action_at.is_some()
                                 || m.flip_at.is_some()
                                 || m.lift.is_some_and(|lift| lift.landed.is_some())
                                 || entry.jiggle.is_some())))
                 {
+                    m.glide_on(instant);
                     if m.kind == Widget::Clock {
                         let changed = m.last_clock.is_some_and(|old| {
                             let prefs = time::clock_preferences(m);
@@ -1358,6 +1363,12 @@ impl Widgets {
         if plates_changed && self.picker.is_none() && let Some(palette) = &self.palette {
             let _ = palette.surface.raise_in_desktop_band();
         }
+        if self.motion_frame
+            && let Some(picker) = self.picker.as_mut().filter(|p| p.gliding)
+        {
+            picker.gliding = picker.scroll.tick(instant).0;
+            self.repaint_picker(ui, None);
+        }
         if self.motion_frame && self.drag.is_some() {
             let measured = Instant::now();
             self.drag_frame(ui, now, instant);
@@ -1377,10 +1388,13 @@ impl Widgets {
         self.ticker.schedule(
             !self.held
                 && (self.studio_pending
+                    || self.picker.as_ref().is_some_and(|p| p.gliding)
                     || !self.settling.is_empty()
                     || self.entries.values().any(|e| {
                         e.model.visible
                             && (e.model.photo.fade.is_some()
+                                || e.model.glide.is_some()
+                                || e.model.face_moves(instant)
                                 || e.model.action_at.is_some()
                                 || e.model.flip_at.is_some()
                                 || e.model.lift.is_some_and(|lift| lift.landed.is_some())
@@ -2385,7 +2399,7 @@ impl Widgets {
             Event::Wheel(p, delta) if self.entries[&id].model.kind == Widget::Plugin => {
                 self.plugin_wheel(&id, p.at, *delta)
             }
-            Event::Wheel(_, delta) => self.scroll(&id, -f32::from(*delta) / 120.0 * 48.0),
+            Event::Wheel(_, delta) => self.entries.get_mut(&id).unwrap().model.wheel(*delta, Instant::now()),
             Event::Release(p, Button::Right) => self.open_widget_menu(ui, &id, p.screen),
             Event::Press(p, Button::Left) => {
                 let entry = self.entries.get_mut(&id).unwrap();
@@ -2488,6 +2502,7 @@ impl Widgets {
     fn scroll(&mut self, id: &str, delta: f32) {
         let m = &mut self.entries.get_mut(id).unwrap().model;
         let next = (m.scroll + delta).clamp(0.0, m.scroll_max.get());
+        m.glide = None;
         if m.scroll != next {
             m.scroll = next;
             m.dirty = true;
@@ -3503,6 +3518,7 @@ impl Widgets {
             at,
             hot: Default::default(),
             scroll: glaze_ui::Scroll::new(&theme.motion),
+            gliding: false,
             reveal_selection: false,
             field,
             query: String::new(),
@@ -3687,11 +3703,8 @@ impl Widgets {
                     .monitors
                     .get(picker.monitor)
                     .map_or(1.0, |m| m.dpi as f32 / 96.0);
-                redraw = picker.scroll.scroll_by(
-                    -f32::from(*delta) / 120.0 * 48.0 * s,
-                    false,
-                    Instant::now(),
-                );
+                redraw = picker.scroll.wheel(*delta, s, Instant::now());
+                picker.gliding = redraw;
             }
             Event::Deactivated => {
                 // The search field lives in this window, so typing never deactivates it.

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_SILENT, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
     SHCreateItemFromParsingName,
 };
 use windows::core::HSTRING;
@@ -23,7 +23,9 @@ pub fn recycle(owner: HWND, paths: &[PathBuf]) -> Result<bool> {
     unsafe {
         let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         work.SetOwnerWindow(owner)?;
-        work.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE)?;
+        // Windows' progress would come to the front and close the panel that asked.
+        let quiet = if owner.is_invalid() { FOF_SILENT } else { Default::default() };
+        work.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | quiet)?;
         for path in paths {
             work.DeleteItem(&item(path)?, None)?;
         }

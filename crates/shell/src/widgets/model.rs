@@ -314,6 +314,8 @@ pub struct Model {
     pub scroll: f32,
     pub scroll_max: Cell<f32>,
     pub scroll_page: Cell<f32>,
+    /// Where a turned wheel takes the list, and when it last moved on.
+    pub glide: Option<(f32, Instant)>,
     pub focus: Option<glaze_ui::HitId>,
     pub hover: Option<glaze_ui::HitId>,
     pub notice: Option<String>,
@@ -450,6 +452,7 @@ impl Model {
             integration: Default::default(),
             scroll: 0.0,
             scroll_max: Cell::new(0.0),
+            glide: None,
             scroll_page: Cell::new(100.0),
             focus: None,
             hover: None,
@@ -569,6 +572,38 @@ impl Model {
             .unwrap_or(target - 365 * 86_400_000);
         (target, start)
     }
+    /// The wheel turned: a notch glides, a touchpad's small steps move at once.
+    pub fn wheel(&mut self, delta: i16, now: Instant) {
+        let by = glaze_ui::scroll::wheel_step(delta, 1.0, self.scroll_page.get());
+        let from = self.glide.map_or(self.scroll, |(to, _)| to);
+        let to = (from + by).clamp(0.0, self.scroll_max.get());
+        if delta % 120 != 0 || glaze_ui::el::reduced_motion() {
+            (self.scroll, self.glide) = (to, None);
+        } else if to != self.scroll {
+            self.glide = Some((to, self.glide.map_or(now, |(_, at)| at)));
+        }
+        self.hover = None;
+        self.dirty = true;
+    }
+
+    /// Moves a glide on to this frame: 90 % of the way after about 125 ms.
+    pub fn glide_on(&mut self, now: Instant) {
+        let Some((to, at)) = self.glide else { return };
+        let left = to - self.scroll;
+        if left.abs() < 0.5 {
+            (self.scroll, self.glide) = (to, None);
+        } else {
+            self.scroll += left * (1.0 - (-18.0 * (now - at).as_secs_f32()).exp());
+            self.glide = Some((to, now));
+        }
+    }
+
+    /// A plugin's list glides or spins: it wants its next frame at once, and gets it with the
+    /// display's refresh.
+    pub fn face_moves(&self, now: Instant) -> bool {
+        self.kind == Widget::Plugin && self.next.is_some_and(|at| at <= now + Duration::from_millis(25))
+    }
+
     /// When a poll next has something to do for this widget. Only times the poll then clears
     /// count: every widget gets a redraw when Windows corrects its clock, and a covered one
     /// leaves it. Waiting on that passed time would wake the shell without a pause.

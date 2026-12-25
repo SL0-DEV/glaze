@@ -444,6 +444,8 @@ pub enum Action {
     MoveModule(Slot, i32),
     StartBars,
     PinAdd(Pins),
+    /// Keeps a folder on the dock.
+    PinFolder,
     /// Start an own list from what the list follows now.
     PinsOwn(Pins),
     // Settings

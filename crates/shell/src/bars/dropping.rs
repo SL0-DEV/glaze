@@ -74,6 +74,12 @@ fn manages_files(app: &Item) -> bool {
     shortcut || name == "explorer.exe" || name == "glaze-files.exe"
 }
 
+/// The folder `item` is, if it is one.
+pub(super) fn folder(item: &Item) -> Option<&Path> {
+    let path = Path::new(&item.path);
+    (path.is_absolute() && !is_program(path) && path.is_dir()).then_some(path)
+}
+
 fn zone(kind: BarKind, target: Option<&Target>, files: &[PathBuf]) -> Zone {
     let programs = !files.is_empty() && files.iter().all(|path| is_program(path));
     match target {
@@ -81,9 +87,8 @@ fn zone(kind: BarKind, target: Option<&Target>, files: &[PathBuf]) -> Zone {
         Some(Target::Dock(_)) if programs => Zone::Pin,
         Some(Target::Dock(_)) if files.is_empty() => Zone::Nothing,
         Some(Target::Dock(item)) => {
-            let path = Path::new(&item.path);
-            if path.is_absolute() && !is_program(path) && path.is_dir() {
-                Zone::Into(path.to_owned())
+            if let Some(folder) = folder(item) {
+                Zone::Into(folder.to_owned())
             } else if manages_files(item) {
                 Zone::Show(item.name.clone())
             } else {

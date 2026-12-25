@@ -155,17 +155,16 @@ pub fn run(app: &mut App, action: Action) {
                     .collect(),
             );
         }
-        Action::PinAdd(which) => {
-            if let Some(path) = crate::dialogs::pick(
-                app.window,
-                "Choose an app to pin",
-                false,
-                crate::dialogs::PROGRAMS,
-            ) {
+        Action::PinAdd(_) | Action::PinFolder => {
+            let (which, picked) = match action {
+                Action::PinAdd(which) => (which, crate::dialogs::pick(app.window, "Choose an app to pin", false, crate::dialogs::PROGRAMS)),
+                _ => (Pins::Dock, crate::dialogs::pick(app.window, "Choose a folder to keep on the dock", true, &[])),
+            };
+            if let Some(path) = picked {
                 let Some(config) = config(app) else { return };
                 let mut pins = pin_values(&config, which);
                 pins.push(json!({ "path": path.display().to_string() }));
-                set_pins(app, which, "Pin an app", pins);
+                set_pins(app, which, "Pinned apps", pins);
             }
         }
         _ => {}

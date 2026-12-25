@@ -59,6 +59,8 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   ordinary folders use the same location symbols as the address bar and Places. These symbols
   are drawn immediately, including for inactive restored tabs. Hover a tab for its path.
   When tabs overflow, the chevron beside the plus button lists every open tab.
+- The wheel scrolls as many lines as Windows' mouse settings say, as far as in browsers, and the
+  glide is drawn with the display's refresh.
 - Tabs have independent history, scroll, selection and search. `Ctrl+T` opens a tab, `Ctrl+W`
   closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs. `Ctrl+1` through `Ctrl+8` go
   directly to a tab, and `Ctrl+9` goes to the last tab. `Ctrl+N` opens the current folder

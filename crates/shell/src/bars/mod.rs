@@ -35,7 +35,7 @@ use bar::Bar;
 use glaze_bars::{
     self as providers, BarsConfig, Module, ModuleRef, TaskbarMode,
     actions::{BarKind, bar_modules, Button as TrayButton, Direction, MediaAction, PowerAction},
-    config::{self, Action, AppClick, AppMiddle, BuiltinAction, Clicks, Extra, Filled, Pinned, Trigger},
+    config::{self, Action, AppClick, AppMiddle, BuiltinAction, Clicks, Extra, Filled, FolderClick, Pinned, Trigger},
     events::{self, Broadcast},
     style::Family,
     system,
@@ -648,10 +648,7 @@ impl Bars {
         let Some(index) = self.bars.iter().position(|b| b.kind == BarKind::Dock) else { return };
         let Some(app) = self.bars[index].items.get(place).cloned() else { return };
         match (app.windows.as_slice(), app.windows.iter().find(|w| w.active)) {
-            ([], _) => {
-                self.bars[index].animate_item(app.key, true, Instant::now());
-                system::open(app.path);
-            }
+            ([], _) => self.open_item(index, &app),
             ([first, ..], None) => _ = system::activate(system::hwnd(first.hwnd)),
             ([only], Some(_)) => system::minimize(system::hwnd(only.hwnd)),
             _ => {
@@ -662,6 +659,31 @@ impl Bars {
         }
         self.services.refresh_apps();
         self.update_items();
+    }
+
+    /// A click on a dock item without a window: a folder shows what is newest in it, all else opens.
+    fn open_item(&mut self, index: usize, item: &providers::apps::Item) {
+        let bar = &mut self.bars[index];
+        if bar.config.dock.folders != FolderClick::Open
+            && let Some(folder) = dropping::folder(item)
+        {
+            let origin = bar.origin();
+            let at = bar.frame.targets.iter().position(|t| matches!(t, Target::Dock(i) if i.key == item.key));
+            let hit = at.and_then(|at| bar.frame.list.hits.iter().find(|hit| hit.id as usize == at + 1));
+            let anchor = hit.map_or_else(Rect::default, |hit| hit.rect.offset(origin.0 as f32, origin.1 as f32));
+            flyouts::open(flyouts::folder::kind(folder), anchor, &bar.monitor);
+            return;
+        }
+        bar.animate_item(item.key.clone(), true, Instant::now());
+        system::open(item.path.clone());
+    }
+
+    /// What a click on a folder in the dock shows, chosen in its panel.
+    pub fn set_folders(&mut self, folders: FolderClick) {
+        if let Err(e) = config::path().and_then(|path| config::set_field(&path, "dock", "folders", folders)) {
+            log::warn!("changing how the dock shows folders: {e:#}");
+        }
+        self.config_changed();
     }
 
     /// The upper edge of the dock at the bottom of `monitor`, on the screen.
@@ -2363,7 +2385,13 @@ impl Bars {
             Entry::Separator,
         ];
         if !top {
-            let extras = &self.bars[index].config.dock.extras;
+            let bar = &self.bars[index];
+            let extras = &bar.config.dock.extras;
+            if let Some(path) = flyouts::folder::downloads().map(|path| path.display().to_string()) {
+                let there = bar.items.iter().any(|item| item.pinned && item.path.eq_ignore_ascii_case(&path));
+                let change = if there { Command::Unpin(path) } else { Command::Pin(Pinned { path, name: None }) };
+                entries.push(Entry::check("Downloads", change, there));
+            }
             entries.extend([
                 Entry::check("Show Desktop button", Command::ToggleExtra(Extra::Desktop), extras.contains(&Extra::Desktop)),
                 Entry::check("Recycle Bin", Command::ToggleExtra(Extra::Trash), extras.contains(&Extra::Trash)),
@@ -2734,7 +2762,7 @@ impl Bars {
             }
             Target::Dock(item) => {
                 let opens = self.bars[index].config.dock.app_middle == AppMiddle::New;
-                if (input == Trigger::Left && item.windows.is_empty()) || (input == Trigger::Middle && opens) {
+                if input == Trigger::Middle && opens {
                     self.bars[index].animate_item(item.key.clone(), true, Instant::now());
                 }
                 self.preview = None;
@@ -2769,7 +2797,7 @@ impl Bars {
                                 }
                             }
                         } else {
-                            system::open(item.path);
+                            self.open_item(index, &item);
                         }
                         self.services.refresh_apps();
                         self.update_items();
@@ -2801,10 +2829,10 @@ impl Bars {
                             Command::Launch(item.path.clone()),
                         ));
                         entries.push(if item.pinned {
-                            Entry::action("Unpin from taskbar", Command::Unpin(item.path.clone())).with_icon(glaze_ui::MenuIcon::Glyph('\u{E718}'))
+                            Entry::action("Unpin", Command::Unpin(item.path.clone())).with_icon(glaze_ui::MenuIcon::Glyph('\u{E718}'))
                         } else {
                             Entry::action(
-                                "Pin to taskbar",
+                                "Pin",
                                 Command::Pin(Pinned {
                                     path: item.path.clone(),
                                     name: Some(item.name.clone()),

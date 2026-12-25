@@ -217,6 +217,41 @@ fn shelf(names: &[&str], chosen: Vec<u64>) -> super::shelf::Shelf {
     super::shelf::Shelf::with(items.collect(), true, chosen, &gone, &pictures)
 }
 
+const DOWNLOADED: [&str; 11] = [
+    "coast at dusk, the long way round.png",
+    "Ticket 2026-05-14.pdf",
+    "Trip",
+    "setup-x64-2.18.4.exe",
+    "Notes.txt",
+    "Budget 2026 final.xlsx",
+    "font.zip",
+    "talk.mp4",
+    "song.flac",
+    "a.txt",
+    "b.txt",
+];
+
+/// Files that came one after the other, the first two with a picture.
+fn downloads(rows: bool, names: &[&str], count: usize) -> super::folder::Folder {
+    use super::folder::{Folder, Found, Thing};
+    let picture = |width: u32, height: u32| {
+        let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| [90, (100 + y * 100 / height) as u8, 200 - (x * 90 / width) as u8, 255]));
+        Some(std::sync::Arc::new(glaze_ui::Image { width, height, pixels: pixels.collect() }))
+    };
+    let path = r"C:\Users\Ada\Downloads";
+    let day = |i: usize| glaze_ui::calendar::Date { year: 2024, month: 5, day: 14 - i as u32 };
+    let ms = |i: usize| crate::widgets::time::local_epoch(day(i), 20 - i as u32, 5).unwrap();
+    let at = |i: usize| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms(i) as u64);
+    let thing = |(i, name): (usize, &&str)| Thing {
+        path: format!("{path}\\{name}").into(),
+        folder: !name.contains('.'),
+        size: 1 << (12 + 3 * i),
+        at: at(i),
+    };
+    let things = names.iter().enumerate().map(thing).collect();
+    Folder::with(path, rows, Ok(Found { changed: None, things, count }), &[picture(144, 90), picture(68, 96)])
+}
+
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
     let quick = controls::State {
         radios: vec![
@@ -538,6 +573,9 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ("shelf", Box::new(shelf(&["Holiday plan.pdf", "coast at dusk.png", "Notes.txt", "Budget 2026 final.xlsx", "old.zip"], vec![4, 2]))),
         ("shelf-one", Box::new(shelf(&["coast at dusk.png"], vec![]))),
         ("shelf-empty", Box::new(shelf(&[], vec![]))),
+        ("folder", Box::new(downloads(false, &DOWNLOADED, 214))),
+        ("folder-list", Box::new(downloads(true, &DOWNLOADED[..5], 5))),
+        ("folder-empty", Box::new(downloads(false, &[], 0))),
     ]
 }
 

@@ -60,6 +60,7 @@ pub fn run(app: &mut App, action: Action) {
         | Action::MoveModule(..)
         | Action::StartBars
         | Action::PinAdd(_)
+        | Action::PinFolder
         | Action::PinsOwn(_) => bars::run(app, action),
         Action::ToggleAutostart(_)
         | Action::ExportSetup

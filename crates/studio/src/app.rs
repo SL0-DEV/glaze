@@ -611,9 +611,8 @@ impl App {
         else {
             return;
         };
-        let step = f32::from(delta) / 120.0 * self.px(56.0);
         // A touchpad already sends small steps; a notch glides, and more notches carry it on.
-        self.scroll_by(area, -step, delta % 120 == 0);
+        self.scroll_by(area, glaze_ui::scroll::wheel_step(delta, self.scale, area.viewport.height()), delta % 120 == 0);
     }
 
     fn scroll_by(&mut self, area: ScrollArea, by: f32, glides: bool) {

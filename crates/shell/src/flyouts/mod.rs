@@ -42,6 +42,7 @@ mod quick;
 pub(crate) use launcher::actions::copy_secret;
 pub(crate) use quick::data_image;
 mod settings_pages;
+pub mod folder;
 pub mod shelf;
 mod slider;
 #[cfg(test)]
@@ -112,6 +113,8 @@ pub enum Kind {
     Limits,
     /// The files put aside to be dragged out again.
     Shelf,
+    /// A folder's newest things, by [`folder::kind`].
+    Folder(u16),
     /// A component plugin's panel, by its `bars::plugin_modules::panel_number`.
     Plugin(u16),
 }
@@ -196,6 +199,8 @@ pub enum PanelCommand {
     Forget(u64),
     /// Something with one thing on the shelf.
     Shelf(shelf::Act, u64),
+    /// Something with one thing in the folder that is shown.
+    Folder(folder::Act, PathBuf),
 }
 
 /// A provider's answer, from a lane.
@@ -217,6 +222,9 @@ pub enum Reply {
         there: bool,
         picture: Option<Arc<Image>>,
     },
+    /// What is in a folder; `None`: the same as before.
+    Folder(PathBuf, Result<Option<folder::Found>, String>),
+    FolderPicture(PathBuf, Option<Arc<Image>>),
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
@@ -545,6 +553,8 @@ impl Lanes {
     }
 }
 
+/// A panel that changed and wants its next tick within this shows something moving.
+const MOVING: Duration = Duration::from_millis(25);
 /// How long lanes outlive their flyout (reopening within it reuses their state).
 const LINGER: Duration = Duration::from_secs(5);
 /// Only the asynchronous wallpaper overlay needs time for a first glass frame.
@@ -716,8 +726,8 @@ fn snap_rect(rect: Rect) -> Rect {
 struct Open {
     kind: Kind,
     panel: Box<dyn Panel>,
-    /// The panel this is a page of, and the width the page keeps (design px).
-    from: Option<(Kind, f32)>,
+    /// The panels this is a page of, the nearest last, and the width the page keeps (design px).
+    from: Vec<(Kind, f32)>,
     /// The page before, while it gives way to this one.
     turn: Option<turn::Turn>,
     anchor: Rect,
@@ -737,6 +747,8 @@ struct Open {
     hover: Option<HitId>,
     // Only deliberate pointer motion should supersede keyboard selection.
     pointer_anchor: Option<glaze_ui::Point>,
+    /// Where the pointer rests over the panel.
+    pointer: Option<glaze_ui::Point>,
     pressed: Option<HitId>,
     focus: Option<HitId>,
     /// The slider being dragged.
@@ -752,6 +764,8 @@ struct Open {
     settled_draws: u32,
     /// When the panel asked to be ticked.
     due: Option<Instant>,
+    /// Something in it moves (a list that scrolls): it is ticked with the display's refresh.
+    ticking: bool,
     dirty: bool,
     return_to: isize,
     /// A tray context menu borrows focus; observe dismissal and outside input until it ends.
@@ -763,7 +777,7 @@ struct Open {
 impl Open {
     /// The flyout a click on the bar opened, which another click closes.
     fn root(&self) -> Kind {
-        self.from.map_or(self.kind, |from| from.0)
+        self.from.first().map_or(self.kind, |from| from.0)
     }
 }
 
@@ -931,7 +945,7 @@ impl Flyouts {
     /// The next deadline (a panel's tick, the lanes' release), for the loop's wait.
     pub fn deadline(&self) -> Option<Instant> {
         [
-            self.open.as_ref().and_then(|o| o.due),
+            self.open.as_ref().filter(|o| !o.ticking).and_then(|o| o.due),
             self.release_due,
             self.index_due,
             self.level.due(),
@@ -1019,7 +1033,7 @@ impl Flyouts {
     pub fn process(&mut self, ui: &mut Ui, bars: &mut Bars) {
         let requests = REQUESTS.with_borrow_mut(std::mem::take);
         for mut request in requests {
-            if let Some(launcher::Command::Open(kind)) = request.command {
+            if let Some(kind) = request.command.and_then(launcher::Command::panel) {
                 (request.kind, request.command) = (kind, None);
             }
             if let Some(command) = request.command
@@ -1131,8 +1145,7 @@ impl Flyouts {
         if self
             .open
             .as_ref()
-            .and_then(|o| o.due)
-            .is_some_and(|d| d <= now)
+            .is_some_and(|o| o.ticking || o.due.is_some_and(|d| d <= now))
         {
             self.schedule_tick(ui, bars, now);
         }
@@ -1154,9 +1167,22 @@ impl Flyouts {
         }
         if self.open.as_ref().is_some_and(|o| o.dirty) {
             self.render(ui);
+            self.follow_content(ui);
         }
         self.follow_field();
         self.animate(ui, Instant::now());
+    }
+
+    /// What scrolling or a change brings under a resting pointer is what it points at. The
+    /// launcher keeps its own choice until the pointer moves.
+    fn follow_content(&mut self, ui: &mut Ui) {
+        let Some(open) = self.open.as_mut().filter(|o| o.drag.is_none() && o.kind != Kind::Launcher) else { return };
+        let Some(at) = open.pointer else { return };
+        let id = self.surface.shown().hit_at(at).filter(|h| h.enabled).map(|h| h.id);
+        if open.hover != id {
+            open.hover = id;
+            self.render(ui);
+        }
     }
 
     /// Typing goes to the panel's text field, which can come and go while it is open.
@@ -1188,6 +1214,7 @@ impl Flyouts {
         let (changed, due) = open.panel.tick(now, &mut cx);
         open.dirty |= changed;
         open.due = due;
+        open.ticking = changed && due.is_some_and(|due| due.saturating_duration_since(now) < MOVING);
     }
 
     /// Runs `f` on the open panel and applies what it came to.
@@ -1276,7 +1303,7 @@ impl Flyouts {
 
     /// From a page back to its panel; whether there was a way back.
     fn back(&mut self, ui: &mut Ui, bars: &mut Bars) -> bool {
-        let from = self.open.as_ref().and_then(|o| o.from);
+        let from = self.open.as_ref().and_then(|o| o.from.last().copied());
         if let Some((kind, _)) = from {
             self.turn(ui, bars, kind, true);
         }
@@ -1499,6 +1526,7 @@ impl Flyouts {
             Kind::Weather => Box::new(weather::Weather::new(cx)),
             Kind::Limits => Box::new(limits::Limits::new(cx)),
             Kind::Shelf => Box::new(shelf::Shelf::new(cx)),
+            Kind::Folder(number) => Box::new(folder::Folder::new(number, cx)?),
             Kind::Launcher => {
                 let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
                 let mut launcher = launcher::Launcher::new(cx, cx.window, room);
@@ -1535,7 +1563,7 @@ impl Flyouts {
         self.open = Some(Open {
             kind: request.kind,
             panel,
-            from: None,
+            from: Vec::new(),
             turn: None,
             anchor: request.anchor,
             monitor: request.monitor,
@@ -1552,6 +1580,7 @@ impl Flyouts {
             ),
             hover: None,
             pointer_anchor: None,
+            pointer: None,
             pressed: None,
             focus: None,
             drag: None,
@@ -1562,6 +1591,7 @@ impl Flyouts {
             draws: 0,
             settled_draws: 0,
             due: None,
+            ticking: false,
             dirty: true,
             return_to,
             held: None,
@@ -1803,7 +1833,7 @@ impl Flyouts {
                 min_height: keep,
                 state: (open.hover, open.pressed, open.focus),
                 motion: Some(&open.interaction),
-                from: open.from.map(|from| from.1),
+                from: open.from.first().map(|from| from.1),
             },
         );
         let (width, height) = (size.0 as f32, size.1 as f32);
@@ -1870,7 +1900,7 @@ impl Flyouts {
         let Some(opening) = open.motion else {
             let _ = self.surface.set_alpha(255);
             let _ = self.surface.move_to(open.origin);
-            self.ticker.schedule(open.interaction.moving());
+            self.ticker.schedule(open.ticking || open.interaction.moving());
             return;
         };
         let done = opening.done(now);
@@ -1922,7 +1952,7 @@ impl Flyouts {
             open.snapshot = None;
         }
         self.ticker
-            .schedule(open.motion.is_some() || open.interaction.moving());
+            .schedule(open.motion.is_some() || open.ticking || open.interaction.moving());
     }
 
     fn animate_close(&mut self, ui: &mut Ui, now: Instant) {
@@ -2051,6 +2081,9 @@ impl Flyouts {
                 }
                 let hit = self.surface.shown().hit_at(p.at).filter(|h| h.enabled);
                 let id = hit.map(|h| h.id);
+                if let Some(open) = &mut self.open {
+                    open.pointer = Some(p.at);
+                }
                 if let Some(drag) = self.open.as_mut().and_then(|o| o.drag.as_mut()) {
                     let previous = drag.value;
                     drag.update(p.at.x);
@@ -2083,6 +2116,9 @@ impl Flyouts {
             }
             Event::Leave => {
                 self.lift(ui, None);
+                if let Some(open) = &mut self.open {
+                    open.pointer = None;
+                }
                 if let Some(open) = &mut self.open
                     && open.drag.is_none()
                     && (open.hover.is_some() || open.pressed.is_some())

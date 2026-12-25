@@ -2103,6 +2103,9 @@ fn pinned_apps(app: &App, b: &mut B, c: &mut Col, which: Pins) {
         }
         if own {
             action_button(b, c, "Pin an app", Action::PinAdd(which));
+            if which == Pins::Dock {
+                action_button(b, c, "Pin a folder", Action::PinFolder);
+            }
         }
     });
 }

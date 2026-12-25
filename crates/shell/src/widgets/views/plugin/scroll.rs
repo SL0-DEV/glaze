@@ -205,7 +205,8 @@ mod tests {
         // A touchpad delta (not a multiple of 120) moves at once; a wheel outside the viewport (the header) does nothing.
         assert_eq!(wheel("clip", Point::new(10.0, 2.0), -120, now), Wheeled::default());
         assert!(wheel("clip", inside, -250, now).moved);
-        assert_eq!(offset("clip", "chats"), Some(100.0), "250/120 of a notch");
+        let moved = offset("clip", "chats").unwrap();
+        assert!((moved - 250.0 / 120.0 * glaze_ui::scroll::NOTCH).abs() < 1.0, "250/120 of a notch: {moved}");
         let hits = draw(&mut ui, "clip", &chats());
         assert_ne!(hits[0].1, "open-0", "the first row scrolled out");
         assert!(hits.iter().all(|(r, _)| r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5));

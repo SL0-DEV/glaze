@@ -215,8 +215,16 @@ While it shows, `lift.rs` moves them beside it, and back when it leaves. Large o
 windows of an administrator's program stay where they are.
 
 A floating dock has no modules of its own until some are added in Studio. `dock.extras` holds
-Show Desktop (`desktop`) and the Recycle Bin (`trash`); the menu of a right click on the dock has a
-switch for each.
+Show Desktop (`desktop`) and the Recycle Bin (`trash`); the menu of a right click on the dock (on
+its divider, between the icons) has a switch for each, and one for Downloads.
+
+A folder on the dock opens as a panel with its newest things (`flyouts/folder.rs`): pictures of what
+is in them, or a list with times and sizes. A click opens one, a folder in it opens in the panel, and
+everything can be dragged out to a program, the desktop or the shelf. Hidden files and downloads that
+aren't finished are left out, and what arrives while the panel is open shows within a second. Pin any
+folder in Studio or by dropping it on the dock. `dock.folders` says what a click does: `grid`,
+`list` or `open` (the folder itself, as before 0.7.0). Glaze 0.6.15 and older can't read `bars.json`
+once `dock.folders` is set. The launcher's **Newest downloads** opens the same panel.
 
 ### Native state and motion controls (2026-11-06)
 

@@ -30,7 +30,7 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_ImplicitAppShortcuts, FOLDERID_Programs, IShellItem,
     ILGetSize, IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromIDList,
     SHCreateItemFromParsingName, SHGetIDListFromObject, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF,
-    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
+    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
@@ -544,6 +544,13 @@ fn image(item: &IShellItem) -> Option<Pixels> {
 /// its icon. Width, height and premultiplied BGRA; it can take a while (on a worker with an STA).
 pub fn thumbnail(path: &str, side: u32) -> Option<Pixels> {
     picture(&shell_item(path)?, side as i32, SIIGBF_RESIZETOFIT)
+}
+
+/// The preview of what is inside `path` in `side` px, or else its icon at `icon` px: Windows'
+/// icons are drawn for their own sizes and lose their fine lines at others.
+pub fn preview(path: &str, side: u32, icon: u32) -> Option<Pixels> {
+    let item = shell_item(path)?;
+    picture(&item, side as i32, SIIGBF_THUMBNAILONLY).or_else(|| picture(&item, icon as i32, SIIGBF_ICONONLY))
 }
 
 /// The icon Windows shows for `path`, `side` px square, as [`thumbnail`] gives it.

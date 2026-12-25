@@ -97,7 +97,7 @@ impl Flyouts {
                 min_height: size.1 as f32,
                 state: (None, None, None),
                 motion: None,
-                from: open.from.map(|from| from.1),
+                from: open.from.first().map(|from| from.1),
             };
             let (list, size, _) = content(open.panel.as_ref(), &mut ui.text, &self.look, &view);
             Snapshot::new(ui, list, size).ok()
@@ -107,7 +107,7 @@ impl Flyouts {
             menu.close();
         }
         let Some(open) = &mut self.open else { return };
-        let width = open.from.map_or_else(|| open.panel.width(), |from| from.1);
+        let width = open.from.first().map_or_else(|| open.panel.width(), |from| from.1);
         let timing = Timing::new(true, MS, EASE);
         open.turn = before.flatten().map(|before| Turn {
             progress: timing.start(0.0, 1.0, Instant::now()),
@@ -116,7 +116,11 @@ impl Flyouts {
             was: on_screen(open.origin, open.size),
             after: None,
         });
-        open.from = (!back).then_some((open.kind, width));
+        if back {
+            open.from.pop();
+        } else {
+            open.from.push((open.kind, width));
+        }
         (open.kind, open.panel) = (kind, panel);
         (open.motion, open.snapshot) = (None, None);
         (open.hover, open.pressed, open.drag, open.swipe) = (None, None, None, None);

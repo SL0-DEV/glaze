@@ -47,20 +47,21 @@ pub fn change<T>(change: impl FnOnce(&mut Shelf) -> Result<T>) -> Result<T, Stri
     KEPT.with(|kept| kept.change(change, |change| Shelf::change(change)))
 }
 
-/// What is being dragged off the shelf.
+/// What is being dragged off the shelf, or (without `ids`) out of a folder.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Carry {
     pub ids: Vec<u64>,
     pub files: Vec<PathBuf>,
 }
 
-/// Drags files off the shelf until they are dropped. What some program took leaves the shelf,
+/// Drags files out of a panel until they are dropped. What some program took leaves the shelf,
 /// unless it is to keep everything.
 ///
 /// A drag holds up its thread, and with it whatever the other program does with a drop, so it
 /// has one of its own. That shares the input of this one, on which the button is down.
 pub fn carry(what: Carry, picture: Option<Picture>) {
-    let keep = with(|shelf| shelf.keep);
+    let ours = !what.ids.is_empty();
+    let keep = ours && with(|shelf| shelf.keep);
     // SAFETY: no preconditions.
     let ui = unsafe { GetCurrentThreadId() };
     let (tell, told) = std::sync::mpsc::channel();
@@ -82,7 +83,7 @@ pub fn carry(what: Carry, picture: Option<Picture>) {
                 OleUninitialize();
             }
             match taken {
-                Ok(true) if !keep => {
+                Ok(true) if ours && !keep => {
                     let off = Shelf::change(|shelf| {
                         shelf.remove(&what.ids);
                         Ok(())

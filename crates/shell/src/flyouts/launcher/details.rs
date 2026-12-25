@@ -104,7 +104,15 @@ fn first_lines(path: &Path) -> Option<String> {
 
 /// Windows' thumbnail of a file, or its icon.
 pub fn picture(path: &str, side: u32) -> Option<Arc<Image>> {
-    let (width, height, mut pixels) = glaze_bars::icons::thumbnail(path, side)?;
+    image(glaze_bars::icons::thumbnail(path, side)?)
+}
+
+/// The preview of what is inside a file, or its icon at `icon` px.
+pub fn preview(path: &str, side: u32, icon: u32) -> Option<Arc<Image>> {
+    image(glaze_bars::icons::preview(path, side, icon)?)
+}
+
+fn image((width, height, mut pixels): (u32, u32, Vec<u8>)) -> Option<Arc<Image>> {
     // Old icons come without any transparency at all.
     let (each, _) = pixels.as_chunks_mut::<4>();
     if each.iter().all(|p| p[3] == 0) {
@@ -129,7 +137,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// "Today at 14:05", "Yesterday at 9:30", a date before that.
-fn when(at: SystemTime) -> String {
+pub fn when(at: SystemTime) -> String {
     let ms = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let (then, now) = (Stamp::at(ms), Stamp::now());
     let clock = then.clock(&glaze_bars::clock::preferences(), false);

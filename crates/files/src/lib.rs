@@ -252,6 +252,7 @@ fn run() -> anyhow::Result<()> {
     let mut listed = (dialog.is_none() && glaze_config::Config::load().is_ok_and(|c| c.experimental.files_default))
         .then(|| listed::Listed::new(HWND(hwnd as _), state.borrow().0.backend.shows()))
         .and_then(|listed| listed.map_err(|error| log::warn!("the list of shell windows: {error:#}")).ok());
+    let mut frames = glaze_ui::Ticker::new()?;
     let mut message = MSG::default();
     while !state.borrow().0.closing {
         let mut redraw = false;
@@ -338,6 +339,11 @@ fn run() -> anyhow::Result<()> {
         }
         let (moving, mut next) = app.tick();
         redraw |= moving;
+        // What moves is drawn once for each refresh of the display.
+        frames.schedule(moving);
+        if moving {
+            next = None;
+        }
         if let Some(target) = dialog {
             if !glaze_desktop::file_dialogs::claimed(target) {
                 break;
@@ -379,14 +385,14 @@ fn run() -> anyhow::Result<()> {
             let left = at.saturating_duration_since(std::time::Instant::now());
             next = Some(next.map_or(left, |d| d.min(left)));
         }
-        // No timer or periodic wake while idle: only scrolling, and the one rest after a frame.
+        // No timer or periodic wake while idle: only the one rest after a frame.
         let timeout = next.map_or(u32::MAX, |d| {
             d.as_millis().clamp(1, u32::MAX as u128) as u32
         });
         drop(borrowed);
         // SAFETY: the thread waits on its own message queue with no borrowed kernel-handle array.
         glaze_desktop::health::wait(|| unsafe {
-            MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(Some(&[frames.handle()]), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         });
     }
     transfer::flush();

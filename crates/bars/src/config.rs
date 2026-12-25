@@ -587,6 +587,23 @@ pub enum AppMiddle {
     None,
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// What a click on a folder kept on the dock does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderClick {
+    /// A panel with its newest things as pictures.
+    #[default]
+    Grid,
+    /// The same as a list, with when they came and how large they are.
+    List,
+    /// Its window.
+    Open,
+}
+
 /// How the dock draws the apps' icons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -685,6 +702,9 @@ pub struct DockConfig {
     pub click: Clicks,
     pub app_click: AppClick,
     pub app_middle: AppMiddle,
+    /// Written only when changed: Glaze 0.6 doesn't know it.
+    #[serde(skip_serializing_if = "is_default")]
+    pub folders: FolderClick,
     pub app_icons: AppIcons,
     /// Fade the apps that aren't in front.
     pub dim: bool,
@@ -750,6 +770,7 @@ impl Default for DockConfig {
             click: Clicks::default(),
             app_click: AppClick::Minimize,
             app_middle: AppMiddle::New,
+            folders: FolderClick::Grid,
             app_icons: AppIcons::Color,
             dim: false,
             magnify: Magnify::default(),

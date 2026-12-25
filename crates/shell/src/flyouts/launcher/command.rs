@@ -10,13 +10,15 @@ use windows::Win32::Foundation::HWND;
 use super::Scope;
 use super::item::{companion, launch};
 use glaze_bars::flyouts::toggles::{Toggle, dnd, night_light};
-use crate::flyouts::{Cx, Kind, Reply};
+use crate::flyouts::{Cx, Kind, Reply, folder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Show(Scope),
     /// Another panel instead of the launcher.
     Open(Kind),
+    /// The newest files of the Downloads folder.
+    Downloads,
     Power(PowerAction),
     Mute,
     Volume(u8),
@@ -66,6 +68,7 @@ pub const TABLE: &[(Command, &str, &str, &str, Icon)] = &[
     (Open(Kind::Home), "today", "Today", "home agenda plans calendar events to do reminders", Icon::Home),
     (Open(Kind::Limits), "ai-limits", "AI limits", "claude codex cursor grok usage quota tokens left subscription", Icon::Sparkles),
     (Open(Kind::Shelf), "shelf", "Shelf", "dropped files drag hold keep tray put aside", crate::bars::modules::SHELF),
+    (Downloads, "downloads", "Newest downloads", "downloaded files browser latest recent folder", Icon::Download),
     (Show(Scope::Clipboard), "clipboard", "Clipboard history", "paste copied clips", Icon::Clipboard),
     (Show(Scope::Emoji), "emoji", "Emoji and symbols", "smiley emoticon face", Icon::Heart),
     (Show(Scope::Windows), "windows", "Switch between windows", "open running alt tab", Icon::Window),
@@ -136,9 +139,18 @@ impl Command {
         }
     }
 
+    /// The panel that is all of it.
+    pub fn panel(self) -> Option<Kind> {
+        match self {
+            Open(kind) => Some(kind),
+            Downloads => folder::downloads().map(|path| folder::kind(&path)),
+            _ => None,
+        }
+    }
+
     pub fn verb(self) -> &'static str {
         match self {
-            Show(_) | Open(_) => "Show",
+            Show(_) | Open(_) | Downloads => "Show",
             Place(_) | NextDisplay => "Move window",
             PutBack => "Move back",
             _ => "Run",
@@ -161,7 +173,7 @@ impl Command {
     pub fn run(self, window: isize, sure: bool, cx: &mut Cx) -> Done {
         match self {
             Show(scope) => return Done::Show(scope),
-            Open(kind) => return Done::Open(kind),
+            Open(_) | Downloads => return self.panel().map_or(Done::Close, Done::Open),
             Power(action) => {
                 if !sure && crate::flyouts::power::Power::confirms(action) {
                     return Done::Confirm(
