@@ -605,7 +605,9 @@ pinned shortcuts. The icon worker resolves shortcuts, app names and icons.
   settle with an exact final frame. The shell's high-resolution ticker is armed only during motion.
 - Launch and attention motion are bounded (launch ends on the first window or after four seconds).
 - Hover previews retain the configured delay, live DWM thumbnails, window activation and close
-  actions. Leaving both dock and preview closes it after 280 ms.
+  actions. Leaving both dock and preview closes it after 280 ms. A preview dragged out of the popup moves
+  its window: a frame shows what of the screen it gets, the sides and corners give it a half or a quarter
+  and the top all of it. Back on the dock, or with a right click, the window stays where it was.
 - Auto-hide slides out after one second without the pointer; menus, previews and drags keep it open.
   Slide frames move the window without rerasterizing its content. A one-pixel edge reveals it again.
 - Desktop and Recycle Bin extras remain; emptying uses Windows' confirmation.
@@ -699,7 +701,10 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   its next one, or minimizes the only one. The same hook does it while the dock stands in for a hidden taskbar.
 - <a id="window-switcher"></a>**Alt+Tab** opens the window switcher while `replace.switcher` in
   `config.json` is on: every window on this desktop with a live picture, the last used first. It opens after a short
-  hold, so a quick Alt+Tab just changes windows. Tab, Shift+Tab and the arrows choose, letting go of Alt
+  hold, so a quick Alt+Tab just changes windows. Typing leaves the windows that have it in their title or
+  their app's name, in the layout in use or as on a US keyboard; Backspace takes a letter back. Space
+  leaves the windows of the chosen one's app, and again all of them. **Alt and the key above Tab** go
+  through the windows of the app in front only. Tab, Shift+Tab and the arrows choose, letting go of Alt
   goes there, Delete or the card's button closes a window, Escape leaves.
   Win+Tab stays Windows' own page with its virtual desktops; without Explorer it opens the
   switcher and keeps it open for the pointer.

@@ -4,11 +4,11 @@
 use glaze_bars::actions::PowerAction;
 use glaze_bars::system;
 use glaze_ui::icons::Icon;
-use windows::Win32::Foundation::{HWND, RECT};
 
 use super::Scope;
 use super::item::{companion, launch};
 use glaze_bars::flyouts::toggles::{Toggle, dnd, night_light};
+use crate::arrange::{Place, next_display};
 use crate::flyouts::{Cx, Kind, Reply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,181 +223,9 @@ pub fn with_number(query: &str) -> Option<(Command, String)> {
     }
 }
 
-// ---- Windows on the screen ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    LeftHalf,
-    RightHalf,
-    TopHalf,
-    BottomHalf,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    FirstThird,
-    CenterThird,
-    LastThird,
-    FirstTwoThirds,
-    LastTwoThirds,
-    Full,
-    AlmostFull,
-    Center,
-}
-
-impl Place {
-    /// Left, top, width and height, in fractions of the screen.
-    pub fn area(self) -> [f32; 4] {
-        const THIRD: f32 = 1.0 / 3.0;
-        match self {
-            Self::LeftHalf => [0.0, 0.0, 0.5, 1.0],
-            Self::RightHalf => [0.5, 0.0, 0.5, 1.0],
-            Self::TopHalf => [0.0, 0.0, 1.0, 0.5],
-            Self::BottomHalf => [0.0, 0.5, 1.0, 0.5],
-            Self::TopLeft => [0.0, 0.0, 0.5, 0.5],
-            Self::TopRight => [0.5, 0.0, 0.5, 0.5],
-            Self::BottomLeft => [0.0, 0.5, 0.5, 0.5],
-            Self::BottomRight => [0.5, 0.5, 0.5, 0.5],
-            Self::FirstThird => [0.0, 0.0, THIRD, 1.0],
-            Self::CenterThird => [THIRD, 0.0, THIRD, 1.0],
-            Self::LastThird => [2.0 * THIRD, 0.0, THIRD, 1.0],
-            Self::FirstTwoThirds => [0.0, 0.0, 2.0 * THIRD, 1.0],
-            Self::LastTwoThirds => [THIRD, 0.0, 2.0 * THIRD, 1.0],
-            Self::Full => [0.0, 0.0, 1.0, 1.0],
-            Self::AlmostFull => [0.05, 0.05, 0.9, 0.9],
-            Self::Center => [0.2, 0.15, 0.6, 0.7],
-        }
-    }
-
-    /// Where a window that is `size` large goes in `work`. Only its place changes for Center.
-    fn target(self, work: RECT, size: (i32, i32)) -> RECT {
-        let (w, h) = (work.right - work.left, work.bottom - work.top);
-        if self == Self::Center {
-            let size = (size.0.min(w), size.1.min(h));
-            let (left, top) = (work.left + (w - size.0) / 2, work.top + (h - size.1) / 2);
-            return RECT { left, top, right: left + size.0, bottom: top + size.1 };
-        }
-        let [x, y, width, height] = self.area();
-        let at = |start: i32, span: i32, part: f32| start + (span as f32 * part).round() as i32;
-        RECT {
-            left: at(work.left, w, x),
-            top: at(work.top, h, y),
-            right: at(work.left, w, x + width),
-            bottom: at(work.top, h, y + height),
-        }
-    }
-
-    fn put(self, window: HWND) {
-        use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, ShowWindowAsync};
-        if self == Self::Full {
-            // SAFETY: asks another window's thread; a stale handle just fails.
-            let _ = unsafe { ShowWindowAsync(window, SW_MAXIMIZE) };
-            return;
-        }
-        if let Some((_, work)) = display_of(window) {
-            place(window, |size| self.target(work, size));
-        }
-    }
-}
-
-/// The whole and the work area of the display `window` is on.
-fn display_of(window: HWND) -> Option<(RECT, RECT)> {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
-    let monitor = HMONITOR(glaze_bars::apps::window_monitor(window) as *mut _);
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: `info` has its size set and outlives the call.
-    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool().then_some((info.rcMonitor, info.rcWork))
-}
-
-/// Puts what is seen of `window` at `target`, which is told its size. Windows adds an invisible
-/// border for resizing, which must stay outside.
-fn place(window: HWND, target: impl FnOnce((i32, i32)) -> RECT) {
-    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsIconic, IsZoomed, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
-    };
-    // SAFETY: queries and moves of another window by its handle; a stale one just fails. The
-    // move is asynchronous, so an app that hangs cannot hold up the shell.
-    unsafe {
-        if IsZoomed(window).as_bool() || IsIconic(window).as_bool() {
-            let _ = ShowWindowAsync(window, SW_RESTORE);
-        }
-        let (mut outer, mut seen) = (RECT::default(), RECT::default());
-        if GetWindowRect(window, &mut outer).is_err() {
-            return;
-        }
-        let size = size_of::<RECT>() as u32;
-        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut seen).cast(), size).is_err() {
-            seen = outer;
-        }
-        let to = target((seen.right - seen.left, seen.bottom - seen.top));
-        let (left, top) = (to.left - (seen.left - outer.left), to.top - (seen.top - outer.top));
-        let (right, bottom) = (to.right + (outer.right - seen.right), to.bottom + (outer.bottom - seen.bottom));
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-        if let Err(e) = SetWindowPos(window, None, left, top, right - left, bottom - top, flags) {
-            log::info!("the window could not be moved: {e}");
-        }
-    }
-}
-
-/// Moves `window` to the display after its own, to the same part of it.
-fn next_display(window: HWND) {
-    let monitors = glaze_desktop::monitor_infos();
-    let Some((here, work)) = display_of(window) else { return };
-    let Some(at) = monitors.iter().position(|m| m.rect.x == here.left && m.rect.y == here.top) else { return };
-    let next = &monitors[(at + 1) % monitors.len()];
-    if monitors.len() < 2 {
-        return;
-    }
-    let to = RECT {
-        left: next.work.x,
-        top: next.work.y,
-        right: next.work.x + next.work.width,
-        bottom: next.work.y + next.work.height,
-    };
-    let mut from = RECT::default();
-    // SAFETY: a read-only query into a local.
-    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(window, &mut from) }.is_err() {
-        return;
-    }
-    place(window, |size| moved(from, work, to, size));
-}
-
-/// Where a window `size` large at `from` in `work` goes in `to`: the same way in, whole on it.
-fn moved(from: RECT, work: RECT, to: RECT, size: (i32, i32)) -> RECT {
-    let along = |start: i32, near: i32, far: i32, new: i32, end: i32, size: i32| {
-        let share = f64::from(start - near) / f64::from((far - near).max(1));
-        (new + (f64::from(end - new) * share).round() as i32).clamp(new, (end - size).max(new))
-    };
-    let size = (size.0.min(to.right - to.left), size.1.min(to.bottom - to.top));
-    let left = along(from.left, work.left, work.right, to.left, to.right, size.0);
-    let top = along(from.top, work.top, work.bottom, to.top, to.bottom, size.1);
-    RECT { left, top, right: left + size.0, bottom: top + size.1 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const WORK: RECT = RECT { left: 0, top: 40, right: 1920, bottom: 1080 };
-
-    #[test]
-    fn the_parts_of_a_screen_cover_it_without_gaps() {
-        let at = |place: Place| place.target(WORK, (800, 600));
-        assert_eq!(at(Place::LeftHalf).right, at(Place::RightHalf).left);
-        assert_eq!(at(Place::FirstThird).right, at(Place::CenterThird).left);
-        assert_eq!(at(Place::CenterThird).right, at(Place::LastThird).left);
-        assert_eq!(at(Place::LastThird).right, WORK.right);
-        assert_eq!(at(Place::TopLeft).bottom, at(Place::BottomLeft).top);
-        assert_eq!(at(Place::Center), RECT { left: 560, top: 260, right: 1360, bottom: 860 });
-    }
-
-    #[test]
-    fn a_window_stays_whole_on_the_next_display() {
-        let to = RECT { left: 1920, top: 0, right: 3200, bottom: 720 };
-        let at = moved(RECT { left: 1200, top: 500, right: 2000, bottom: 1100 }, WORK, to, (800, 600));
-        assert_eq!(at, RECT { left: 2400, top: 120, right: 3200, bottom: 720 });
-    }
 
     #[test]
     fn every_command_has_its_own_id_and_name() {

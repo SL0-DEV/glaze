@@ -1,11 +1,13 @@
 //! The window switcher (Alt+Tab; Win+Tab without Explorer): the open windows, the last used
-//! first, each with its live picture, in the middle of the monitor in use. It never has the
-//! keyboard: the key hook sends it what its keys mean (`glaze_bars::flyouts::winkey`), and a
-//! short press switches without it ever showing.
+//! first, each with its live picture, in the middle of the monitor in use. Typing leaves those
+//! whose title or app has it, Space those of one app. It never has the keyboard: the key hook
+//! sends it what its keys mean (`glaze_bars::flyouts::winkey`), and a short press switches without
+//! it ever showing.
 use super::look::Tokens;
 use super::preview::{Cell, corner, glass, masks};
 use super::services::OpenWindow;
 use anyhow::Result;
+use glaze_bars::flyouts::language;
 use glaze_bars::flyouts::winkey::Switch;
 use glaze_bars::{preview::Previews, system};
 use glaze_ui::{
@@ -23,10 +25,22 @@ const ICON: f32 = 18.0;
 /// Of the monitor's room, at most.
 const ROOM: (f32, f32) = (0.88, 0.84);
 
+/// The row over the windows with what was typed.
+const HEAD: f32 = 34.0;
+/// The popup is at least as wide with that row.
+const NARROWEST: f32 = 320.0;
+
 pub struct Switcher {
     windows: Vec<OpenWindow>,
     icons: Vec<Option<Arc<Image>>>,
+    /// Which of `windows` are left by what was typed, and shown.
+    shown: Vec<usize>,
+    /// Of `shown`.
     chosen: usize,
+    /// What was typed, as the layout in use has it and as a US keyboard does.
+    typed: [String; 2],
+    /// Only this app's windows.
+    only: Option<String>,
     tokens: Tokens,
     scale: f32,
     work: (i32, i32, i32, i32),
@@ -112,6 +126,24 @@ fn layout(aspects: &[f32], room: (f32, f32), scale: f32) -> (Vec<Cell>, (u32, u3
     (cells, ((inner + pad * 2.0).ceil() as u32, (y - gap + pad).ceil() as u32))
 }
 
+/// [`layout`], with room over it for what was typed.
+fn place(aspects: &[f32], room: (f32, f32), scale: f32, head: bool) -> (Vec<Cell>, (u32, u32)) {
+    if !head {
+        return layout(aspects, room, scale);
+    }
+    let px = |v: f32| (v * scale).round();
+    let (mut cells, size) = match aspects {
+        [] => (vec![], (0, px(56.0) as u32)),
+        _ => layout(aspects, (room.0, room.1 - px(HEAD)), scale),
+    };
+    let wide = size.0.max(px(NARROWEST) as u32);
+    let aside = ((wide - size.0) as f32 / 2.0).round();
+    for cell in &mut cells {
+        (cell.rect, cell.thumb) = (cell.rect.offset(aside, px(HEAD)), cell.thumb.offset(aside, px(HEAD)));
+    }
+    (cells, (wide, size.1 + px(HEAD) as u32))
+}
+
 /// The cell `key` leads to from `at`.
 fn step(cells: &[Cell], at: usize, key: Switch) -> usize {
     let count = cells.len();
@@ -130,15 +162,30 @@ fn step(cells: &[Cell], at: usize, key: Switch) -> usize {
         .unwrap_or(at)
     };
     match key {
-        Switch::Next | Switch::Right => (at + 1) % count,
-        Switch::Back | Switch::Left => (at + count - 1) % count,
+        Switch::Next | Switch::Right | Switch::Same => (at + 1) % count,
+        Switch::Back | Switch::Left | Switch::SameBack => (at + count - 1) % count,
         Switch::Up => vertical(false),
         Switch::Down => vertical(true),
         _ => at,
     }
 }
 
-/// Window `i`'s cell is hit `2i + 1`, its close button `2i + 2`, there only while the pointer
+/// Which of `windows` have what was typed: at the start of a word if any do, else anywhere.
+fn found(windows: &[OpenWindow], typed: &[String; 2]) -> Vec<usize> {
+    let texts: Vec<_> = windows.iter().map(|w| [w.title.to_lowercase(), w.app.to_lowercase()]).collect();
+    let starts = |text: &str, typed: &str| {
+        text.match_indices(typed).any(|(at, _)| !text[..at].chars().next_back().is_some_and(char::is_alphanumeric))
+    };
+    let having = |has: &dyn Fn(&str, &str) -> bool| {
+        let left = |typed: &String| -> Vec<usize> {
+            (0..windows.len()).filter(|&i| texts[i].iter().any(|text| has(text, typed))).collect()
+        };
+        typed.iter().map(left).find(|left| !left.is_empty())
+    };
+    having(&starts).or_else(|| having(&|text, typed| text.contains(typed))).unwrap_or_default()
+}
+
+/// Shown window `i`'s cell is hit `2i + 1`, its close button `2i + 2`, there only while the pointer
 /// is over the cell.
 fn view(s: &Switcher, cells: &[Cell], size: (u32, u32), hover: Option<u32>, ui: &mut Ui) -> DisplayList {
     let input = Interaction { hover, ..Default::default() };
@@ -148,7 +195,15 @@ fn view(s: &Switcher, cells: &[Cell], size: (u32, u32), hover: Option<u32>, ui: 
     f.fill(body, radius, Rgba::HIT);
     f.surface_shaped(body, radius, glass(&s.tokens, s.scale, size).is_some());
     let c = s.tokens.theme.color;
-    for (i, (cell, window)) in cells.iter().zip(&s.windows).enumerate() {
+    if s.has_head() {
+        head(s, &mut f, body);
+    }
+    if cells.is_empty() {
+        let rest = Rect { top: body.top + f.px(HEAD), ..body };
+        f.text_in(rest, "No window has that in its name", TextRole::Subheadline, c.secondary, Align::Center);
+    }
+    for (i, (cell, &at)) in cells.iter().zip(&s.shown).enumerate() {
+        let window = &s.windows[at];
         let id = i as u32 * 2 + 1;
         let hovered = hover == Some(id) || hover == Some(id + 1);
         if i == s.chosen {
@@ -162,7 +217,7 @@ fn view(s: &Switcher, cells: &[Cell], size: (u32, u32), hover: Option<u32>, ui: 
             text = rest;
             f.icon_button(id + 1, close, Icon::Close, 20.0, &format!("Close {}", window.title), false);
         }
-        if let Some(icon) = &s.icons[i] {
+        if let Some(icon) = &s.icons[at] {
             let glyph = f.px(ICON);
             let slot = Rect::new(text.left + f.px(2.0), (text.top + (text.height() - glyph) / 2.0).round(), glyph, glyph);
             f.push(Op::Image { rect: slot, image: icon.clone(), opacity: 1.0, source: None });
@@ -174,6 +229,32 @@ fn view(s: &Switcher, cells: &[Cell], size: (u32, u32), hover: Option<u32>, ui: 
     }
     glaze_ui::geom::continuous::surface(&mut f.list, body, s.tokens.glass_style.smoothing);
     f.list
+}
+
+/// What was typed, in the middle, after the app they are all of.
+fn head(s: &Switcher, f: &mut Frame, body: Rect) {
+    let c = s.tokens.theme.color;
+    let row = Rect { top: body.top + f.px(6.0), bottom: body.top + f.px(6.0 + HEAD), ..body };
+    let room = body.width() - f.px(48.0);
+    let (of, typed) = (s.only.as_deref().unwrap_or_default(), s.typed[0].as_str());
+    let (font, gap, glyph) = (f.font(TextRole::Headline), f.px(8.0), f.px(15.0));
+    let mut width = |text: &str| if text.is_empty() { 0.0 } else { f.text.measure(text, &font).0.ceil() };
+    let (of_width, typed_width) = (width(of).min(room / 2.0), width(typed).min(room / 2.0));
+    let typing = if typed.is_empty() { 0.0 } else { glyph + gap + typed_width + f.px(3.0) };
+    let between = if of.is_empty() || typed.is_empty() { 0.0 } else { f.px(16.0) };
+    let mut x = (body.left + (body.width() - of_width - between - typing) / 2.0).round();
+    if !of.is_empty() {
+        f.text_in(Rect { left: x, right: x + of_width, ..row }, of, TextRole::Headline, c.secondary, Align::Start);
+        x += of_width + between;
+    }
+    if !typed.is_empty() {
+        f.icon(Rect { left: x, right: x + glyph, ..row }, Icon::Search, 15.0, c.secondary);
+        x += glyph + gap;
+        f.text_in(Rect { left: x, right: x + typed_width, ..row }, typed, TextRole::Headline, c.label, Align::Start);
+        x += typed_width + f.px(1.0);
+        let caret = Rect { left: x, right: x + f.px(1.5).max(1.0), ..row }.place(f.px(1.5).max(1.0), f.px(17.0), Align::Start, Align::Center);
+        f.fill(caret, 0.0, c.accent);
+    }
 }
 
 impl Switcher {
@@ -188,11 +269,59 @@ impl Switcher {
         work: (i32, i32, i32, i32),
     ) -> Option<Self> {
         let now = Instant::now();
-        let count = windows.len();
-        let in_front = usize::from(windows.first().is_some_and(|w| Some(w.hwnd) == front));
-        let chosen = if key == Switch::Back { count.checked_sub(1)? } else { in_front.min(count.checked_sub(1)?) };
-        let due = Some(if key == Switch::Stay { now } else { now + DELAY });
-        Some(Self { icons: vec![None; count], windows, chosen, tokens, scale, work, due, popup: None })
+        let in_front = windows.first().filter(|w| Some(w.hwnd) == front);
+        let one_app = matches!(key, Switch::Same | Switch::SameBack);
+        // Windows nobody used last stand for the app in front as well as any.
+        let only = one_app.then(|| in_front.or(windows.first()).map(|w| w.app.clone())).flatten();
+        let first = usize::from(in_front.is_some());
+        let mut open = Self {
+            icons: vec![None; windows.len()],
+            shown: Vec::new(),
+            windows,
+            chosen: 0,
+            typed: Default::default(),
+            only,
+            tokens,
+            scale,
+            work,
+            due: Some(if key == Switch::Stay { now } else { now + DELAY }),
+            popup: None,
+        };
+        open.narrow(None);
+        let last = open.shown.len().checked_sub(1)?;
+        if one_app && last == 0 {
+            return None;
+        }
+        open.chosen = if matches!(key, Switch::Back | Switch::SameBack) { last } else { first.min(last) };
+        Some(open)
+    }
+
+    fn has_head(&self) -> bool {
+        self.only.is_some() || !self.typed[0].is_empty()
+    }
+
+    fn chosen(&self) -> Option<&OpenWindow> {
+        self.windows.get(*self.shown.get(self.chosen)?)
+    }
+
+    /// Finds the windows to show again, and stays on `chosen` if it is one of them.
+    fn narrow(&mut self, chosen: Option<isize>) {
+        self.shown = if self.typed[0].is_empty() { (0..self.windows.len()).collect() } else { found(&self.windows, &self.typed) };
+        if let Some(app) = &self.only {
+            self.shown.retain(|&i| self.windows[i].app == *app);
+        }
+        self.chosen = self.shown.iter().position(|&i| Some(self.windows[i].hwnd) == chosen).unwrap_or(0);
+    }
+
+    /// After typing or changing the app: the windows that are left.
+    fn show_left(&mut self, ui: &mut Ui, chosen: Option<isize>) -> Outcome {
+        self.narrow(chosen);
+        self.due = self.due.map(|_| Instant::now());
+        if let Some(popup) = &mut self.popup {
+            popup.hover = None;
+        }
+        let _ = self.lay_out(ui);
+        Outcome::Open
     }
 
     pub fn windows(&self) -> &[OpenWindow] {
@@ -212,18 +341,24 @@ impl Switcher {
     /// Goes on with those of its windows that are still `there`.
     pub fn keep(&mut self, ui: &mut Ui, there: &[OpenWindow]) -> Outcome {
         let gone = |w: &OpenWindow| !there.iter().any(|t| t.hwnd == w.hwnd);
+        if !self.windows.iter().any(gone) {
+            return Outcome::Open;
+        }
         while let Some(i) = self.windows.iter().position(gone) {
             self.remove(i);
-            if !self.windows.iter().any(gone) {
-                return self.go_on(ui);
-            }
         }
-        Outcome::Open
+        self.go_on(ui)
     }
 
     fn remove(&mut self, i: usize) -> OpenWindow {
         self.icons.remove(i);
-        self.chosen -= usize::from(i < self.chosen);
+        if let Some(at) = self.shown.iter().position(|&shown| shown == i) {
+            self.shown.remove(at);
+            self.chosen -= usize::from(at < self.chosen);
+        }
+        for shown in self.shown.iter_mut().filter(|shown| **shown > i) {
+            *shown -= 1;
+        }
         self.windows.remove(i)
     }
 
@@ -232,12 +367,13 @@ impl Switcher {
         if self.windows.is_empty() {
             return Outcome::Closed;
         }
-        self.chosen = self.chosen.min(self.windows.len() - 1);
-        if let Some(popup) = &mut self.popup {
-            popup.hover = None;
+        // The last one of an app or of what was typed: the others come back.
+        if self.shown.is_empty() {
+            (self.typed, self.only) = Default::default();
         }
-        let _ = self.lay_out(ui);
-        Outcome::Open
+        self.chosen = self.chosen.min(self.shown.len().saturating_sub(1));
+        let chosen = self.chosen().map(|w| w.hwnd);
+        self.show_left(ui, chosen)
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -260,19 +396,17 @@ impl Switcher {
 
     /// Registers the windows' pictures and presents the popup around them.
     fn lay_out(&mut self, ui: &mut Ui) -> Result<()> {
+        let head = self.has_head();
         let Some(popup) = &mut self.popup else { return Ok(()) };
-        let wanted: Vec<_> = self.windows.iter().map(|w| w.hwnd).collect();
+        let wanted: Vec<_> = self.shown.iter().map(|&i| self.windows[i].hwnd).collect();
         let sizes = popup.pictures.open(popup.surface.hwnd(), &wanted);
         let aspects: Vec<_> = wanted
             .iter()
             .map(|h| sizes.iter().find(|s| s.hwnd == *h).map_or(1.6, |s| s.width as f32 / s.height as f32))
             .collect();
-        let room = (
-            (self.work.2 - self.work.0) as f32 * ROOM.0,
-            (self.work.3 - self.work.1) as f32 * ROOM.1,
-        );
-        let (cells, size) = layout(&aspects, room, self.scale);
-        self.windows.truncate(cells.len());
+        let room = ((self.work.2 - self.work.0) as f32 * ROOM.0, (self.work.3 - self.work.1) as f32 * ROOM.1);
+        let (cells, size) = place(&aspects, room, self.scale, head);
+        self.shown.truncate(cells.len());
         self.chosen = self.chosen.min(cells.len().saturating_sub(1));
         popup.origin = (
             (self.work.0 + self.work.2 - size.0 as i32) / 2,
@@ -309,12 +443,38 @@ impl Switcher {
             Switch::Cancel => return Outcome::Closed,
             Switch::End => return self.end(ui, self.chosen),
             Switch::Stay => {}
+            Switch::Letter(vk) => {
+                let characters = language::characters(vk, self.windows.first().map(|w| w.hwnd));
+                for (typed, new) in self.typed.iter_mut().zip(characters) {
+                    typed.extend(new);
+                }
+                return self.show_left(ui, None);
+            }
+            Switch::Erase => {
+                for typed in &mut self.typed {
+                    typed.pop();
+                }
+                let chosen = self.chosen().map(|w| w.hwnd);
+                return self.show_left(ui, chosen);
+            }
+            Switch::Only => {
+                let chosen = self.chosen().map(|w| (w.hwnd, w.app.clone()));
+                self.only = if self.only.is_some() { None } else { chosen.as_ref().map(|c| c.1.clone()) };
+                return self.show_left(ui, chosen.map(|c| c.0));
+            }
             _ => {
-                // Without a picture yet, there are no rows to go up and down in.
-                let count = self.windows.len();
+                if matches!(key, Switch::Same | Switch::SameBack)
+                    && self.only.is_none()
+                    && let Some((hwnd, app)) = self.chosen().map(|w| (w.hwnd, w.app.clone()))
+                {
+                    self.only = Some(app);
+                    self.show_left(ui, Some(hwnd));
+                }
+                let count = self.shown.len().max(1);
                 self.chosen = match &self.popup {
                     Some(popup) => step(&popup.cells, self.chosen, key),
-                    None if matches!(key, Switch::Back | Switch::Left | Switch::Up) => (self.chosen + count - 1) % count,
+                    // Without a picture yet, there are no rows to go up and down in.
+                    None if matches!(key, Switch::Back | Switch::SameBack | Switch::Left | Switch::Up) => (self.chosen + count - 1) % count,
                     None => (self.chosen + 1) % count,
                 };
                 let _ = self.present(ui);
@@ -324,15 +484,15 @@ impl Switcher {
     }
 
     fn take(&self) {
-        if let Some(window) = self.windows.get(self.chosen) {
+        if let Some(window) = self.chosen() {
             system::activate(system::hwnd(window.hwnd));
         }
     }
 
-    /// Asks window `i` to close and goes on without it.
+    /// Asks the shown window `i` to close and goes on without it.
     fn end(&mut self, ui: &mut Ui, i: usize) -> Outcome {
-        if i < self.windows.len() {
-            system::close(system::hwnd(self.remove(i).hwnd));
+        if let Some(&at) = self.shown.get(i) {
+            system::close(system::hwnd(self.remove(at).hwnd));
         }
         self.go_on(ui)
     }
@@ -427,19 +587,120 @@ mod tests {
     #[test]
     fn a_window_that_closes_leaves_and_the_chosen_one_stays() {
         let mut ui = Ui::new().unwrap();
-        let tokens = Tokens::resolve(&Default::default(), &Default::default(), &glaze_bars::accent::read());
+        let tokens = Tokens::resolve(&Default::default(), &Default::default(), &crate::flyouts::look::fixed_system());
         let window = |hwnd| OpenWindow { hwnd, title: String::new(), app: String::new(), icon: None };
         let mut open =
             Switcher::new([1, 2, 3].map(window).into(), Some(1), Switch::Next, tokens, 1.0, (0, 0, 1600, 900))
                 .unwrap();
         open.key(&mut ui, Switch::Next);
-        assert_eq!(open.windows[open.chosen].hwnd, 3);
+        assert_eq!(open.chosen().unwrap().hwnd, 3);
         assert_eq!(open.keep(&mut ui, &[window(3), window(1), window(4)]), Outcome::Open);
         assert_eq!(open.windows.iter().map(|w| w.hwnd).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!((open.windows[open.chosen].hwnd, open.icons.len()), (3, 2));
+        assert_eq!((open.chosen().unwrap().hwnd, open.icons.len()), (3, 2));
         assert_eq!(open.keep(&mut ui, &[window(1)]), Outcome::Open);
-        assert_eq!(open.windows[open.chosen].hwnd, 1);
+        assert_eq!(open.chosen().unwrap().hwnd, 1);
         assert_eq!(open.keep(&mut ui, &[]), Outcome::Closed);
+    }
+
+    fn sample(front: Option<isize>, key: Switch) -> Option<Switcher> {
+        let tokens = Tokens::resolve(&Default::default(), &Default::default(), &crate::flyouts::look::fixed_system());
+        let windows = [
+            (1, "Inbox - Mail", "Chrome"),
+            (2, "budget.xlsx", "Excel"),
+            (3, "Release notes", "Chrome"),
+            (4, "Quick notes", "Glaze Notes"),
+            (5, "رسائل العائلة", "WhatsApp"),
+        ];
+        let windows = windows.map(|(hwnd, title, app)| OpenWindow { hwnd, title: title.into(), app: app.into(), icon: None });
+        Switcher::new(windows.into(), front, key, tokens, 1.0, (0, 0, 1600, 900))
+    }
+
+    fn left(open: &Switcher) -> Vec<isize> {
+        open.shown.iter().map(|&i| open.windows[i].hwnd).collect()
+    }
+
+    #[test]
+    fn typing_leaves_the_windows_that_have_it() {
+        let open = sample(Some(1), Switch::Next).unwrap();
+        let typed = |own: &str, latin: &str| {
+            let left = found(&open.windows, &[own.to_owned(), latin.to_owned()]);
+            left.iter().map(|&i| open.windows[i].hwnd).collect::<Vec<_>>()
+        };
+        assert_eq!(typed("notes", "notes"), [3, 4]);
+        // The start of a word before the middle of one: not the x of "Inbox".
+        assert_eq!(typed("x", "x"), [2]);
+        assert_eq!(typed("otes", "otes"), [3, 4]);
+        // The keys of "chrome" with an Arabic layout, and an Arabic title with it.
+        assert_eq!(typed("ؤاقخةث", "chrome"), [1, 3]);
+        assert_eq!(typed("رسا", "vsh"), [5]);
+        assert!(typed("zz", "zz").is_empty());
+    }
+
+    #[test]
+    fn typing_and_one_app_narrow_the_switcher() {
+        let mut ui = Ui::new().unwrap();
+        let mut open = sample(Some(1), Switch::Next).unwrap();
+        for letter in "NOTES".bytes() {
+            open.key(&mut ui, Switch::Letter(letter.into()));
+        }
+        assert_eq!((left(&open), open.chosen().unwrap().hwnd), (vec![3, 4], 3));
+        open.key(&mut ui, Switch::Next);
+        for _ in 0..5 {
+            open.key(&mut ui, Switch::Erase);
+        }
+        assert_eq!((left(&open).len(), open.chosen().unwrap().hwnd), (5, 4));
+        open.key(&mut ui, Switch::Back);
+        open.key(&mut ui, Switch::Only);
+        assert_eq!((left(&open), open.chosen().unwrap().hwnd), (vec![1, 3], 3));
+        // The last of them closes: the others are back.
+        let there = sample(None, Switch::Next).unwrap().windows.into_iter().filter(|w| w.app != "Chrome");
+        let there: Vec<_> = there.collect();
+        assert_eq!(open.keep(&mut ui, &there), Outcome::Open);
+        assert_eq!(left(&open), [2, 4, 5]);
+        for letter in "ZZ".bytes() {
+            open.key(&mut ui, Switch::Letter(letter.into()));
+        }
+        assert!(left(&open).is_empty() && open.chosen().is_none());
+        assert_eq!(open.key(&mut ui, Switch::Next), Outcome::Open);
+    }
+
+    #[test]
+    fn the_key_above_tab_goes_through_one_apps_windows() {
+        let mut ui = Ui::new().unwrap();
+        let mut open = sample(Some(1), Switch::Same).unwrap();
+        assert_eq!((left(&open), open.chosen().unwrap().hwnd), (vec![1, 3], 3));
+        open.key(&mut ui, Switch::Same);
+        assert_eq!(open.chosen().unwrap().hwnd, 1);
+        let mut open = sample(None, Switch::Next).unwrap();
+        open.key(&mut ui, Switch::SameBack);
+        assert_eq!((left(&open), open.chosen().unwrap().hwnd), (vec![1, 3], 3));
+        // Excel has one window: nothing to go through.
+        let tokens = open.tokens.clone();
+        let excel = open.windows.swap_remove(1);
+        assert!(Switcher::new(vec![excel, open.windows.remove(0)], Some(2), Switch::Same, tokens, 1.0, (0, 0, 1600, 900)).is_none());
+    }
+
+    #[test]
+    fn what_was_typed_is_over_the_windows() {
+        let mut ui = Ui::new().unwrap();
+        let mut open = sample(Some(1), Switch::Next).unwrap();
+        let mut picture = |open: &Switcher, name: &str| {
+            let (cells, size) = place(&vec![1.6; open.shown.len()], (1400.0, 760.0), 1.0, open.has_head());
+            let list = view(open, &cells, size, None, &mut ui);
+            let image = glaze_ui::render(&mut ui, &list, size.0, size.1).unwrap();
+            let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/bars");
+            glaze_ui::golden::check(&image, &golden.join(format!("{name}.png"))).unwrap();
+        };
+        open.typed = ["notes".into(), "notes".into()];
+        open.narrow(None);
+        picture(&open, "switcher-typed");
+        open.typed = ["quarterly".into(), "quarterly".into()];
+        open.narrow(None);
+        picture(&open, "switcher-none");
+        open.typed = Default::default();
+        open.only = Some("Chrome".into());
+        open.narrow(None);
+        picture(&open, "switcher-one-app");
     }
 
     #[test]

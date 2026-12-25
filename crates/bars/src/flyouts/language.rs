@@ -20,7 +20,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
     RegOpenKeyExW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL, ToUnicodeEx};
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
@@ -54,6 +54,23 @@ pub struct Languages {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
     pub layouts: Vec<Layout>,
+}
+
+/// What the key `vk` types in the app `window`, and on a US keyboard where that is another
+/// character: someone may look for "chrome" with an Arabic layout on.
+pub fn characters(vk: u16, window: Option<isize>) -> [Option<char>; 2] {
+    // SAFETY: read-only queries; a stale window has no thread, which asks for this one's layout.
+    let own = unsafe {
+        let window = window.map(|w| HWND(w as *mut _));
+        let layout = GetKeyboardLayout(window.map_or(0, |w| GetWindowThreadProcessId(w, None)));
+        let mut typed = [0_u16; 4];
+        // 4: leave alone what a dead key before it does to the next one typed.
+        let length = ToUnicodeEx(vk.into(), 0, &[0; 256], &mut typed, 4, Some(layout));
+        let typed = &typed[..usize::try_from(length).unwrap_or(0).min(4)];
+        char::decode_utf16(typed.iter().copied()).next().and_then(Result::ok).filter(|c| !c.is_control())
+    };
+    let latin = u8::try_from(vk).ok().filter(u8::is_ascii_alphanumeric).map(|c| char::from(c.to_ascii_lowercase()));
+    [own.or(latin), latin.or(own)]
 }
 
 /// A layout's id for the page: the `HKL` in hex.

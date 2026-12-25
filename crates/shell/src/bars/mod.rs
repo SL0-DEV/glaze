@@ -1256,7 +1256,7 @@ impl Bars {
     pub fn switch(&mut self, ui: &mut Ui, key: Switch) {
         let shut = match &mut self.switcher {
             Some(open) => open.key(ui, key) == switcher::Outcome::Closed,
-            None if matches!(key, Switch::Next | Switch::Back | Switch::Stay) => {
+            None if matches!(key, Switch::Next | Switch::Back | Switch::Same | Switch::SameBack | Switch::Stay) => {
                 self.switcher = self.open_switcher(ui, key);
                 self.switcher.is_none()
             }
@@ -1877,19 +1877,44 @@ impl Bars {
                 }
                 Event::Move(p) => {
                     self.preview_close = None;
+                    // Back on the dock, letting go leaves the window where it is.
+                    let on_dock = self.bars.iter().any(|b| {
+                        let (x, y) = b.origin();
+                        b.kind == BarKind::Dock
+                            && bar_contains_point(b, Point::new((p.screen.0 - x) as f32, (p.screen.1 - y) as f32))
+                    });
                     if let Some(preview) = &mut self.preview {
-                        preview.hover(ui, Some(p.at));
+                        if let Err(e) = preview.drag(ui, *p, on_dock) {
+                            log::warn!("dragging a preview: {e:#}");
+                        }
+                        if !preview.carries() {
+                            preview.hover(ui, Some(p.at));
+                        }
                     }
                 }
-                Event::Leave => {
+                Event::Leave if !preview.carries() => {
                     if let Some(preview) = &mut self.preview {
                         preview.hover(ui, None);
                     }
                     self.preview_close = Some(Instant::now() + Duration::from_millis(280))
                 }
+                Event::Press(p, Button::Left) => {
+                    // SAFETY: capture belongs to this UI thread; it ends with the button or the popup.
+                    unsafe { SetCapture(preview.surface.hwnd()) };
+                    if let Some(preview) = &mut self.preview {
+                        preview.press(p.at);
+                    }
+                }
+                Event::Press(..) | Event::Cancelled | Event::CaptureLost if preview.carries() => self.preview = None,
                 Event::Release(p, Button::Left) => {
                     let hit = preview.hit(p.at);
-                    self.preview = None;
+                    let mut preview = self.preview.take();
+                    // SAFETY: as above.
+                    let _ = unsafe { ReleaseCapture() };
+                    if preview.as_mut().is_some_and(preview::Preview::put_down) {
+                        return;
+                    }
+                    drop(preview);
                     if let Some((hwnd, close)) = hit {
                         if close {
                             system::close(system::hwnd(hwnd));

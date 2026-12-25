@@ -1,14 +1,19 @@
 //! The dock's window previews: one popup, reused while the pointer moves between apps, with a
 //! cell per window at the window's own aspect ratio. A cell is a title bar (the app's icon, the
-//! window's title, a close button on hover) over DWM's live thumbnail, flush to its sides.
+//! window's title, a close button on hover) over DWM's live thumbnail, flush to its sides. Dragged
+//! out of the popup, a cell carries its window: it follows the pointer, over what of the screen
+//! the window gets when it is let go.
 use super::look::Tokens;
+use crate::arrange::{Landing, Shape};
 use anyhow::Result;
 use glaze_bars::{
     apps::Item,
     preview::{Previews, SourceSize},
+    system,
 };
+use glaze_desktop::Monitor;
 use glaze_ui::{
-    Align, DisplayList, Frame, Image, Interaction, Kind, Op, Point, Rect, Rgba, Role, Surface,
+    Align, DisplayList, Frame, Image, Interaction, Kind, Op, Point, Pointer, Rect, Rgba, Role, Surface,
     SurfaceId, TextRole, Ui, icons::Icon,
 };
 use std::sync::Arc;
@@ -32,6 +37,22 @@ pub struct Preview {
     vertical: bool,
     icon: Option<Arc<Image>>,
     hover: Option<u32>,
+    /// Where the button went down on a window, until it is carried.
+    pressed: Option<Point>,
+    carry: Option<Carry>,
+}
+
+/// A window that is carried by its cell, the only one left in the popup.
+struct Carry {
+    shape: Shape,
+    /// The point of the window it is held by, from 0 to 1 across and down.
+    held: (f32, f32),
+    /// The pointer, from the popup's corner.
+    grip: (f32, f32),
+    /// Click-through, under the popup: what of the screen the window gets.
+    plate: Surface,
+    /// None over the dock, which leaves it where it is.
+    to: Option<(Landing, Monitor)>,
 }
 
 /// One window's cell in popup px: the whole rounded cell, and under its title bar the
@@ -100,6 +121,16 @@ pub(super) fn corner(tokens: &Tokens, scale: f32) -> f32 {
 /// What lies under a thumbnail's bottom corners, opaque: the popup's body (on glass, its tint
 /// over the surface color), under the cell's fill when the thumbnail is narrower than its cell.
 fn under(tokens: &Tokens, cell: &Cell) -> Rgba {
+    let body = plain(tokens);
+    if cell.thumb.width() < cell.rect.width() {
+        glaze_ui::theme::over(tokens.theme.color.fill, body)
+    } else {
+        body
+    }
+}
+
+/// The popup's body, opaque.
+fn plain(tokens: &Tokens) -> Rgba {
     use glaze_ui::theme::over;
     let c = tokens.theme.color;
     let base = if tokens.theme.scheme == glaze_ui::Scheme::Light {
@@ -107,15 +138,17 @@ fn under(tokens: &Tokens, cell: &Cell) -> Rgba {
     } else {
         Rgba::rgb8([16, 16, 20], 1.0)
     };
-    let body = match tokens.material.filter(|_| glaze_ui::glass::available()) {
+    match tokens.material.filter(|_| glaze_ui::glass::available()) {
         Some(m) => over(m.tint, over(c.surface, base)),
         None => over(c.surface, base),
-    };
-    if cell.thumb.width() < cell.rect.width() {
-        over(c.fill, body)
-    } else {
-        body
     }
+}
+
+/// Without glass, which would have to follow every move for a card this small.
+fn without_glass(mut tokens: Tokens) -> Tokens {
+    tokens.theme.color.surface = plain(&tokens);
+    tokens.material = None;
+    tokens
 }
 
 /// The masks that round DWM's square thumbnails: they composite above the popup's own pixels, so
@@ -266,6 +299,17 @@ fn view(
     f.list
 }
 
+/// What marks the part of the screen that a carried window gets.
+fn plate(size: (u32, u32), scale: f32, accent: Rgba) -> DisplayList {
+    let mut list = DisplayList::default();
+    let width = (2.0 * scale).round();
+    let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32).inflate(-width / 2.0);
+    let radius = 8.0 * scale;
+    list.ops.push(Op::Fill { rect, radius, color: accent.with_alpha(0.18) });
+    list.ops.push(Op::Stroke { rect, radius, width, color: accent.with_alpha(0.75) });
+    list
+}
+
 impl Preview {
     /// Opens the previews of `item`'s windows above `anchor` (its dock icon, in screen px).
     pub fn open(
@@ -305,6 +349,8 @@ impl Preview {
             vertical,
             icon,
             hover: None,
+            pressed: None,
+            carry: None,
         };
         preview.lay_out(ui)?;
         preview.surface.show();
@@ -428,6 +474,89 @@ impl Preview {
         }
     }
 
+    /// The button went down: a drag may follow.
+    pub fn press(&mut self, p: Point) {
+        self.pressed = self.hit(p).is_some_and(|(_, close)| !close).then_some(p);
+    }
+
+    pub fn carries(&self) -> bool {
+        self.carry.is_some()
+    }
+
+    /// The pointer moved with the button down: picks its window up once it is far enough, and
+    /// takes it along. `off`: it is where letting go leaves the window alone.
+    pub fn drag(&mut self, ui: &mut Ui, p: Pointer, off: bool) -> Result<()> {
+        if let Some(from) = self.pressed
+            && (p.at.x - from.x).hypot(p.at.y - from.y) > 6.0 * self.scale
+        {
+            self.pressed = None;
+            self.pick_up(ui, from)?;
+        }
+        let Some(carry) = &mut self.carry else { return Ok(()) };
+        let along = |pointer: i32, grip: f32| pointer - grip.round() as i32;
+        self.origin = (along(p.screen.0, carry.grip.0), along(p.screen.1, carry.grip.1));
+        self.surface.move_to(self.origin)?;
+        self.corners.move_to(self.origin)?;
+        let near = |m: &&Monitor| m.rect.contains_point(p.screen.0, p.screen.1);
+        let display = glaze_desktop::monitor_infos().iter().find(near).cloned();
+        let to = display.filter(|_| !off).map(|on| (Landing::at(p.screen, carry.held, carry.shape.size_on(&on), &on), on));
+        if to == carry.to {
+            return Ok(());
+        }
+        carry.to = to;
+        let Some((landing, on)) = &carry.to else {
+            carry.plate.hide();
+            return Ok(());
+        };
+        let (area, scale) = (landing.area(on), on.dpi as f32 / 96.0);
+        let size = (area.width as u32, area.height as u32);
+        carry.plate.present(ui, (area.x, area.y), size, plate(size, scale, self.tokens.theme.color.accent))?;
+        if !carry.plate.is_visible() {
+            carry.plate.show();
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+            // SAFETY: puts one window of ours right under another.
+            unsafe {
+                SetWindowPos(carry.plate.hwnd(), Some(self.surface.hwnd()), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves only the cell at `at` in the popup, which is held there from now on.
+    fn pick_up(&mut self, ui: &mut Ui, at: Point) -> Result<()> {
+        let Some(k) = self.cells.iter().position(|c| c.rect.contains(at)) else { return Ok(()) };
+        let Some(window) = self.item.windows.get(self.start + k).cloned() else { return Ok(()) };
+        let Some(shape) = Shape::of(system::hwnd(window.hwnd)) else { return Ok(()) };
+        let plate = Surface::new(Kind::Popup { activate: false }, "Where the window goes", Role::Group)?;
+        plate.set_click_through(true);
+        let from = self.cells[k];
+        let part = |at: f32, start: f32, size: f32| ((at - start) / size).clamp(0.0, 1.0);
+        let held = (
+            part(at.x, from.thumb.left, from.thumb.width()),
+            part(at.y, from.thumb.top, from.thumb.height()),
+        );
+        (self.item.windows, self.start, self.hover) = (vec![window], 0, None);
+        self.tokens = without_glass(self.tokens.clone());
+        self.lay_out(ui)?;
+        let to = self.cells.first().map_or(from.rect, |c| c.rect);
+        let grip = (at.x - from.rect.left + to.left, at.y - from.rect.top + to.top);
+        self.carry = Some(Carry { shape, held, grip, plate, to: None });
+        Ok(())
+    }
+
+    /// The button went up: puts the window that was carried where it is, in front. False if
+    /// none was.
+    pub fn put_down(&mut self) -> bool {
+        self.pressed = None;
+        let Some(carry) = self.carry.take() else { return false };
+        if let (Some((landing, on)), Some(window)) = (&carry.to, self.item.windows.first()) {
+            let window = system::hwnd(window.hwnd);
+            landing.put(window, on);
+            system::activate(window);
+        }
+        true
+    }
+
     /// Long window groups page by wheel; each page stays inside its monitor.
     pub fn scroll(&mut self, ui: &mut Ui, delta: i16) {
         let page = self.cells.len().max(1);
@@ -460,6 +589,116 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_carried_window_shows_where_it_goes() {
+        let mut ui = Ui::new().unwrap();
+        let tokens = Tokens::resolve(&Default::default(), &Default::default(), &crate::flyouts::look::fixed_system());
+        let tokens = without_glass(tokens);
+        let window = |title: &str| glaze_bars::apps::ItemWindow { hwnd: 1, title: title.into(), active: false, minimized: false, attention: false };
+        let item = Item {
+            key: "notes".into(),
+            name: "Notes".into(),
+            path: String::new(),
+            icon: None,
+            pinned: false,
+            aumid: None,
+            exe: None,
+            windows: vec![window("Release notes")],
+        };
+        let (cells, size) = layout(&[1.6], (900.0, 500.0), 1.0, false);
+        let mut list = plate((560, 350), 1.0, tokens.theme.color.accent);
+        let card = view(&item, &cells, 0, size, &tokens, 1.0, &mut ui, None, None);
+        list.ops.extend(card.translated(170.0, 90.0).ops);
+        list.ops.extend(masks(&cells, &tokens, 1.0).translated(170.0, 90.0).ops);
+        let image = glaze_ui::render(&mut ui, &list, 560, 350).unwrap();
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/bars");
+        glaze_ui::golden::check(&image, &golden.join("carried-window.png")).unwrap();
+    }
+
+    /// The whole way, with real windows on a desktop of its own that nobody sees.
+    #[test]
+    fn a_preview_dragged_out_puts_its_window_there() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::{HSTRING, PCWSTR, w};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateDesktopW(name: PCWSTR, device: usize, mode: usize, flags: u32, access: u32, security: usize) -> isize;
+            fn SetThreadDesktop(desktop: isize) -> i32;
+            fn CloseDesktop(desktop: isize) -> i32;
+        }
+        let run = || {
+            let name = HSTRING::from(format!("glaze tests {}", std::process::id()));
+            // SAFETY: a desktop of this test's own, for this thread alone, which has no windows yet.
+            let desktop = unsafe { CreateDesktopW(PCWSTR(name.as_ptr()), 0, 0, 0, 0x1ff, 0) };
+            // SAFETY: as above.
+            assert_ne!(unsafe { SetThreadDesktop(desktop) }, 0);
+            let open = |x: i32| {
+                let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+                // SAFETY: a window on that desktop, destroyed at the end.
+                unsafe { CreateWindowExW(Default::default(), w!("STATIC"), None, style, x, 200, 640, 480, None, None, None, None) }.unwrap()
+            };
+            let windows = [open(100), open(300)];
+            let place = |i: usize| Shape::of(windows[i]).unwrap().size_and_place();
+            let item = Item {
+                windows: windows
+                    .map(|w| glaze_bars::apps::ItemWindow { hwnd: w.0 as isize, title: "Notes".into(), active: false, minimized: false, attention: false })
+                    .into(),
+                key: "notes".into(),
+                name: "Notes".into(),
+                path: String::new(),
+                icon: None,
+                pinned: false,
+                aumid: None,
+                exe: None,
+            };
+            let on = glaze_desktop::monitor_infos().into_iter().find(|m| m.primary).unwrap();
+            let work = on.work;
+            let mut ui = Ui::new().unwrap();
+            let tokens = Tokens::resolve(&Default::default(), &Default::default(), &crate::flyouts::look::fixed_system());
+            let anchor = Rect::new(work.x as f32 + 600.0, (work.y + work.height) as f32 - 64.0, 64.0, 64.0);
+            let start = |ui: &mut Ui| Preview::open(ui, item.clone(), anchor, &tokens, 1.0, false, None).unwrap();
+            let pointer = |preview: &Preview, x: i32, y: i32| Pointer {
+                at: Point::new((x - preview.origin.0) as f32, (y - preview.origin.1) as f32),
+                screen: (x, y),
+            };
+            let mut carry = |to: (i32, i32), off: bool| {
+                let mut preview = start(&mut ui);
+                let cell = preview.cells[1].thumb;
+                preview.press(Point::new(cell.left + cell.width() / 2.0, cell.top + cell.height() / 2.0));
+                assert!(!preview.put_down(), "a click");
+                preview.press(Point::new(cell.left + cell.width() / 2.0, cell.top + cell.height() / 2.0));
+                for (x, y) in [(work.x + 700, work.y + 300), to] {
+                    let p = pointer(&preview, x, y);
+                    preview.drag(&mut ui, p, off).unwrap();
+                }
+                assert!(preview.carries() && preview.cells.len() == 1);
+                let middle = (preview.origin.0 + preview.size.0 as i32 / 2 - to.0).abs();
+                assert!(middle <= 1, "the pointer keeps its place on the card: {middle}");
+                assert_eq!(preview.carry.as_ref().unwrap().plate.is_visible(), !off);
+                assert!(preview.put_down());
+            };
+            let (first, before) = (place(0), place(1));
+            carry((work.x + 900, work.y + 500), true);
+            assert_eq!(place(1), before, "back on the dock");
+            carry((work.x + 900, work.y + 500), false);
+            let now = place(1);
+            assert_eq!((now.width, now.height), (before.width, before.height));
+            assert_eq!((now.center().0 - work.x - 900).abs() + (now.center().1 - work.y - 500).abs() / 2, 0);
+            carry((work.x, work.y + 500), false);
+            let now = place(1);
+            assert_eq!((now.x, now.y, now.width, now.height), (work.x, work.y, work.width / 2, work.height));
+            assert_eq!(place(0), first, "the other one stays");
+            // SAFETY: this thread's own windows and desktop.
+            unsafe {
+                for window in windows {
+                    DestroyWindow(window).unwrap();
+                }
+                CloseDesktop(desktop);
+            }
+        };
+        std::thread::spawn(run).join().unwrap();
+    }
 
     /// Opt-in live fixture: only our Files HWND is read, and both popups are nonactivating.
     /// Run under the desktop lock with GLAZE_PREVIEW_CAPTURE set to an output directory.

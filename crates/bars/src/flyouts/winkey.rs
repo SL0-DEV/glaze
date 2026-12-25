@@ -26,8 +26,8 @@
 //!   is the last input then.
 //! - Win+D and the like need no right to the foreground: they act at once as well, and again with
 //!   every press while the Windows key stays down.
-//! - Alt+Tab opens the window switcher, which never has the keyboard: the hook keeps every key
-//!   while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
+//! - Alt+Tab, and Alt with the key above Tab for one app's windows, open the window switcher, which
+//!   never has the keyboard: the hook keeps every key while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
 //!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
 //!
 //! Everything goes through and Explorer acts as usual when a fullscreen app is in front (but for
@@ -47,7 +47,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
-    VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
+    VK_BACK, VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
     VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -105,7 +105,8 @@ pub enum Target {
     About,
 }
 
-/// What a key means to the window switcher. The first of `Next`, `Back` and `Stay` opens it.
+/// What a key means to the window switcher. The first of `Next`, `Back`, `Same`, `SameBack` and
+/// `Stay` opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     Next,
@@ -114,6 +115,16 @@ pub enum Switch {
     Right,
     Up,
     Down,
+    /// The next window of the same app, and the one before.
+    Same,
+    SameBack,
+    /// Only the chosen window's app, or everything again.
+    Only,
+    /// A key with a character ([`crate::flyouts::language::characters`]): what is typed narrows
+    /// the windows down.
+    Letter(u16),
+    /// Take the last character back.
+    Erase,
     /// Open it, and leave it open.
     Stay,
     /// Close the chosen window.
@@ -253,9 +264,14 @@ impl Switch {
             VK_RIGHT => Self::Right,
             VK_UP => Self::Up,
             VK_DOWN => Self::Down,
+            ABOVE_TAB if shift => Self::SameBack,
+            ABOVE_TAB => Self::Same,
+            VK_SPACE => Self::Only,
+            VK_BACK => Self::Erase,
             VK_DELETE => Self::End,
-            VK_RETURN | VK_SPACE => Self::Take,
+            VK_RETURN => Self::Take,
             VK_ESCAPE => Self::Cancel,
+            _ if is_letter(vk) => Self::Letter(vk),
             _ => return None,
         })
     }
@@ -302,6 +318,20 @@ enum Until {
     Left,
 }
 
+/// The key above Tab, ` on a US keyboard. Its own code depends on the layout, so it gets one that
+/// Windows has for no key.
+const ABOVE_TAB: VIRTUAL_KEY = VIRTUAL_KEY(0x100);
+
+/// `vk` as the switcher knows it: `scan` tells the key above Tab, unless an input method has it.
+fn by_place(vk: u16, scan: u32) -> u16 {
+    if scan == 0x29 && is_letter(vk) { ABOVE_TAB.0 } else { vk }
+}
+
+/// A key that types a character: a letter, a digit or one of the layout's own.
+fn is_letter(vk: u16) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+}
+
 fn is_win(vk: u16) -> bool {
     vk == VK_LWIN.0 || vk == VK_RWIN.0
 }
@@ -341,14 +371,17 @@ impl Machine {
         if let Some(until) = self.switching {
             return self.switch(until, vk, down, mods);
         }
-        if down && vk == VK_TAB.0 && mods.alt && !mods.win && self.held.is_none() && wants.has(Wants::SWITCHER) {
-            let (until, key) = match (mods.ctrl, mods.shift) {
-                (true, _) => (Until::Left, Switch::Stay),
-                (false, true) => (Until::AltComesUp, Switch::Back),
-                (false, false) => (Until::AltComesUp, Switch::Next),
+        if down && mods.alt && !mods.win && self.held.is_none() && wants.has(Wants::SWITCHER) {
+            let opens = match (VIRTUAL_KEY(vk), mods.ctrl) {
+                (VK_TAB, true) => Some((Until::Left, Switch::Stay)),
+                // With Ctrl it is AltGr, which types.
+                (VK_TAB | ABOVE_TAB, false) => Switch::of(vk, mods.shift).map(|key| (Until::AltComesUp, key)),
+                _ => None,
             };
-            self.switching = Some(until);
-            return Action::Now(Target::Switch(key));
+            if let Some((until, key)) = opens {
+                self.switching = Some(until);
+                return Action::Now(Target::Switch(key));
+            }
         }
         if down && self.held.is_none() {
             const CTRL_SHIFT: Held = Held { shift: true, ctrl: true, alt: false, win: false };
@@ -589,7 +622,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ours = key.dwExtraInfo == OURS;
-        let vk = key.vkCode as u16;
+        let vk = by_place(key.vkCode as u16, key.scanCode);
         let mut mods = modifiers_held();
         mods.win = is_win(vk) && other_win_held(vk);
         let action = HOOK.with(|hook| {
@@ -1131,7 +1164,10 @@ mod tests {
         assert_eq!(machine.on_key(TAB, false, false, wants, ALT), Action::Swallow);
         assert_eq!(machine.on_key(TAB, true, false, wants, Held { shift: true, ..ALT }), now(Switch::Back));
         assert_eq!(machine.on_key(VK_LEFT.0, true, false, wants, ALT), now(Switch::Left));
-        assert_eq!(machine.on_key(E, true, false, wants, ALT), Action::Swallow, "no menu opens behind it");
+        assert_eq!(machine.on_key(E, true, false, wants, ALT), now(Switch::Letter(E)));
+        assert_eq!(machine.on_key(E, false, false, wants, ALT), Action::Swallow);
+        assert_eq!(machine.on_key(VK_BACK.0, true, false, wants, ALT), now(Switch::Erase));
+        assert_eq!(machine.on_key(0x70, true, false, wants, ALT), Action::Swallow, "nothing opens behind it");
         assert_eq!(machine.on_key(ALT_KEY, false, false, wants, ALT), Action::Open(Target::Switch(Switch::Take)));
         assert_eq!(machine.on_key(E, true, false, wants, NONE), Action::Pass);
 
@@ -1140,6 +1176,21 @@ mod tests {
         assert_eq!(machine.on_key(VK_ESCAPE.0, true, false, wants, ALT), now(Switch::Cancel));
         assert_eq!(machine.on_key(VK_ESCAPE.0, false, false, wants, ALT), Action::Swallow);
         assert_eq!(machine.on_key(ALT_KEY, false, false, wants, ALT), Action::Pass);
+    }
+
+    #[test]
+    fn alt_and_the_key_above_tab_are_for_one_apps_windows() {
+        let wants = Wants::SWITCHER;
+        let grave = ABOVE_TAB.0;
+        // ` in the US; ^ in Germany, where ` is the code of the ö elsewhere; Japan's input method.
+        assert_eq!([(0xC0, 0x29), (0xDC, 0x29), (0xC0, 0x27), (0x19, 0x29)].map(|(vk, scan)| by_place(vk, scan)), [grave, grave, 0xC0, 0x19]);
+        let mut machine = Machine::default();
+        assert_eq!(machine.on_key(grave, true, false, FILES, ALT), Action::Pass);
+        assert_eq!(machine.on_key(grave, true, false, wants, Held { ctrl: true, ..ALT }), Action::Pass, "AltGr types");
+        assert_eq!(machine.on_key(grave, true, false, wants, ALT), Action::Now(Target::Switch(Switch::Same)));
+        let back = machine.on_key(grave, true, false, wants, Held { shift: true, ..ALT });
+        assert_eq!(back, Action::Now(Target::Switch(Switch::SameBack)));
+        assert_eq!(machine.on_key(VK_LMENU.0, false, false, wants, ALT), Action::Open(Target::Switch(Switch::Take)));
     }
 
     #[test]
