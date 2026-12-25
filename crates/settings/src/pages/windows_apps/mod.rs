@@ -1,7 +1,7 @@
 mod cost;
 pub mod packages;
 
-use crate::{app::App, reg, ui};
+use crate::{admin, app::App, pages::power::{SERVICE_GROUPS, SERVICE_GROUPS_ABOUT}, reg, ui};
 use anyhow::{Result, ensure};
 use cost::{Cost, Snapshot};
 use glaze_app::{files::size, glaze_ui::icons::Icon, kit::Segmented};
@@ -33,6 +33,8 @@ pub struct Inventory {
     permissions: Vec<Permission>,
     #[serde(skip)]
     edge: bool,
+    #[serde(skip)]
+    services_grouped: bool,
 }
 
 #[derive(Serialize)]
@@ -101,7 +103,7 @@ pub fn read() -> Result<Inventory> {
             cost: now.cost("", &["onedrive.exe"]), settings: None },
     ];
     let edge = reg::text(reg::Hive::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe", "").is_some();
-    Ok(Inventory { choices, apps, activity, permissions, edge })
+    Ok(Inventory { choices, apps, activity, permissions, edge, services_grouped: admin::SERVICE_GROUPS.read() })
 }
 
 pub fn load(app: &mut App) {
@@ -177,6 +179,10 @@ fn background(app: &App, data: &Inventory) -> Vec<ui::V> {
     })));
     parts.push(ui::note("Takes full effect the next time you sign in. Switch back to restore your settings."));
     parts.extend(ui::group("Automatic actions", data.choices.iter().map(|s| switch(app, s))));
+    parts.extend(ui::group("Services", [
+        ui::Row::new(SERVICE_GROUPS).detail(SERVICE_GROUPS_ABOUT)
+            .switch(app, data.services_grouped, |app, on| app.change("service-groups", move || admin::SERVICE_GROUPS.write(on))),
+    ]));
     let expanded = app.state.windows.details;
     let edge = data.edge.then(|| {
         // Edge opens no page of its settings for another program.

@@ -48,6 +48,8 @@ pub enum Run {
     Ask,
     Do(Command),
     Window(isize),
+    /// A saved window layout, by its name.
+    Layout(String),
     Snippet(String),
     Theme(&'static str),
     Terminal(String),
@@ -123,6 +125,7 @@ impl Item {
             Run::Plan(Plan::Note(_)) => "Note",
             Run::Plan(Plan::Timer { .. }) => "Timer",
             Run::Window(_) => "Window",
+            Run::Layout(_) => "Window layout",
             Run::Snippet(_) => "Snippet",
             Run::Theme(_) => "Theme",
             Run::Clip(_) => "Clip",
@@ -145,6 +148,7 @@ impl Item {
             Run::Plan(Plan::Timer { .. }) => "Start",
             Run::Plan(_) => "Add",
             Run::Window(_) => "Switch to window",
+            Run::Layout(_) => "Arrange windows",
             Run::Theme(_) => "Use theme",
             Run::Snippet(_) | Run::Clip(_) | Run::Emoji(_) => "Paste",
             Run::Copy(_) => "Copy",
@@ -180,7 +184,7 @@ impl Item {
     pub fn weight(&self) -> u32 {
         match self.run {
             Run::App { .. } | Run::Tool(_) => 60,
-            Run::Snippet(_) | Run::Address(_) => 50,
+            Run::Snippet(_) | Run::Address(_) | Run::Layout(_) => 50,
             Run::Do(command) if command.place().is_some() => 0,
             Run::Do(_) => 40,
             Run::Page(_) | Run::Studio(_) => 20,
@@ -260,6 +264,21 @@ pub fn snippets(snippets: &[Snippet]) -> Vec<Item> {
             Item::new(format!("text:{}", s.name), &s.name, Art::Icon(Icon::Quote), Run::Snippet(s.text.clone()))
                 .detail(one_line(&s.text))
                 .words("snippet text")
+        })
+        .collect()
+}
+
+/// The saved window layouts, each with the apps in it.
+pub fn layouts(layouts: &[glaze_bars::layouts::Layout]) -> Vec<Item> {
+    layouts
+        .iter()
+        .map(|layout| {
+            let mut apps: Vec<&str> = layout.windows.iter().map(|w| w.name.as_str()).filter(|name| !name.is_empty()).collect();
+            let mut seen = std::collections::HashSet::new();
+            apps.retain(|name| seen.insert(*name));
+            Item::new(format!("layout:{}", layout.name), &layout.name, Art::Icon(Icon::Window), Run::Layout(layout.name.clone()))
+                .detail(apps.join(", "))
+                .words("window layout workspace arrangement windows")
         })
         .collect()
 }

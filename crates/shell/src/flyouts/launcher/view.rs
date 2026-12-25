@@ -275,6 +275,7 @@ impl Launcher {
                 Some(Over::Prompt(Prompt::Snippet(_))) => "The snippet's name…",
                 Some(Over::Prompt(Prompt::Address)) => "The address; {} stands for what you search…",
                 Some(Over::Prompt(Prompt::LinkName(_))) => "The link's name…",
+                Some(Over::Prompt(Prompt::Layout)) => "The layout's name, such as “Work”…",
             };
             plain(f, words, c.tertiary);
         } else if self.over.is_none() {
@@ -748,6 +749,7 @@ fn draw_prompt(f: &mut Frame, body: Rect, prompt: &Prompt) {
         Prompt::ShortName(item) => (format!("Short name for {}", item.name), "Typing it brings this up first. Leave it empty for none.".to_owned()),
         Prompt::Snippet(text) => ("Name this snippet".into(), super::item::one_line(text)),
         Prompt::Address => ("Where does the link go?".into(), "Paste a web address. Put {} where the words you search for belong.".into()),
+        Prompt::Layout => ("Name this window layout".into(), "It keeps which windows are where, and opens them there again later. A name that is taken is replaced.".into()),
         Prompt::LinkName(address) => ("What is the link called?".into(), format!("{address}. Its first word becomes the keyword.")),
     };
     draw_dialog(f, body, &title, &detail, if matches!(prompt, Prompt::Address) { "Next" } else { "Save" }, ButtonKind::Filled);

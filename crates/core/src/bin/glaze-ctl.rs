@@ -11,5 +11,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     glaze_telemetry::init(glaze_telemetry::Process::Ctl);
+    // Displays and windows are told in their real pixels.
+    glaze_desktop::enable_dpi_awareness();
     agent::cli::run_from_env()
 }

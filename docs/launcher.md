@@ -70,7 +70,12 @@ With an [assistant](assistant.md) on, a question that ends in **?** offers to as
     per Ctrl+V, for forms. A card shows what comes next; closing it, copying something else or five
     minutes end it, and Ctrl+V is an ordinary paste again.
 - **Files** searches Glaze's index, with a preview, size and dates beside the list.
-- **Windows** switches to an open window; its actions close, minimize or end it.
+- **Windows** switches to an open window; its actions close, minimize or end it. Below them are your
+  **window layouts**: *Save the window layout* keeps which windows are where under a name, on every
+  display. Choosing it later puts them back, over everything else, and starts the apps that aren't
+  open. Its actions save it anew or delete it. *Put windows back* undoes the last move, of a layout
+  or of one window; running it again returns to the layout. Windows of programs that run as
+  administrator stay where they are. Layouts are kept in `%LOCALAPPDATA%\glaze\window-layouts.json`.
 - **Emoji** has Unicode's whole set, by name and search word.
 - **Themes** shows Studio's ready-made themes in their colors; Enter puts one on the whole PC.
 - **Commands** runs power, sound, screenshot, recording, Recycle Bin and window commands: halves,

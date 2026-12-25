@@ -28,6 +28,7 @@ use crate::agent::store::{
     AgentPaths, HistoryIndex, HistoryRecord, ProfileLock, StateSnapshot, read_history_record,
     utc_now_rfc3339, write_history_record,
 };
+use crate::agent::windows;
 
 /// Files' own way to recycle for another app, and to take a recycling back. Not offered to
 /// agents: the first can be told not to ask.
@@ -322,6 +323,12 @@ impl Desk {
                 Ok(on_shelf(&shelf))
             }
             "open" => open(&read(tool, input)?),
+            "windows" => {
+                let Nothing {} = read(tool, input)?;
+                Ok(windows::list())
+            }
+            "window_move" => windows::put(&read(tool, input)?),
+            "window_layouts" => windows::layouts(&read(tool, input)?),
             "changes" => {
                 let Limit { limit } = read(tool, input)?;
                 let changes: Vec<_> = HistoryIndex::load(&self.paths)?

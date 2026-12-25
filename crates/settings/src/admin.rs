@@ -54,7 +54,19 @@ pub static AUTO_TIME_ZONE: Machine = Machine {
     off: 4,
     unset: false,
 };
-static MACHINE: [&Machine; 2] = [&FAST_STARTUP, &AUTO_TIME_ZONE];
+/// Related services share a process, as before 2017 and still on PCs with 3.5 GB of memory or less:
+/// <https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring>.
+/// That page doesn't name the value, which holds the KB of memory from which Windows splits them.
+pub static SERVICE_GROUPS: Machine = Machine {
+    id: "service-groups",
+    key: r"SYSTEM\CurrentControlSet\Control",
+    name: "SvcHostSplitThresholdInKB",
+    on: 0x7fff_ffff,
+    // 3.5 GB, as Windows comes.
+    off: 0x38_0000,
+    unset: false,
+};
+static MACHINE: [&Machine; 3] = [&FAST_STARTUP, &AUTO_TIME_ZONE, &SERVICE_GROUPS];
 
 impl Machine {
     pub fn read(&self) -> bool {

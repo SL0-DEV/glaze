@@ -28,6 +28,10 @@ const MINUTE_NAMES: &[&str] = &[
 const PRESS: &[&str] = &["Does nothing", "Sleeps", "Hibernates", "Shuts down", "Turns the screen off"];
 const SAVER: [u32; 6] = [0, 10, 20, 30, 50, 100];
 
+pub const SERVICE_GROUPS: &str = "Run Windows’ services together";
+pub const SERVICE_GROUPS_ABOUT: &str =
+    "About 100 MB less memory and 30 fewer processes after a restart. Services that share a process also stop together when one fails.";
+
 /// How long until something happens, by its place in the power plan.
 macro_rules! after {
     ($id:literal, $label:literal, $words:literal, $supply:expr, $part:ident, $setting:ident) => {
@@ -102,6 +106,11 @@ pub const GROUPS: &[Group] = &[
                     },
                 ),
             },
+        ],
+    },
+    Group {
+        title: "Starting up",
+        settings: &[
             Setting {
                 id: "fast-startup",
                 label: "Fast startup",
@@ -111,6 +120,13 @@ pub const GROUPS: &[Group] = &[
                     || has(|caps| caps.HiberFilePresent).then(|| admin::FAST_STARTUP.read()),
                     |on| admin::FAST_STARTUP.write(on),
                 ),
+            },
+            Setting {
+                id: "service-groups",
+                label: SERVICE_GROUPS,
+                detail: SERVICE_GROUPS_ABOUT,
+                words: "svchost services memory processes ram group split",
+                kind: Kind::Switch(|| Some(admin::SERVICE_GROUPS.read()), |on| admin::SERVICE_GROUPS.write(on)),
             },
         ],
     },

@@ -155,6 +155,12 @@ pub struct Described {
     pub exe: Option<String>,
 }
 
+/// An app's name and what launches it. Asks Windows' shell: not on a thread that draws.
+pub fn app(aumid: Option<String>, exe: Option<String>) -> Described {
+    let _com = glaze_desktop::desktop_wallpaper::Apartment::enter();
+    describe(&Source::App { aumid, exe }, None, Path::new(""), &mut HashMap::new(), &Resolver::default())
+}
+
 /// The main thread's side: what's known, what's asked, and the worker.
 pub struct Icons {
     worker: Option<Sender<Source>>,

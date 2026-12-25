@@ -35,7 +35,7 @@ use glaze_bars::config::{LauncherConfig, LauncherLayout, Link, Pinned};
 use glaze_bars::files;
 use glaze_bars::flyouts::index::{self, App, History};
 use glaze_bars::flyouts::{Lane, clipboard};
-use glaze_bars::system;
+use glaze_bars::{layouts, system};
 use glaze_ui::{HitId, Image, Rect, Scroll, TextField};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -159,6 +159,8 @@ enum Prompt {
     /// A new link's address, then its name.
     Address,
     LinkName(String),
+    /// The name of a new window layout.
+    Layout,
 }
 
 /// What happens after a yes.
@@ -352,6 +354,7 @@ impl Launcher {
             .chain(item::settings(studio))
             .chain(item::snippets(&self.config.snippets))
             .chain(item::links(&self.links()))
+            .chain(item::layouts(&layouts::all()))
             .map(Rc::new)
             .collect();
     }
@@ -446,8 +449,17 @@ impl Launcher {
                 Some(files) if !query.is_empty() => list.add("Results", Cells::Rows, files.iter().cloned()),
                 _ => list.add(title("Recent files"), Cells::Rows, self.ranked(&self.recent_files, query)),
             },
-            Scope::Windows if query.is_empty() => list.add("Open windows", Cells::Rows, self.windows.iter().cloned()),
-            Scope::Windows => list.add("Results", Cells::Rows, self.ranked(&self.windows, query)),
+            Scope::Windows => {
+                let layouts = self
+                    .own(|run| matches!(run, Run::Layout(_)))
+                    .chain(self.own(|run| matches!(run, Run::Do(Command::SaveLayout | Command::PutBack))));
+                if query.is_empty() {
+                    list.add("Open windows", Cells::Rows, self.windows.iter().cloned());
+                    list.add("Layouts", Cells::Rows, layouts.cloned());
+                } else {
+                    list.add("Results", Cells::Rows, self.ranked(self.windows.iter().chain(layouts), query));
+                }
+            }
             Scope::Clipboard => {
                 let query = rank::fold(query);
                 let entries = self.clips.iter().flat_map(|clips| clips.entries.iter().enumerate());
@@ -814,6 +826,14 @@ impl Launcher {
             Run::Window(window) => {
                 system::activate(system::hwnd(*window));
             }
+            Run::Layout(name) => {
+                let name = name.clone();
+                command::windows_work(move || {
+                    let came = layouts::restore(&name, true)?;
+                    log::info!("a window layout: {} moved, {} started, {} left out", came.moved, came.started, came.left_out.len());
+                    Ok(())
+                });
+            }
             Run::Snippet(text) => return self.paste(&actions::filled(text)),
             Run::Theme(id) => {
                 item::launch("ctl", &["theme_use", id, "--as", "The launcher"]);
@@ -880,6 +900,7 @@ impl Launcher {
                     }
                 },
                 Command::NewLink => self.cover(Over::Prompt(Prompt::Address)),
+                Command::SaveLayout => self.cover(Over::Prompt(Prompt::Layout)),
                 Command::ShowHidden => {
                     let count = std::mem::take(&mut self.history.hidden).len();
                     self.save_history();
@@ -1027,6 +1048,14 @@ impl Launcher {
         }
     }
 
+    /// Keeps the windows as they are now, on a worker: it asks for the name of each app.
+    fn save_layout(&mut self, name: String, cx: &mut Cx) -> Effect {
+        self.uncover();
+        cx.lanes.quick(move |_| Reply::Layout(layouts::save(&name).map_err(|e| e.to_string())));
+        self.notice = Some("Saving…".into());
+        Effect::Redraw
+    }
+
     fn prompted(&mut self, prompt: Prompt, text: String, cx: &mut Cx) -> Effect {
         let notice = match prompt {
             Prompt::ShortName(item) => {
@@ -1052,6 +1081,7 @@ impl Launcher {
                 actions::save("links", &self.config.links);
                 format!("Added {text}")
             }
+            Prompt::Layout => return self.save_layout(text, cx),
             Prompt::Snippet(body) => {
                 self.config.snippets.retain(|s| !s.name.eq_ignore_ascii_case(&text));
                 self.config.snippets.push(glaze_bars::config::Snippet { name: text.clone(), text: body });
@@ -1308,7 +1338,16 @@ impl Panel for Launcher {
                 self.loading = false;
                 self.take_apps(apps.clone());
             }
-            Reply::Failed(why) => {
+            Reply::Layout(Ok(layout)) => {
+                self.gather();
+                self.relist(cx);
+                self.notice = Some(match layout.windows.len() {
+                    1 => format!("“{}” keeps 1 window", layout.name),
+                    n => format!("“{}” keeps {n} windows", layout.name),
+                });
+                return true;
+            }
+            Reply::Failed(why) | Reply::Layout(Err(why)) => {
                 self.notice = Some(why.clone());
                 return true;
             }
@@ -1485,6 +1524,12 @@ impl Launcher {
                     detail: "It gets no chance to save, and all of its windows close.".into(),
                     sure: Sure::ForceQuit(window),
                 });
+            }
+            Act::UpdateLayout(name) => return self.save_layout(name, cx),
+            Act::DeleteLayout(name) => {
+                self.notice = layouts::remove(&name).err().map(|e| e.to_string());
+                self.gather();
+                self.relist(cx);
             }
             Act::DeleteSnippet => {
                 self.config.snippets.retain(|s| format!("text:{}", s.name) != item.id);

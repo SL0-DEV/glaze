@@ -4,7 +4,7 @@
 //! out of the popup, a cell carries its window: it follows the pointer, over what of the screen
 //! the window gets when it is let go.
 use super::look::Tokens;
-use crate::arrange::{Landing, Shape};
+use glaze_bars::arrange::{Landing, Shape};
 use anyhow::Result;
 use glaze_bars::{
     apps::Item,
@@ -639,7 +639,7 @@ mod tests {
                 unsafe { CreateWindowExW(Default::default(), w!("STATIC"), None, style, x, 200, 640, 480, None, None, None, None) }.unwrap()
             };
             let windows = [open(100), open(300)];
-            let place = |i: usize| Shape::of(windows[i]).unwrap().size_and_place();
+            let place = |i: usize| Shape::of(windows[i]).unwrap().seen();
             let item = Item {
                 windows: windows
                     .map(|w| glaze_bars::apps::ItemWindow { hwnd: w.0 as isize, title: "Notes".into(), active: false, minimized: false, attention: false })

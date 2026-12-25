@@ -232,6 +232,8 @@ pub enum Reply {
         progress: Option<glaze_index::Progress>,
     },
     Clipboard(glaze_bars::flyouts::clipboard::History),
+    /// A window layout was kept, or why not.
+    Layout(Result<glaze_bars::layouts::Layout, String>),
     /// What the launcher shows beside the result with this id.
     Details(String, launcher::Details),
     /// Today's exchange rates, or `None` when they could not be had.

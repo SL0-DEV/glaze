@@ -500,6 +500,14 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ),
         ("launcher-emoji", Box::new(Launcher::with(vec![], "").in_scope(Scope::Emoji))),
         ("launcher-themes", Box::new(Launcher::with(vec![], "").in_scope(Scope::Themes))),
+        (
+            "launcher-windows",
+            Box::new(
+                Launcher::with(vec![], "")
+                    .windows(&[("Quarterly times - Excel", "Excel"), ("Inbox - Mail", "Mail")])
+                    .layouts(&[("Work", &["Excel", "Mail", "Visual Studio Code", "Excel"]), ("Evening", &["Glaze Media", "Google Chrome"])]),
+            ),
+        ),
         ("launcher-commands", Box::new(Launcher::with(vec![], "window").in_scope(Scope::Commands))),
         (
             "launcher-clipboard",

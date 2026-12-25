@@ -4,7 +4,6 @@
 
 mod agenda;
 pub mod apps;
-mod arrange;
 mod awake;
 pub mod bars;
 mod bitmap;

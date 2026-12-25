@@ -39,6 +39,7 @@ Any other MCP client takes this:
 | Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore`, `files_list_zip`, `files_extract`, `files_places`, `files_index_status` |
 | Programs | `programs`, `program_end`, `startup_programs`, `startup_change`, `performance`, `app_history`, `whats_slow` |
 | Windows | `windows_settings`, `windows_setting_change`, `windows_apps`, `windows_app_change`, `windows_network_usage`, `system_list`, `system_change`, `registry_read`, `events_find`, `devices`, `disks` |
+| Open windows | `windows`, `window_move`, `window_layouts` |
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
 | Plans and to-dos | `agenda_read`, `agenda_change` |
 | The shelf | `shelf_read`, `shelf_change` |

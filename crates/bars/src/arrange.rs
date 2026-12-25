@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAtt
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Place {
     LeftHalf,
     RightHalf,
@@ -97,8 +98,8 @@ fn centered(work: Rect, size: (i32, i32)) -> Rect {
 
 /// The display `window` is on, or nearest to.
 fn display_of(window: HWND) -> Option<Monitor> {
-    let on = glaze_bars::apps::window_monitor(window);
-    glaze_desktop::monitor_infos().into_iter().find(|m| glaze_bars::apps::monitor_handle(m.rect) == on)
+    let on = crate::apps::window_monitor(window);
+    glaze_desktop::monitor_infos().into_iter().find(|m| crate::apps::monitor_handle(m.rect) == on)
 }
 
 /// Moves `window` to the display after its own, to the same part of it.
@@ -221,6 +222,10 @@ impl Shape {
             let dpi = GetDpiForWindow(window).max(96);
             let border = if IsIconic(window).as_bool() || IsZoomed(window).as_bool() {
                 outer = placement.rcNormalPosition;
+                if !tool {
+                    let (x, y) = bars_before(outer.into());
+                    outer = RECT { left: outer.left + x, top: outer.top + y, right: outer.right + x, bottom: outer.bottom + y };
+                }
                 let metric = |of| GetSystemMetricsForDpi(of, dpi);
                 let side = match style & WS_CAPTION.0 == WS_CAPTION.0 {
                     // One line of this border is seen.
@@ -245,8 +250,7 @@ impl Shape {
     }
 
     /// What is seen of the window, where it is.
-    #[cfg(test)]
-    pub fn size_and_place(&self) -> Rect {
+    pub fn seen(&self) -> Rect {
         self.seen
     }
 
@@ -258,17 +262,15 @@ impl Shape {
 
     /// Puts what is seen of `window` at `to`, without bringing it to the front. One that can't be resized goes in
     /// the middle of it. The window does it when it gets to it, so one that hangs holds up nothing.
-    fn go(&self, window: HWND, to: Rect) {
+    /// Returns whether Windows allowed it: not for a window that runs as administrator.
+    pub(crate) fn go(&self, window: HWND, to: Rect) -> bool {
         let to = if self.resizes { to } else { centered(to, (self.seen.width, self.seen.height)) };
         let [left, top, right, bottom] = self.border;
         let mut outer =
             RECT { left: to.x - left, top: to.y - top, right: to.x + to.width + right, bottom: to.y + to.height + bottom };
         if !self.tool {
-            let (x, y) = to.center();
-            if let Some(m) = glaze_desktop::monitor_infos().iter().find(|m| m.rect.contains_point(x, y)) {
-                let (x, y) = (m.work.x - m.rect.x, m.work.y - m.rect.y);
-                outer = RECT { left: outer.left - x, top: outer.top - y, right: outer.right - x, bottom: outer.bottom - y };
-            }
+            let (x, y) = bars_before(to);
+            outer = RECT { left: outer.left - x, top: outer.top - y, right: outer.right - x, bottom: outer.bottom - y };
         }
         let placement = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -283,10 +285,19 @@ impl Shape {
             // SAFETY: `placement` has its length set and outlives the call; a stale handle just fails.
             if let Err(e) = unsafe { SetWindowPlacement(window, &placement) } {
                 log::info!("the window could not be moved: {e}");
-                return;
+                return false;
             }
         }
+        true
     }
+}
+
+/// How far the work area begins from the left and the top of the display that `rect` is on.
+/// Windows counts the normal place of most windows from there.
+fn bars_before(rect: Rect) -> (i32, i32) {
+    let (x, y) = rect.center();
+    let displays = glaze_desktop::monitor_infos();
+    displays.iter().find(|m| m.rect.contains_point(x, y)).map_or((0, 0), |m| (m.work.x - m.rect.x, m.work.y - m.rect.y))
 }
 
 #[cfg(test)]

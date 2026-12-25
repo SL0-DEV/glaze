@@ -70,6 +70,15 @@ impl Launcher {
         self
     }
 
+    /// With window layouts, each with the names of its apps.
+    pub fn layouts(mut self, layouts: &[(&str, &[&str])]) -> Self {
+        use glaze_bars::layouts::{Kept, Layout};
+        let kept = |app: &&str| Kept { name: (*app).into(), ..Default::default() };
+        let layouts: Vec<_> = layouts.iter().map(|(name, apps)| Layout { name: (*name).into(), windows: apps.iter().map(kept).collect() }).collect();
+        self.own.extend(item::layouts(&layouts).into_iter().map(Rc::new));
+        self.in_scope(Scope::Windows)
+    }
+
     /// With the chosen result's actions open.
     pub fn acting(mut self) -> Self {
         self.show_actions(0);

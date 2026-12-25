@@ -619,6 +619,42 @@ pub static TOOLS: &[Tool] = &[
         first: "paths",
         input: || object(&["paths"], json!({"paths": texts("Their old full paths, from recycle_bin")})),
     },
+    // --- Windows ----------------------------------------------------------------------------
+    Tool {
+        name: "windows",
+        title: "List open windows",
+        about: "The open windows of every app, the topmost first, and the part of its display each covers, in percent.",
+        program: Ctl,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "window_move",
+        title: "Move a window",
+        about: "Puts a window in a part of its display, on the next display, or out of sight. window_layouts back undoes it.",
+        program: Ctl,
+        effect: Changes,
+        first: "window",
+        input: || object(&["window", "to"], json!({
+            "window": text("Its id, or words of its title or app that fit only it"),
+            "to": {"type": "string", "enum": ["left-half", "right-half", "top-half", "bottom-half", "top-left", "top-right", "bottom-left",
+                "bottom-right", "first-third", "center-third", "last-third", "first-two-thirds", "last-two-thirds", "full", "almost-full",
+                "center", "next-display", "minimized"]},
+        })),
+    },
+    Tool {
+        name: "window_layouts",
+        title: "Keep and use window layouts",
+        about: "Saves which windows are where under a name, and puts them back later, starting apps that aren't open (up to 30 seconds). back undoes the last move.",
+        program: Ctl,
+        effect: Changes,
+        first: "do",
+        input: || object(&["do"], json!({
+            "do": {"type": "string", "enum": ["list", "save", "use", "back", "delete"]},
+            "name": text("save, use, delete"),
+        })),
+    },
     // --- Programs ---------------------------------------------------------------------------
     Tool {
         name: "programs",

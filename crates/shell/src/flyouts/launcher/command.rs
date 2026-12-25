@@ -2,13 +2,14 @@
 //! that open inside it.
 
 use glaze_bars::actions::PowerAction;
-use glaze_bars::system;
+use glaze_bars::arrange::{Place, next_display};
+use glaze_bars::{layouts, system};
 use glaze_ui::icons::Icon;
+use windows::Win32::Foundation::HWND;
 
 use super::Scope;
 use super::item::{companion, launch};
 use glaze_bars::flyouts::toggles::{Toggle, dnd, night_light};
-use crate::arrange::{Place, next_display};
 use crate::flyouts::{Cx, Kind, Reply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,10 @@ pub enum Command {
     Place(Place),
     Minimize,
     NextDisplay,
+    /// Puts what Glaze moved last back where it was.
+    PutBack,
+    /// Keeps which windows are where under a name.
+    SaveLayout,
     NewSnippet,
     NewLink,
     ShowHidden,
@@ -106,6 +111,8 @@ pub const TABLE: &[(Command, &str, &str, &str, Icon)] = &[
     (Place(Place::Center), "center", "Center the window", "window middle", Icon::Window),
     (Minimize, "minimize", "Minimize the window", "window hide", Icon::Window),
     (NextDisplay, "next-display", "Move to the next display", "window monitor screen other", Icon::Desktop),
+    (SaveLayout, "save-layout", "Save the window layout", "workspace arrangement remember windows places setup", Icon::Add),
+    (PutBack, "put-back", "Put windows back", "undo last move window layout place restore", Icon::Undo),
     (NewSnippet, "new-snippet", "New snippet from the clipboard", "text save create add", Icon::Add),
     (NewLink, "new-link", "New quick link", "web address search create add shortcut", Icon::Add),
     (ShowHidden, "show-hidden", "Bring back hidden results", "launcher search unhide", Icon::Eye),
@@ -133,6 +140,7 @@ impl Command {
         match self {
             Show(_) | Open(_) => "Show",
             Place(_) | NextDisplay => "Move window",
+            PutBack => "Move back",
             _ => "Run",
         }
     }
@@ -193,10 +201,12 @@ impl Command {
             OpenBin => system::open("shell:RecycleBinFolder".into()),
             ShowDesktop => system::show_desktop(),
             EditWidgets => crate::apps::toggle_widget_edit_mode(),
-            Place(place) => place.put(system::hwnd(window)),
+            Place(place) => moving(window, move |window| place.put(window)),
             Minimize => system::minimize(system::hwnd(window)),
-            NextDisplay => next_display(system::hwnd(window)),
-            NewSnippet | NewLink | ShowHidden | Forget => return Done::Mine,
+            NextDisplay => moving(window, next_display),
+            PutBack if !layouts::any_moved() => return Done::Say("Glaze has moved no windows yet".into()),
+            PutBack => windows_work(|| layouts::put_back(true).map(drop)),
+            SaveLayout | NewSnippet | NewLink | ShowHidden | Forget => return Done::Mine,
         }
         Done::Close
     }
@@ -206,6 +216,27 @@ impl Command {
 pub fn set_dark(dark: bool, who: &str) {
     let tone = if dark { "dark" } else { "light" };
     launch("ctl", &["settings_change", &format!("appearance={tone}"), &format!("windows_apps={tone}"), "--as", who]);
+}
+
+/// Moves `window` with `how`, and keeps where it was for [`Command::PutBack`].
+fn moving(window: isize, how: impl FnOnce(HWND) + Send + 'static) {
+    windows_work(move || {
+        layouts::remember(&[window]);
+        how(system::hwnd(window));
+        Ok(())
+    });
+}
+
+/// Work on other programs' windows, which can take a moment: not on the thread that draws.
+pub fn windows_work(work: impl FnOnce() -> anyhow::Result<()> + Send + 'static) {
+    let started = std::thread::Builder::new().name("window-places".into()).spawn(move || {
+        if let Err(e) = work() {
+            log::info!("window places: {e:#}");
+        }
+    });
+    if let Err(e) = started {
+        log::warn!("window places: {e}");
+    }
 }
 
 fn said(result: Result<(), String>) -> Reply {

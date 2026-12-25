@@ -144,7 +144,7 @@ pub const ROWS: &[Place] = &[
     Place { page: Page::Bluetooth, row: "Add a device", words: "pair new connect headphones" },
     Place { page: Page::Power, row: "Power mode", words: "performance balanced efficiency" },
     Place { page: Page::Apps, row: "Programs that start with Windows", words: "startup boot autostart" },
-    Place { page: Page::Apps, row: windows_apps::TITLE, words: "windows own apps background memory startup phone link copilot widgets edge preload search highlights web results tips game bar" },
+    Place { page: Page::Apps, row: windows_apps::TITLE, words: "windows own apps background memory startup phone link copilot widgets edge preload search highlights web results tips game bar services svchost processes" },
     Place { page: Page::Apps, row: windows_apps::REPLACED, words: "remove reinstall calculator photos notepad snipping tool media player clock clipchamp weather news solitaire help" },
     Place { page: Page::Apps, row: "Default apps", words: "browser open with file types" },
     Place { page: Page::Keyboard, row: "Add a keyboard", words: "language layout arabic" },

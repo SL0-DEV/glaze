@@ -12,6 +12,7 @@ pub mod pointer;
 pub mod privacy;
 pub mod schema;
 pub mod store;
+pub mod windows;
 pub mod words;
 
 #[cfg(test)]

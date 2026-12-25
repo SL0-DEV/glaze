@@ -30,6 +30,23 @@ Search features, tips, background permissions and Edge modes have no independent
 Some apps appear in more than one list. What turning them off saves is in
 [no-explorer.md](../../docs/no-explorer.md#what-you-gain).
 
+### Windows' services
+
+Since 2017 Windows gives nearly every service its own `svchost.exe` on PCs with more than 3.5 GB of
+memory. *Run Windows' services together* brings the shared processes back for the whole PC, after a
+restart. On the test PC without Explorer, four minutes after signing in, one run each:
+
+| | Processes | In use | Committed |
+|---|---:|---:|---:|
+| Apart, as Windows comes | 130 | 1,824 MB | 1,565 MB |
+| Together | 99 | 1,728 MB | 1,467 MB |
+
+Microsoft [split them](https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring)
+for reliability, security and simpler support, and names the higher memory use as its price. So this is a
+choice of its own, not one of the safe choices. It sets `SvcHostSplitThresholdInKB` under
+`HKLM\SYSTEM\CurrentControlSet\Control`, which that page doesn't name; off writes the 3.5 GB Windows comes
+with. Removing Glaze leaves it as it is.
+
 ### Size of the app files
 
 | App | Files, MiB |

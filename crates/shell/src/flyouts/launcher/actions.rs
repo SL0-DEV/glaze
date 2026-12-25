@@ -35,6 +35,9 @@ pub enum Act {
     ForceQuit(isize),
     DeleteSnippet,
     DeleteLink,
+    /// Keeps where the windows are now under a layout's name.
+    UpdateLayout(String),
+    DeleteLayout(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +107,10 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
             add("Close window", Icon::Close, "", Act::CloseWindow(*window));
             add("Minimize", Icon::Window, "", Act::MinimizeWindow(*window));
             add("End the app", Icon::Power, "", Act::ForceQuit(*window));
+        }
+        Run::Layout(name) => {
+            add("Save the windows as they are now", Icon::Refresh, "", Act::UpdateLayout(name.clone()));
+            add("Delete layout", Icon::Delete, "", Act::DeleteLayout(name.clone()));
         }
         Run::Clip(at) => {
             let clip = known.clip.as_ref();
