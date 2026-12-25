@@ -51,6 +51,7 @@ FOR AGENTS:
                         glaze-ctl in every terminal (`terminal`). Alone, says which have it
   disconnect <AGENT>    Take it away again
   mcp                   Serve the commands below over the Model Context Protocol
+  claude-status         Claude Code's status line (its `statusLine` setting): lets Glaze show its limits
 
 COMMANDS:
 {tools}

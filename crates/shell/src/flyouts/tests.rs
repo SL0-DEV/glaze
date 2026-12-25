@@ -189,6 +189,22 @@ fn home(song: Option<player::Card>, typed: &str) -> super::home::Home {
     super::home::Home::with(at, player::Player::showing(song), running, messages, typed)
 }
 
+fn ai_limits() -> super::limits::Limits {
+    use glaze_config::limits::{Account, Limit};
+    let at = |day: u32, hour: u32, minute: u32| {
+        crate::widgets::time::local_epoch(Date { year: 2026, month: 11, day }, hour, minute).unwrap() / 1000
+    };
+    let limit = |name: &str, used: f64, resets: i64, hours: i64| Limit { name: name.into(), used, resets: Some(resets), lasts: Some(hours * 3600) };
+    let account = |id: &str, name: &str, checked: i64, limits: Vec<Limit>| Account { id: id.into(), name: name.into(), checked, limits };
+    let now = at(4, 9, 41);
+    let accounts = vec![
+        account("claude", "Claude", now, vec![limit("5 hours", 62.0, at(4, 12, 0), 5), limit("Week", 25.0, at(8, 15, 0), 168)]),
+        account("codex", "Codex", at(4, 8, 5), vec![limit("Week", 96.0, at(6, 3, 0), 168)]),
+        account("cursor", "Cursor", now, vec![limit("Month", 4.0, at(30, 20, 0), 720)]),
+    ];
+    super::limits::Limits::with(accounts, now)
+}
+
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
     let quick = controls::State {
         radios: vec![
@@ -476,6 +492,8 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ("launcher", Box::new(Launcher::with(apps, "").typed_in(field))),
         ("home", Box::new(home(song(), ""))),
         ("home-typed", Box::new(home(None, "lunch with Ada tomorrow 13:00"))),
+        ("limits", Box::new(ai_limits())),
+        ("limits-none", Box::new(super::limits::Limits::with(Vec::new(), 0))),
     ]
 }
 

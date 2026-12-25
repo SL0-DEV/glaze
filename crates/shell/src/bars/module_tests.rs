@@ -275,6 +275,28 @@ fn every_module_and_graph_matches_its_picture() {
 }
 
 #[test]
+fn ai_limits_match_their_picture() {
+    let mut sheet = Sheet::default();
+    let mut model = busy();
+    model.more.limits = readings::Readings::sample().limits;
+    for bar in [
+        r#"{ "top": { "height": 28, "left": ["limits", "cpu"], "center": [], "right": ["clock"] } }"#,
+        r#"{ "top": { "height": 28, "left": ["limits", "cpu"], "center": [], "right": ["clock"] }, "modules": { "limits": { "show": "both" } } }"#,
+        r#"{ "top": { "height": 40, "left": ["limits", "cpu"], "center": [], "right": ["clock"] }, "modules": { "limits": { "show": "both" } } }"#,
+        r#"{ "top": { "height": 28, "left": ["limits", "cpu"], "center": [], "right": ["clock"] }, "modules": { "limits": { "graph": "level" } } }"#,
+    ] {
+        let mut config = parse(bar);
+        config.top.look.style = Some(NativeStyle::Solid);
+        config.top.look.family = Some(BarFamily::Macos);
+        config.top.look.scheme = Some(Scheme::Dark);
+        let frame = top(&config, &model, &tokens(&config), 320);
+        assert!(frame.list.hits.iter().any(|h| h.label.as_ref() == "Codex: week 84%"));
+        sheet.add(frame);
+    }
+    sheet.check("limits", 320.0, Rgba::new(0.22, 0.22, 0.24, 1.0));
+}
+
+#[test]
 fn dock_marks_match_their_picture() {
     let mut sheet = Sheet::default();
     let mut items = apps();

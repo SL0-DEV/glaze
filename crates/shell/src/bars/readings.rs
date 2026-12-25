@@ -17,6 +17,7 @@ use glaze_bars::flyouts::quick::{QuickLane, RadioKind};
 use glaze_bars::privacy::{InUse, Privacy};
 use glaze_bars::wake::Waker;
 use glaze_config::agenda::Event;
+use glaze_config::limits::{self, Account, Limit};
 use glaze_ui::Image;
 use glaze_plugin_weather::{client::OpenMeteo, location, service::Service};
 use glaze_widgets::audio::{Capture, resample};
@@ -36,6 +37,9 @@ const DRIVES_EVERY: u64 = 60_000;
 /// Brightness and Bluetooth can also change outside Glaze, without a word to us.
 const SWITCHES_EVERY: u64 = 30_000;
 const KEYS_EVERY: u64 = 1000;
+const LIMITS_EVERY: u64 = 60_000;
+/// From here on a limit is worth a word.
+const SHORT: f64 = 90.0;
 const WEATHER_EVERY: Duration = Duration::from_secs(15 * 60);
 const WEATHER_RETRY: Duration = Duration::from_secs(3 * 60);
 /// The spectrum repaints the bar at most this often.
@@ -182,6 +186,10 @@ pub struct Readings {
     pub message: Option<Message>,
     /// The next plan that is near, and the minutes until it starts.
     pub near: Option<(Event, i64)>,
+    /// The AI subscriptions, as their programs last wrote them down.
+    pub limits: Vec<Account>,
+    /// A limit that just got short: whose, and what of it.
+    pub short: Option<(String, String)>,
 }
 
 /// A notification in the live pill.
@@ -214,6 +222,12 @@ impl Readings {
             aumid: None,
             exe: None,
         };
+        let account = |id: &str, name: &str, all: &[(&str, f64)]| Account {
+            id: id.into(),
+            name: name.into(),
+            checked: 0,
+            limits: all.iter().map(|(name, used)| Limit { name: (*name).into(), used: *used, resets: None, lasts: None }).collect(),
+        };
         let wave = |turn: f32, base: f32, by: f32| -> VecDeque<f32> {
             (0..PAST).map(|i| base + by * (i as f32 * turn).sin()).collect()
         };
@@ -239,6 +253,10 @@ impl Readings {
             dnd: Some(false),
             spectrum: (0..BANDS).map(|i| 0.2 + 0.7 * (i as f32 * 1.7).sin().abs()).collect(),
             past: Past { cpu: wave(0.45, 40.0, 22.0), memory: wave(0.1, 52.0, 6.0), gpu: wave(0.7, 30.0, 18.0) },
+            limits: vec![
+                account("claude", "Claude", &[("5 hours", 38.0), ("Week", 25.0)]),
+                account("codex", "Codex", &[("Week", 84.0)]),
+            ],
             running: vec![app("File Explorer", r"C:\Windows\explorer.exe", 1), app("Notepad", r"C:\Windows\notepad.exe", 2)],
             ..Default::default()
         }
@@ -255,6 +273,7 @@ enum Ask {
     /// The other way.
     Bluetooth,
     Dnd,
+    Limits,
 }
 
 enum Answer {
@@ -263,6 +282,7 @@ enum Answer {
     Switches { brightness: Option<u32>, bluetooth: Option<bool>, dnd: Option<bool> },
     Weather(Option<Weather>),
     Spectrum(Vec<f32>),
+    Limits(Vec<Account>),
 }
 
 /// Where the weather is asked for.
@@ -291,6 +311,7 @@ pub struct Sources {
     keys_due: Option<Instant>,
     weather_due: Option<Instant>,
     timer_due: Option<Instant>,
+    limits_due: Option<Instant>,
 }
 
 impl Sources {
@@ -314,6 +335,7 @@ impl Sources {
             keys_due: None,
             weather_due: None,
             timer_due: None,
+            limits_due: None,
         }
     }
 
@@ -375,7 +397,8 @@ impl Sources {
         fresh(Topic::Disk, &mut self.drives_due);
         fresh(Topic::Quick, &mut self.switches_due);
         fresh(Topic::Keys, &mut self.keys_due);
-        if !(on(Topic::Gpu) || on(Topic::Disk) || on(Topic::Quick)) {
+        fresh(Topic::Limits, &mut self.limits_due);
+        if !(on(Topic::Gpu) || on(Topic::Disk) || on(Topic::Quick) || on(Topic::Limits)) {
             self.worker = None;
         }
         // A line that jumps over the time it wasn't measured would lie.
@@ -394,7 +417,7 @@ impl Sources {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        [self.gpu_due, self.drives_due, self.switches_due, self.keys_due, self.weather_due, self.timer_due]
+        [self.gpu_due, self.drives_due, self.switches_due, self.keys_due, self.weather_due, self.timer_due, self.limits_due]
             .into_iter()
             .flatten()
             .min()
@@ -437,6 +460,13 @@ impl Sources {
                         changed.insert(Topic::Weather);
                     }
                 }
+                Answer::Limits(limits) => {
+                    if limits != model.limits {
+                        model.short = newly_short(&model.limits, &limits).or(model.short.take());
+                        model.limits = limits;
+                        changed.insert(Topic::Limits);
+                    }
+                }
                 // One that was still on its way when the module went.
                 Answer::Spectrum(_) if self.capture.is_none() => {}
                 Answer::Spectrum(bands) => {
@@ -471,6 +501,10 @@ impl Sources {
         if take_due(&mut self.switches_due, now) {
             self.ask(Ask::Switches);
             self.switches_due = Some(now + aligned(SWITCHES_EVERY));
+        }
+        if take_due(&mut self.limits_due, now) {
+            self.ask(Ask::Limits);
+            self.limits_due = Some(now + aligned(LIMITS_EVERY));
         }
         if take_due(&mut self.keys_due, now) {
             let keys = keys();
@@ -561,6 +595,16 @@ impl Sources {
     }
 }
 
+/// The limit that reached [`SHORT`] between two readings: whose, and what of it.
+fn newly_short(before: &[Account], after: &[Account]) -> Option<(String, String)> {
+    after.iter().find_map(|account| {
+        let known = before.iter().find(|a| a.name == account.name)?;
+        let was = |name: &str| known.limits.iter().find(|l| l.name == name).is_some_and(|l| l.used < SHORT);
+        let limit = account.limits.iter().find(|l| l.used >= SHORT && was(&l.name))?;
+        Some((account.name.clone(), crate::flyouts::limits::short(limit, limits::now())))
+    })
+}
+
 /// Reads what may take a while. It ends when its sender goes.
 fn worker(tell: Sender<Answer>, waker: Waker) -> Sender<Ask> {
     let (ask, asked) = mpsc::channel();
@@ -573,6 +617,7 @@ fn worker(tell: Sender<Answer>, waker: Waker) -> Sender<Ask> {
                     Answer::Gpu(counters.as_mut().and_then(GpuCounters::read))
                 }
                 Ask::Drives(letters) => Answer::Drives(letters.into_iter().filter_map(drive).collect()),
+                Ask::Limits => Answer::Limits(limits::read()),
                 Ask::Switches | Ask::Brightness(_) | Ask::Bluetooth | Ask::Dnd => {
                     let lane: &mut QuickLane = quick.get_or_insert_with(QuickLane::new);
                     let before = lane.read();
@@ -748,6 +793,20 @@ mod tests {
             Past::push(&mut line, i as f64);
         }
         assert_eq!((line.len(), line[0]), (PAST, 5.0));
+    }
+
+    #[test]
+    fn a_limit_is_said_to_be_short_once() {
+        let at = |used: f64| vec![Account {
+            id: "codex".into(),
+            name: "Codex".into(),
+            checked: 0,
+            limits: vec![Limit { name: "Week".into(), used, resets: None, lasts: None }],
+        }];
+        assert_eq!(newly_short(&[], &at(95.0)), None, "not when Glaze starts");
+        assert_eq!(newly_short(&at(70.0), &at(89.0)), None);
+        assert_eq!(newly_short(&at(89.0), &at(91.0)), Some(("Codex".into(), "91% of the week is used".into())));
+        assert_eq!(newly_short(&at(91.0), &at(93.0)), None);
     }
 
     #[test]

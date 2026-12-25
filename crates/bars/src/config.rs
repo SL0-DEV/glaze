@@ -890,6 +890,8 @@ pub enum Module {
     Privacy,
     /// Whether Caps Lock is on.
     Keys,
+    /// What is used up of the AI subscriptions' limits.
+    Limits,
     /// The Recycle Bin.
     Trash,
     /// Show desktop.

@@ -6,6 +6,7 @@ use std::time::Instant;
 use glaze_bars::config::{Graph, Module, ModuleOptions};
 use glaze_bars::modules::{Level, about, fill};
 use glaze_bars::network;
+use glaze_config::limits::Account;
 use glaze_ui::icons::{Icon, IconPath};
 use glaze_ui::{Op, Point, Rect, Rgba, Theme, kit};
 
@@ -242,13 +243,24 @@ pub fn facts(module: Module, model: &Model, options: Option<&ModuleOptions>) -> 
         }
         Module::Trash => Facts { quiet: !model.trash_full, ..Facts::default() },
         Module::Live => Facts { quiet: Live::now(model).is_none(), ..Facts::default() },
+        Module::Limits => {
+            let used = more.limits.iter().filter_map(Account::tightest).map(|l| l.used);
+            Facts { level: Some(used.reduce(f64::max)?), ..Facts::default() }
+        }
         Module::Visualizer => Facts { quiet: more.spectrum.iter().all(|v| *v == 0.0), ..Facts::default() },
         _ => Facts::default(),
     };
-    if matches!(module, Module::Cpu | Module::Memory | Module::Gpu | Module::Stats | Module::Disk) {
+    if matches!(module, Module::Cpu | Module::Memory | Module::Gpu | Module::Stats | Module::Disk | Module::Limits) {
         facts.quiet = limit(facts.level);
     }
     Some(facts)
+}
+
+/// The subscriptions someone works with, as a bar shows them: those with something used, and
+/// never more than a few.
+pub fn used_accounts(all: &[Account]) -> Vec<&Account> {
+    let used: Vec<_> = all.iter().filter(|a| a.tightest().is_some_and(|l| l.used >= 1.0)).take(4).collect();
+    if used.is_empty() { all.iter().take(1).collect() } else { used }
 }
 
 fn switch(on: bool, state: impl Fn(bool) -> (&'static str, String)) -> Facts {

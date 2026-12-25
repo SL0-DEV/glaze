@@ -224,6 +224,15 @@ pub static TOOLS: &[Tool] = &[
         input: nothing,
     },
     Tool {
+        name: "ai_limits",
+        title: "AI limits",
+        about: "How much of the person's Claude, Codex, Cursor and other AI plans is used, when each limit starts over, and whether it runs out sooner.",
+        program: Ctl,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
         name: "desktop_picture",
         title: "See the desktop",
         about: "A display's wallpaper, bars and widgets as set now, to check how a change looks. Without open windows; the time and what widgets tell are samples.",

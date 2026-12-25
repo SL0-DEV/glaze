@@ -203,6 +203,16 @@ pub static MODULES: &[About] = &[
         ..PLAIN
     },
     About {
+        module: Module::Limits,
+        id: "limits",
+        name: "AI limits",
+        says: "How much of your Claude, Codex and other plans is used up",
+        section: Section::System,
+        level: busy(80.0, 95.0),
+        quiet: "one is nearly used up",
+        ..PLAIN
+    },
+    About {
         module: Module::Stats,
         id: "stats",
         name: "Processor and memory",

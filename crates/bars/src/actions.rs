@@ -82,6 +82,7 @@ pub enum Topic {
     Spectrum,
     /// Whether the PC is kept awake.
     Awake,
+    Limits,
 }
 
 impl Topic {
@@ -112,6 +113,7 @@ impl Topic {
             Self::Timer => "timer",
             Self::Spectrum => "spectrum",
             Self::Awake => "awake",
+            Self::Limits => "limits",
         }
     }
 
@@ -131,6 +133,7 @@ impl Topic {
                 | Self::Quick
                 | Self::Keys
                 | Self::Spectrum
+                | Self::Limits
         )
     }
 }
@@ -169,6 +172,7 @@ fn module_topic(module: &ModuleRef) -> Option<Topic> {
         Module::Visualizer => Some(Topic::Spectrum),
         Module::Awake => Some(Topic::Awake),
         Module::Privacy => Some(Topic::Privacy),
+        Module::Limits => Some(Topic::Limits),
         Module::Keys => Some(Topic::Keys),
         Module::Trash => Some(Topic::Trash),
         Module::Language => Some(Topic::Language),

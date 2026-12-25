@@ -291,6 +291,19 @@ impl Desk {
                     }},
                 }))
             }
+            "ai_limits" => {
+                let Nothing {} = read(tool, input)?;
+                let now = glaze_config::limits::now();
+                let accounts = glaze_config::limits::read().into_iter().map(|a| {
+                    let limits = a.limits.iter().map(|l| {
+                        let minutes = |at: i64| (at - now) / 60;
+                        json!({"limit": l.name, "used_percent": l.used.round(), "starts_over_in_minutes": l.resets.map(minutes),
+                            "used_up_in_minutes_at_this_pace": l.runs_out(now).map(minutes)})
+                    });
+                    json!({"name": a.name, "read_minutes_ago": (now - a.checked) / 60, "limits": limits.collect::<Vec<_>>()})
+                });
+                Ok(json!({"plans": accounts.collect::<Vec<_>>()}))
+            }
             "open" => open(&read(tool, input)?),
             "changes" => {
                 let Limit { limit } = read(tool, input)?;

@@ -66,6 +66,7 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Cpu | Module::Memory | Module::Gpu | Module::Uptime => "Task Manager",
                 Module::Disk => "Storage",
                 Module::Weather => "Forecast",
+                Module::Limits => "Every limit",
                 Module::Timer => "Start or pause a timer",
                 Module::Microphone => "Mute or unmute",
                 Module::Brightness if fluent => "Quick settings",

@@ -27,6 +27,7 @@ use glaze_bars::{
     presets::TopDesign,
     style::{Family, Paint},
 };
+use crate::widgets::views::plugin::brands;
 use glaze_ui::{
     Align, DisplayList, Image, Insets, Interaction, Op, Point, Rect, Rgba, Role, TextRole,
     TextStyle, Ui, icons::Icon, interact::State, kit,
@@ -1299,6 +1300,33 @@ fn contents(
                 }
             }
         }
+        // A ring for each subscription with its mark inside; the number beside it where asked for.
+        Module::Limits => {
+            let shown = readouts::used_accounts(&model.more.limits);
+            let said = matches!(options.and_then(|o| o.show), Some(Show::Text | Show::Both));
+            let graph = options.and_then(|o| o.graph).unwrap_or(Graph::Ring);
+            let ring = (height * 0.72).min(28.0 * scale).round();
+            let mark = if graph == Graph::Ring { (ring * 0.52).round() } else { icon_px as f32 };
+            for account in &shown {
+                let used = account.tightest().map_or(0.0, |l| l.used);
+                let text = if said { format!("{used:.0}%") } else { String::new() };
+                let picture = brands::mark(&account.id, theme.dark(), mark as u32);
+                add(text, picture.map_or(Glyph::Icon(Icon::Sparkles), Glyph::Image), target.clone(), ui, images);
+            }
+            for (c, account) in output.iter_mut().zip(shown) {
+                let used = account.tightest().map_or(0.0, |l| l.used);
+                let mut drawing = Drawing::new(*builtin, graph, model, used, ring, scale);
+                drawing.ink = (!explicit_color).then_some(theme.color.accent);
+                c.graph = Some(drawing);
+                c.icon = mark;
+                if let Some(ink) = limit(*builtin, used, options, theme).filter(|_| !explicit_color) {
+                    tint(c, color, ink);
+                }
+                c.width = fitted(c, widest, ui);
+                c.min_width = c.width;
+                c.tooltip = Some(crate::flyouts::limits::says(account, glaze_config::limits::now()));
+            }
+        }
         // Green for the camera and orange for the microphone, as macOS and phones have it.
         Module::Privacy => {
             let in_use = &model.more.in_use;
@@ -1334,8 +1362,8 @@ fn contents(
             }
         }
     }
-    // The tray, the desktops and the running apps are rows of their own things.
-    let single = !matches!(builtin, Module::Tray | Module::Workspaces | Module::Windows);
+    // The tray, the desktops, the running apps and the AI limits are rows of their own things.
+    let single = !matches!(builtin, Module::Tray | Module::Workspaces | Module::Windows | Module::Limits);
     let own = options.zip(facts.as_ref()).filter(|_| single);
     for c in &mut output {
         if let Some((options, facts)) = own {
@@ -1507,7 +1535,7 @@ fn contents(
                 }),
                 _ => None,
             },
-            Module::Windows => c.tooltip.take(),
+            Module::Windows | Module::Limits => c.tooltip.take(),
             _ => facts.as_ref().and_then(|f| readouts::tooltip(*builtin, model, f)),
         };
     }

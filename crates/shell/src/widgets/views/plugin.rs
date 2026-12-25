@@ -10,7 +10,7 @@ use glaze_ui::{HitId, Point, Rect, Rgba, icons::Icon, theme::TextRole};
 pub mod animated;
 mod avatar;
 mod panel;
-mod brands;
+pub(crate) mod brands;
 pub mod canvas;
 pub mod scroll;
 

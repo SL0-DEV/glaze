@@ -50,7 +50,7 @@ use glaze_ui::{
     Button, Entry, Event, Image, Menu, Outcome, Point, Rect, Screen, SurfaceId, Ticker, Ui, screen_at,
 };
 pub use modules::NAMED as BUTTON_ICONS;
-pub(crate) use modules::left as time_left;
+pub(crate) use modules::{left as time_left, tone};
 pub(crate) use readings::{Timer, ring};
 pub use services::OpenWindow;
 use live::Live;
@@ -613,6 +613,14 @@ impl Bars {
     /// What the weather module last read; none while no bar shows it.
     pub fn weather(&self) -> Option<&readings::Weather> {
         self.services.model.more.weather.as_ref()
+    }
+    /// The AI subscriptions as the limits module last read them; none while no bar shows it.
+    pub fn limits(&self) -> &[glaze_config::limits::Account] {
+        &self.services.model.more.limits
+    }
+    /// A limit that just got short, once: whose, and what of it.
+    pub fn take_short(&mut self) -> Option<(String, String)> {
+        self.services.model.more.short.take()
     }
     pub fn can_open_flyouts(&self) -> bool {
         !self.asleep && self.bars.iter().any(Bar::shows_content)
@@ -2416,9 +2424,12 @@ impl Bars {
             (Some(Live::Message { .. }), Trigger::Left | Trigger::Right | Trigger::Middle) => {
                 if let Some(message) = self.services.model.more.message.take()
                     && input == Trigger::Left
-                    && let Some(aumid) = message.note.aumid
                 {
-                    system::open(format!("shell:AppsFolder\\{aumid}"));
+                    if let Some((kind, _)) = flyouts::toasts::own(message.note.id) {
+                        flyouts::open(kind, place, monitor);
+                    } else if let Some(aumid) = message.note.aumid {
+                        system::open(format!("shell:AppsFolder\\{aumid}"));
+                    }
                 }
             }
             _ => return false,
@@ -2558,6 +2569,7 @@ impl Bars {
                     }),
                     (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
+                    (Module::Limits, Trigger::Left) => Some(flyouts::Kind::Limits),
                     (Module::Volume | Module::Live, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {

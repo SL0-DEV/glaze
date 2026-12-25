@@ -59,6 +59,7 @@ use Command::*;
 #[rustfmt::skip]
 pub const TABLE: &[(Command, &str, &str, &str, Icon)] = &[
     (Open(Kind::Home), "today", "Today", "home agenda plans calendar events to do reminders", Icon::Home),
+    (Open(Kind::Limits), "ai-limits", "AI limits", "claude codex cursor grok usage quota tokens left subscription", Icon::Sparkles),
     (Show(Scope::Clipboard), "clipboard", "Clipboard history", "paste copied clips", Icon::Clipboard),
     (Show(Scope::Emoji), "emoji", "Emoji and symbols", "smiley emoticon face", Icon::Heart),
     (Show(Scope::Windows), "windows", "Switch between windows", "open running alt tab", Icon::Window),

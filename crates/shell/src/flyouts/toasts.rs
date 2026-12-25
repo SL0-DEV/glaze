@@ -26,6 +26,26 @@ const STAYS: Duration = Duration::from_secs(6);
 const STARTS: Duration = Duration::from_secs(30);
 /// The id of a plan's card. Windows counts its own from 1.
 const PLAN: u32 = u32::MAX;
+const LIMIT: u32 = u32::MAX - 1;
+
+/// What a click on one of Glaze's own notifications opens, and its icon.
+pub(crate) fn own(id: u32) -> Option<(super::Kind, Icon)> {
+    match id {
+        PLAN => Some((super::Kind::Calendar, Icon::Calendar)),
+        LIMIT => Some((super::Kind::Limits, Icon::Sparkles)),
+        _ => None,
+    }
+}
+
+/// One of Glaze's own.
+fn note(id: u32, app: &str, title: String, body: String) -> Notification {
+    Notification { id, app: app.into(), aumid: None, package_family_name: None, icon: None, title, body, at: 0 }
+}
+
+/// An AI subscription that is nearly used up.
+pub(crate) fn short(name: &str, what: String) -> Notification {
+    note(LIMIT, "AI limits", format!("{name} is running low"), what)
+}
 /// After the pointer left it.
 const LINGERS: Duration = Duration::from_secs(2);
 const FADES: Duration = Duration::from_millis(180);
@@ -82,17 +102,15 @@ impl Toasts {
     pub fn plan(&mut self, ui: &mut Ui, look: &Look, event: &agenda::Event, minutes: i64, monitor: &Monitor) {
         let clock = crate::widgets::time::display_event_time(&event.time);
         let body = if minutes == 0 { format!("Now · {clock}") } else { format!("In {minutes} min · {clock}") };
-        let note = Notification {
-            id: PLAN,
-            app: "Calendar".into(),
-            aumid: None,
-            package_family_name: None,
-            icon: None,
-            title: event.title.clone(),
-            body,
-            at: 0,
-        };
-        self.add(note, None, if minutes == 0 { STARTS } else { STAYS });
+        self.show(ui, look, note(PLAN, "Calendar", event.title.clone(), body), if minutes == 0 { STARTS } else { STAYS }, monitor);
+    }
+
+    pub fn say(&mut self, ui: &mut Ui, look: &Look, note: Notification, monitor: &Monitor) {
+        self.show(ui, look, note, STAYS, monitor);
+    }
+
+    fn show(&mut self, ui: &mut Ui, look: &Look, note: Notification, stays: Duration, monitor: &Monitor) {
+        self.add(note, None, stays);
         self.cards.truncate(MOST);
         self.place(ui, look, monitor);
     }
@@ -167,10 +185,10 @@ impl Toasts {
                         if let Some(aumid) = &card.note.aumid {
                             system::open(format!("shell:AppsFolder\\{aumid}"));
                         }
-                        if card.note.id == PLAN {
+                        if let Some((kind, _)) = own(card.note.id) {
                             let work = monitor.work;
                             let corner = Rect::new((work.x + work.width) as f32 - 1.0, work.y as f32 - 1.0, 1.0, 1.0);
-                            super::open(super::Kind::Calendar, corner, monitor);
+                            super::open(kind, corner, monitor);
                         }
                         true
                     }
@@ -180,7 +198,7 @@ impl Toasts {
                 };
                 if done {
                     let card = self.cards.remove(at);
-                    if let Some(arrivals) = self.arrivals.as_ref().filter(|_| card.note.id != PLAN) {
+                    if let Some(arrivals) = self.arrivals.as_ref().filter(|_| own(card.note.id).is_none()) {
                         arrivals.dismiss(card.note.id);
                     }
                     return self.place(ui, look, monitor);
@@ -240,7 +258,7 @@ fn view(
     let art = Rect::new(pad, ((height - slot) / 2.0).round().min(pad + f.px(8.0)), slot, slot);
     match icon {
         Some(image) => f.push(Op::Image { rect: art, image: image.clone(), opacity: 1.0, source: None }),
-        None => f.icon(art, if note.id == PLAN { Icon::Calendar } else { Icon::Bell }, 20.0, c.secondary),
+        None => f.icon(art, own(note.id).map_or(Icon::Bell, |(_, icon)| icon), 20.0, c.secondary),
     }
     let mut app = Rect::new(words.left, pad, words.width(), small);
     if input.hover.is_some() {

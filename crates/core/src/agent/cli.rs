@@ -56,10 +56,28 @@ pub fn run_from_env() -> ExitCode {
     {
         return serve(&global);
     }
+    if args.iter().map(String::as_str).eq(["claude-status"]) {
+        return claude_status();
+    }
     let out = execute(&args, None);
     // Whoever asked may be gone by now: some answers wait for the person at the desktop.
     let _ = std::io::stdout().write_all(out.stdout.as_bytes());
     ExitCode::from(out.exit_code)
+}
+
+/// `glaze-ctl claude-status`: Claude Code's status line, which lets Glaze show its limits.
+fn claude_status() -> ExitCode {
+    let line = std::io::read_to_string(std::io::stdin()).map_err(anyhow::Error::from);
+    match line.and_then(|given| glaze_config::limits::claude_status(&given)) {
+        Ok(line) => {
+            let _ = writeln!(std::io::stdout(), "{line}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `glaze-ctl mcp`: serves an agent until it closes our input.

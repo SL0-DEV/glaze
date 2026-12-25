@@ -125,7 +125,10 @@ pub fn shows(app: &App, b: &mut B, c: &mut Col, id: &str) {
             let units = options(&[("", "Your region's"), ("metric", "Celsius, km/h"), ("imperial", "Fahrenheit, mph")]);
             choice(app, b, c, &format!("{base}/units"), "Units", units);
         }
-        if apps {
+        if about.module == Module::Limits {
+            let show = options(&[("", "Rings"), ("both", "Rings and numbers")]);
+            choice(app, b, c, &format!("{base}/show"), "Each plan", show);
+        } else if apps {
             let show = options(&[("", "Icons"), ("both", "Icons and titles"), ("text", "Titles")]);
             choice(app, b, c, &format!("{base}/show"), "Each app", show);
         } else if worded {
@@ -134,11 +137,11 @@ pub fn shows(app: &App, b: &mut B, c: &mut Col, id: &str) {
             format(app, b, c, &base, about);
         }
         if about.level.is_some() {
-            let mut graphs = vec![("", "None")];
+            let mut graphs = vec![("", if about.module == Module::Limits { "A ring around each mark" } else { "None" })];
             if about.history {
                 graphs.extend([("line", "The last minute, as a line"), ("bars", "The last minute, as bars")]);
             }
-            graphs.extend([("ring", "A ring"), ("level", "A small meter")]);
+            graphs.extend([("ring", "A ring"), ("level", "A small meter")].into_iter().skip(usize::from(about.module == Module::Limits)));
             choice(app, b, c, &format!("{base}/graph"), "Graph", options(&graphs));
         }
         if worded || apps {

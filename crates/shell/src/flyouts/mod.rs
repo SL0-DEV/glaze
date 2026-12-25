@@ -27,6 +27,7 @@ mod glass_live;
 pub(crate) mod kit;
 mod language;
 pub(crate) mod launcher;
+pub(crate) mod limits;
 mod level;
 pub mod look;
 mod menu_hold;
@@ -43,7 +44,7 @@ mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
-mod toasts;
+pub(crate) mod toasts;
 mod tray;
 mod turn;
 mod weather;
@@ -105,6 +106,8 @@ pub enum Kind {
     TrayOverflow,
     Language,
     Weather,
+    /// What is used up of the AI subscriptions.
+    Limits,
     /// A component plugin's panel, by its `bars::plugin_modules::panel_number`.
     Plugin(u16),
 }
@@ -201,6 +204,7 @@ pub enum Reply {
     /// The paired devices, or why they can't be listed.
     Bluetooth(Result<Vec<glaze_bars::flyouts::bluetooth::Device>, String>),
     Vpn(Vec<glaze_bars::flyouts::vpn::Profile>),
+    Limits(Vec<glaze_config::limits::Account>),
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
@@ -1075,6 +1079,7 @@ impl Flyouts {
         self.level.tick(now);
         self.toasts.tick(&self.look, now);
         self.remind(ui, bars, now);
+        self.warn(ui, bars);
         if self.index_due.is_some_and(|at| at <= now) {
             self.index_due = None;
             self.lanes.apps(|builder| Reply::Apps(builder.build()));
@@ -1379,6 +1384,18 @@ impl Flyouts {
         }
     }
 
+    /// An AI subscription got short: said once, in the live pill or as a card.
+    fn warn(&mut self, ui: &mut Ui, bars: &mut Bars) {
+        let Some((name, what)) = bars.take_short() else { return };
+        let Some(monitor) = monitor_at(None) else { return };
+        let note = toasts::short(&name, what);
+        if bars.has_live(&monitor) {
+            bars.tell(note, None);
+        } else {
+            self.toasts.say(ui, &self.look, note, &monitor);
+        }
+    }
+
     /// Follow native menu mode and our own tray menu, including asynchronous menu startup/end.
     fn follow_held(&mut self, ui: &mut Ui) {
         let Some(hold) = self.open.as_mut().and_then(|o| o.held.as_mut()) else {
@@ -1435,6 +1452,7 @@ impl Flyouts {
             Kind::TrayOverflow => Box::new(tray::Overflow::new(cx)),
             Kind::Language => Box::new(language::Language::new(cx)),
             Kind::Weather => Box::new(weather::Weather::new(cx)),
+            Kind::Limits => Box::new(limits::Limits::new(cx)),
             Kind::Launcher => {
                 let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
                 let mut launcher = launcher::Launcher::new(cx, cx.window, room);

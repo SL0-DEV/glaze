@@ -175,6 +175,11 @@ pub fn row_lead(f: &Frame<'_>, slug: &str) -> Lead {
     }
 }
 
+/// The mark of `slug` as a picture `px` across, where there is one.
+pub fn mark(slug: &str, dark: bool, px: u32) -> Option<Arc<Image>> {
+    rasterize_cached(Provider::from_slug(slug)?, dark, px)
+}
+
 /// Draws a `provider-<slug>` mark centred in `rect` at `size_dip` design pixels, falling back to
 /// a legible circular monogram badge for unsupported providers.
 pub fn draw_icon(f: &mut Frame<'_>, rect: Rect, slug: &str, size_dip: f32) {

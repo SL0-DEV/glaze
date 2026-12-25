@@ -11,6 +11,7 @@ pub mod desktop_menu;
 mod engine;
 mod rotation;
 mod system;
+pub mod limits;
 pub mod look;
 pub mod programs;
 pub mod themes;

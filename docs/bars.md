@@ -438,6 +438,7 @@ serialized command envelope.
 | cpu, memory, gpu, disk, stats | Load or free space, as text and an optional graph; click opens Task Manager, or Storage for the disk |
 | uptime | Time since the PC started; click opens Task Manager |
 | weather | Temperature and sky from Open-Meteo; click opens the next hours and days |
+| limits | A ring for each AI plan you use (Claude, Codex, Cursor…) that fills up with its most used limit; `show` `both` adds the number, `graph` `level` a small meter. A click opens every limit, when it starts over and whether it runs out sooner at this pace. One notice when a limit passes 90%. See "AI limits" |
 | timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
 | visualizer | Bars that move with whatever is playing |
 | live | One pill for what matters right now: a timer that ran out, a new notification, the volume while it changes, a plan that is about to start, the song with its cover, a running timer. With none of them it is not there. A click on it opens the home panel, one on its picture pauses the song or the timer; a message opens its app, or copies the sign-in code in it; a middle click goes to the next song, the wheel changes the volume. `messages` (`all`, `codes`, `off`) says which notifications it takes; without it, all of them where Windows shows none itself and those with a code otherwise. On a screen that shows it, the volume keys open no panel of their own |
@@ -484,6 +485,22 @@ Options live in `modules.<id>`, for every bar that shows the module:
   }
 }
 ```
+
+### AI limits
+
+`limits` reads what the programs themselves keep on this PC, once a minute while a bar shows it
+(`glaze_config::limits`). It never reads a sign-in and asks nothing online:
+
+| Source | Where |
+|---|---|
+| T3 Code | `~/.t3/caches/<agent>.json`, for every agent that has limits |
+| Codex | the end of the newest `~/.codex/sessions/**/rollout-*.jsonl` (or under `CODEX_HOME`) |
+| Claude Code | its status line. The panel copies the setting for `~/.claude/settings.json`: `"statusLine": {"type": "command", "command": "…/glaze-ctl.exe claude-status"}`, which also shows the model and how full its context is |
+
+Of two sources for one plan the newer counts. A limit whose time has passed starts at zero, and
+numbers older than eight days are left out. "At this pace" compares what is used with how much of
+the limit's time has passed, from 10% used and 5% of the time on. Agents have the same numbers in
+`ai_limits`.
 
 ### Hours and calendars
 
