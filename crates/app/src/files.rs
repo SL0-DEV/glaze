@@ -1,12 +1,12 @@
 //! What apps do with files besides reading them: known folders, the Recycle Bin, showing one in
 //! its folder, and a free name beside another.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
-        Foundation::{E_NOTIMPL, FILETIME, HWND},
+        Foundation::{E_NOTIMPL, FILETIME},
         Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW},
-        System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, CreateBindCtx, IBindCtx},
+        System::Com::{CoTaskMemFree, CreateBindCtx, IBindCtx},
         UI::Shell::*,
     },
     core::{GUID, HSTRING, implement},
@@ -63,23 +63,9 @@ impl IFileSystemBindData_Impl for Known_Impl {
     }
 }
 
-/// Moves files to the Recycle Bin, with Windows' own prompts where it has any. That may take a
-/// while: call it on a thread of its own ([`aside`](crate::aside)). `false` when the person said no.
-pub fn recycle(owner: HWND, paths: &[PathBuf]) -> Result<bool> {
-    // SAFETY: the thread joined OLE; the items live through the operation.
-    unsafe {
-        let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        work.SetOwnerWindow(owner)?;
-        work.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE)?;
-        for path in paths {
-            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None)
-                .with_context(|| path.display().to_string())?;
-            work.DeleteItem(&item, None)?;
-        }
-        work.PerformOperations()?;
-        Ok(!work.GetAnyOperationsAborted()?.as_bool())
-    }
-}
+/// Moves files to the Recycle Bin. That may take a while: call it on a thread of its own
+/// ([`aside`](crate::aside)).
+pub use glaze_desktop::file_work::recycle;
 
 /// Opens the file's folder with the file selected. Waits for Explorer: see [`aside`](crate::aside).
 pub fn reveal(path: &Path) -> Result<()> {

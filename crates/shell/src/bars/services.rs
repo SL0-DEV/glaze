@@ -457,6 +457,11 @@ impl Services {
             self.model.more.message = None;
             topics.insert(Topic::Timer);
         }
+        let shelf = crate::shelf::with(|shelf| shelf.items.len());
+        if self.model.more.shelf != shelf {
+            self.model.more.shelf = shelf;
+            topics.insert(Topic::Shelf);
+        }
         if self.live && self.plans.tick(now) {
             self.model.more.near = self.plans.near.clone();
             topics.insert(Topic::Timer);

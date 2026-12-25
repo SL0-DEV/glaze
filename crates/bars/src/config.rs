@@ -892,6 +892,8 @@ pub enum Module {
     Keys,
     /// What is used up of the AI subscriptions' limits.
     Limits,
+    /// Files put aside, to be dragged out somewhere else.
+    Shelf,
     /// The Recycle Bin.
     Trash,
     /// Show desktop.
@@ -1548,6 +1550,23 @@ impl BarsConfig {
     fn fill_defaults(&mut self) {
         self.top.fill_defaults();
         self.dock.fill_defaults();
+    }
+
+    /// Shows a module nobody put on a bar, for as long as it is needed: at the start of the top
+    /// bar's right end, or at the end of a dock alone.
+    pub fn lend(&mut self, module: Module) {
+        let module = ModuleRef::Builtin(module);
+        let (top, dock) = (&mut self.top, &mut self.dock);
+        let lists = if top.enabled { vec![&top.left, &top.center, &top.right] } else { Vec::new() };
+        let lists = lists.into_iter().chain(if dock.enabled { vec![&dock.left, &dock.right] } else { Vec::new() });
+        if lists.flatten().any(|there| *there == module) {
+            return;
+        }
+        if top.enabled {
+            top.right.insert(0, module);
+        } else {
+            dock.right.push(module);
+        }
     }
 
     /// Every custom module a bar of this config shows, with its options.

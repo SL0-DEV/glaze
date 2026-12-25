@@ -442,6 +442,9 @@ impl Preview {
             let _ = self.lay_out(ui);
         }
     }
+    pub fn origin(&self) -> (i32, i32) {
+        self.origin
+    }
     pub fn owns(&self, id: SurfaceId) -> bool {
         self.surface.id() == id
     }

@@ -32,6 +32,7 @@ week_numbers	Week numbers	Time & calendar
 capture_shortcuts	Use Glaze for screenshots	Capture	print screen snipping tool prtsc win shift s hotkeys
 capture_copy	Copy to clipboard	Capture	screenshot
 capture_save	Save screenshots as PNG	Capture	
+capture_shelf	Keep screenshots on the shelf	Capture	screenshot drag bar dock drop
 capture_folder	Screenshot folder	Capture	save location path directory
 capture_cursor	Include the pointer	Capture	screenshot mouse cursor
 record_sound	Record PC sound	Capture	screen recording video system audio record

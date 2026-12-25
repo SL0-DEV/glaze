@@ -115,6 +115,8 @@ pub enum Command {
     Shell,
     Terminal,
     CopyPath,
+    /// Keeps the chosen items on the shelf (`glaze_config::shelf`).
+    Shelve,
     Preview,
     Split,
     CopyOther,
@@ -1687,6 +1689,15 @@ impl App {
                     self.status = "Path copied".into();
                 }
             }
+            Command::Shelve => {
+                let chosen = self.selection.items.iter().filter_map(|index| self.shown.get(*index));
+                let paths: Vec<_> = chosen.map(|entry| std::path::PathBuf::from(&entry.path)).filter(|path| path.is_absolute()).collect();
+                self.status = match paths.len() {
+                    0 => "Only files and folders can go on the shelf".into(),
+                    _ => glaze_config::shelf::Shelf::change(|shelf| shelf.add(paths))
+                        .map_or_else(|e| format!("{e:#}"), |_| "On the shelf".into()),
+                };
+            }
             Command::Preview => {
                 if self.picker.is_some()
                     && (self.surface.client_size().0 as f32) < 890. * self.surface.scale()
@@ -2198,6 +2209,9 @@ impl App {
             ]);
         }
         items.push(action("Copy path", Command::CopyPath, '\u{E71B}', true));
+        if selection > 0 {
+            items.push(action("Keep on the shelf", Command::Shelve, '\u{E7B8}', true));
+        }
         if (selection == 0 || folder)
             && let Some(path) = self.folder_target()
         {

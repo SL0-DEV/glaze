@@ -482,6 +482,7 @@ impl Shell {
                 match msg.message {
                     inbox::WM_BARS => bars_changed = true,
                     inbox::WM_AGENDA => crate::agenda::reload(),
+                    inbox::WM_SHELF => crate::shelf::reload(msg.lparam == 1),
                     WM_CONFIG | WM_PALETTE => {
                         config_changed = true;
                         // Before anything draws a time again.
@@ -494,7 +495,12 @@ impl Shell {
                         }
                     }
                 }
+            } else if let Some(step) = glaze_desktop::dropping::next() {
+                self.bars.dragged(ui, step);
             } else if let Some((id, event)) = next_event() {
+                if crate::shelf::follow(&event) {
+                    continue;
+                }
                 if self.studio.editing() {
                     let point = match event {
                         glaze_ui::Event::Move(p) | glaze_ui::Event::Press(p, _) => {
@@ -634,19 +640,22 @@ fn single_instance() -> Result<bool> {
     }
 }
 
-/// `config.json`, `palette.json` and `agenda.json` changes, as inbox messages.
-fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>, Option<ConfigWatcher>) {
+/// `config.json`, `palette.json`, `agenda.json` and `shelf.json` changes, as inbox messages.
+fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>, [Option<ConfigWatcher>; 2]) {
     let config = watch_config(|| inbox::post(WM_CONFIG, 0))
         .inspect_err(|e| log::warn!("not watching config.json: {e:#}"))
         .ok();
     let palette = palette::watch(|| inbox::post(WM_PALETTE, 0))
         .inspect_err(|e| log::warn!("not watching palette.json: {e:#}"))
         .ok();
-    let agenda = glaze_config::agenda::path()
-        .and_then(|path| glaze_desktop::watch_file(&path, || inbox::post(inbox::WM_AGENDA, 0)))
-        .inspect_err(|e| log::warn!("not watching agenda.json: {e:#}"))
-        .ok();
-    (config, palette, agenda)
+    let shared = [(glaze_config::agenda::path(), inbox::WM_AGENDA), (glaze_config::shelf::path(), inbox::WM_SHELF)];
+    let shared = shared.map(|(path, message)| {
+        path.and_then(|path| glaze_desktop::watch_file(&path, move || inbox::post(message, 0)))
+            .inspect_err(|e| log::warn!("not watching a shared list: {e:#}"))
+            .ok()
+    });
+    crate::shelf::tidy();
+    (config, palette, shared)
 }
 
 /// A handle that is signalled when the process that started us exits (core, or a terminal).

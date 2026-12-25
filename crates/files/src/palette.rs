@@ -902,6 +902,7 @@ impl App {
             Icon::Copy,
             Command::CopyPath,
         );
+        cmd("Keep on the shelf", None, Icon::Layers, Command::Shelve);
         cmd("Rename…", Some("F2"), Icon::Edit, Command::Rename);
         cmd(
             "Move to Recycle Bin",

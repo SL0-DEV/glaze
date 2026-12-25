@@ -352,9 +352,11 @@ impl Bar {
     }
     /// Whether `hwnd` is this bar's surface, one of its islands or its edge strip.
     pub fn owns_hwnd(&self, hwnd: windows::Win32::Foundation::HWND) -> bool {
-        self.surface.hwnd() == hwnd
-            || self.islands.iter().any(|s| s.hwnd() == hwnd)
-            || self.edge_surface.as_ref().is_some_and(|s| s.hwnd() == hwnd)
+        self.windows_of().any(|own| own == hwnd)
+    }
+    /// All of this bar's windows: its surface, its islands and its edge strip.
+    pub fn windows_of(&self) -> impl Iterator<Item = windows::Win32::Foundation::HWND> + '_ {
+        std::iter::once(&self.surface).chain(&self.islands).chain(&self.edge_surface).map(Surface::hwnd)
     }
     pub fn input_offset(&self, id: SurfaceId) -> Point {
         let index = if self.surface.id() == id {

@@ -83,7 +83,7 @@ fn rings(f: &mut Frame, place: Rect, account: &Account) {
     let width = f.px(5.0);
     let mut radius = place.width() / 2.0;
     for limit in account.limits.iter().take(2) {
-        let tone = ink(limit, &f.theme).unwrap_or(f.theme.color.accent);
+        let tone = ink(limit, f.theme).unwrap_or(f.theme.color.accent);
         f.ring(center, radius, width, limit.used as f32 / 100.0, Some(tone));
         radius -= width + f.px(2.0);
     }
@@ -109,7 +109,7 @@ fn card(f: &mut Frame, column: &mut Stack, account: &Account, now: i64) {
         for limit in &account.limits {
             let at = lines.next(line);
             let (used, rest) = at.take_right(f.px(36.0), f.px(8.0));
-            f.text_in(used, &format!("{:.0}%", limit.used), TextRole::Subheadline, ink(limit, &f.theme).unwrap_or(c.label), Align::End);
+            f.text_in(used, &format!("{:.0}%", limit.used), TextRole::Subheadline, ink(limit, f.theme).unwrap_or(c.label), Align::End);
             let until = limit.resets.map(|at| format!("until {}", when(at, now))).unwrap_or_default();
             let width = f.text.measure(&until, &f.font(TextRole::Footnote)).0.ceil();
             let (until_at, name) = rest.take_right(width, f.px(8.0));

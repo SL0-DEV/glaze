@@ -27,7 +27,7 @@ pub struct Details {
     pub facts: Vec<(&'static str, String)>,
 }
 
-/// The details lane's start: Windows' thumbnails want an STA.
+/// The start of a lane for pictures: Windows' thumbnails want an STA.
 pub fn start() {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     // SAFETY: COM for this thread, kept for its life.
@@ -100,7 +100,7 @@ fn first_lines(path: &Path) -> Option<String> {
 }
 
 /// Windows' thumbnail of a file, or its icon.
-fn picture(path: &str, side: u32) -> Option<Arc<Image>> {
+pub fn picture(path: &str, side: u32) -> Option<Arc<Image>> {
     let (width, height, mut pixels) = glaze_bars::icons::thumbnail(path, side)?;
     // Old icons come without any transparency at all.
     let (each, _) = pixels.as_chunks_mut::<4>();

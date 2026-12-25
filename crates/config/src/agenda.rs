@@ -2,9 +2,7 @@
 //! the home panel, the calendars and agents share. What was written into a widget stays in that
 //! widget's own storage.
 
-use std::fs::{self, File};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -48,32 +46,12 @@ pub fn path() -> Result<PathBuf> {
 
 impl Agenda {
     pub fn load() -> Result<Self> {
-        Self::read(&path()?)
-    }
-
-    fn read(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("in {}", path.display())),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        crate::shared::read(&path()?)
     }
 
     /// Changes the list on the disk, one program at a time, and returns it as it is then.
     pub fn change<T>(change: impl FnOnce(&mut Self) -> Result<T>) -> Result<(Self, T)> {
-        Self::change_at(&path()?, change)
-    }
-
-    fn change_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<(Self, T)> {
-        fs::create_dir_all(path.parent().context("the agenda has no folder")?)?;
-        let lock = File::create(path.with_extension("lock"))?;
-        lock.lock()?;
-        let mut agenda = Self::read(path)?;
-        let done = change(&mut agenda)?;
-        let temp = path.with_extension("json.tmp");
-        fs::write(&temp, serde_json::to_string_pretty(&agenda)? + "\n")?;
-        fs::rename(&temp, path)?;
-        Ok((agenda, done))
+        crate::shared::change(&path()?, change)
     }
 
     fn next_id(&mut self) -> u64 {
@@ -172,25 +150,27 @@ fn number(digits: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::{change, read};
+    use std::fs;
 
     #[test]
     fn the_list_is_kept_in_order_and_on_the_disk() {
         let dir = std::env::temp_dir().join(format!("glaze-agenda-{}", std::process::id()));
         let path = dir.join("agenda.json");
-        let (_, late) = Agenda::change_at(&path, |a| a.add_event("  Dinner\nwith Ada ", "2026-12-26", "19:30")).unwrap();
-        Agenda::change_at(&path, |a| a.add_event("Lunch", "2026-12-26", "13:00")).unwrap();
-        let (_, milk) = Agenda::change_at(&path, |a| a.add_todo("Buy milk")).unwrap();
-        let agenda = Agenda::read(&path).unwrap();
+        let (_, late) = change(&path, |a: &mut Agenda| a.add_event("  Dinner\nwith Ada ", "2026-12-26", "19:30")).unwrap();
+        change(&path, |a: &mut Agenda| a.add_event("Lunch", "2026-12-26", "13:00")).unwrap();
+        let (_, milk) = change(&path, |a: &mut Agenda| a.add_todo("Buy milk")).unwrap();
+        let agenda = read::<Agenda>(&path).unwrap();
         assert_eq!(agenda.events.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Lunch", "Dinner with Ada"]);
         assert_ne!(late, milk);
         // Ids are never given twice, also after the newest went.
-        Agenda::change_at(&path, |a| a.remove(milk)).unwrap();
-        let (_, bread) = Agenda::change_at(&path, |a| a.add_todo("Bread")).unwrap();
+        change(&path, |a: &mut Agenda| a.remove(milk)).unwrap();
+        let (_, bread) = change(&path, |a: &mut Agenda| a.add_todo("Bread")).unwrap();
         assert!(bread > milk);
         // Nothing is written when a change fails.
-        let before = Agenda::read(&path).unwrap();
-        assert!(Agenda::change_at(&path, |a| { a.events.clear(); a.add_event("x", "tomorrow", "") }).is_err());
-        assert_eq!(Agenda::read(&path).unwrap(), before);
+        let before = read::<Agenda>(&path).unwrap();
+        assert!(change(&path, |a: &mut Agenda| { a.events.clear(); a.add_event("x", "tomorrow", "") }).is_err());
+        assert_eq!(read::<Agenda>(&path).unwrap(), before);
         fs::remove_dir_all(dir).unwrap();
     }
 

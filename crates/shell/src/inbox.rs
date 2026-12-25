@@ -31,6 +31,8 @@ pub const WM_PALETTE: u32 = WM_APP + 11;
 pub const WM_BARS: u32 = WM_APP + 13;
 /// The shared list of plans and things to do was changed by someone.
 pub const WM_AGENDA: u32 = WM_APP + 14;
+/// The shelf was changed by someone; with 1, by a drag out of it that ended.
+pub const WM_SHELF: u32 = WM_APP + 15;
 
 /// A message waiting for the UI loop.
 #[derive(Debug, Clone, Copy)]

@@ -2,6 +2,7 @@
 mod bar;
 mod blend;
 mod code;
+mod dropping;
 pub mod jump_menu;
 pub(crate) mod icons;
 pub(crate) mod look;
@@ -295,6 +296,12 @@ pub struct Bars {
     preview: Option<preview::Preview>,
     preview_due: Option<(Instant, usize, String)>,
     preview_close: Option<Instant>,
+    drag: Option<dropping::Dragged>,
+    /// The windows that take drops now.
+    drop_windows: Vec<isize>,
+    /// Whether the shelf has something on it, or something for it is on its way: it is on a bar
+    /// then, also where nobody put it.
+    shelf_out: bool,
     switcher: Option<switcher::Switcher>,
     tooltip: Option<glaze_ui::Surface>,
     tooltip_due: Option<(Instant, usize, u32)>,
@@ -538,6 +545,9 @@ impl Bars {
             preview: None,
             preview_due: None,
             preview_close: None,
+            drag: None,
+            drop_windows: Vec::new(),
+            shelf_out: false,
             switcher: None,
             tooltip: None,
             tooltip_due: None,
@@ -757,6 +767,7 @@ impl Bars {
             (self.services.deadline(), "bars.services"),
             (self.preview_due.as_ref().map(|p| p.0), "bars.preview"),
             (self.preview_close, "bars.preview_close"),
+            (self.drag.as_ref().and_then(dropping::Dragged::due), "bars.drag"),
             (self.switcher.as_ref().and_then(switcher::Switcher::due), "bars.switcher"),
             (self.tooltip_due.map(|t| t.0), "bars.tooltip"),
             (self.warm_due.map(|t| t.0), "bars.warm"),
@@ -929,6 +940,7 @@ impl Bars {
             self.act(ui, click.bar, click.target, Trigger::Left, click.point);
         }
         self.hover_tick(ui, now);
+        self.drag_tick(ui, now);
         at = tick_spent("hover", at);
         let changes = self.services.tick(now);
         self.services.read_cover(ui);
@@ -1009,6 +1021,13 @@ impl Bars {
                     crate::reports::config_rejected(glaze_telemetry::ConfigFile::Bars);
                 }
             }
+        }
+        if self.wants_shelf() != self.shelf_out {
+            self.shelf_out = !self.shelf_out;
+            if let Err(e) = self.reconcile(ui) {
+                log::error!("bars: {e:#}");
+            }
+            self.subscribe();
         }
         if services::take_due(&mut self.explorer_due, now) {
             let current = providers::taskbar::explorer_identity();
@@ -1213,6 +1232,7 @@ impl Bars {
             log::error!("painting bars: {e:#}");
             crate::reports::surface_failed(glaze_telemetry::Surface::Bar, &e);
         }
+        self.follow_drops();
         at = tick_spent("paint", at);
         // Check the latest painted hit after any layout or zoom change.
         if self.preview_due.as_ref().is_some_and(|p| p.0 <= now) {
@@ -1448,11 +1468,7 @@ impl Bars {
             };
             let transient = self.studio_config.is_some();
             for monitor in &self.monitors {
-                let mut config = effective.for_monitor(&monitor.device, monitor.primary)?;
-                config.resolve(|| self.system_pins.clone());
-                if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
-                    config.top.height = f64::from(h.clamp(16.0, 96.0));
-                }
+                let config = self.on_monitor(effective, monitor)?;
                 for kind in [BarKind::Top, BarKind::Dock] {
                     let existing = self.bars.iter_mut()
                         .find(|b| b.kind == kind && b.monitor.device == monitor.device);
@@ -2570,6 +2586,7 @@ impl Bars {
                     (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
                     (Module::Limits, Trigger::Left) => Some(flyouts::Kind::Limits),
+                    (Module::Shelf, Trigger::Left) => Some(flyouts::Kind::Shelf),
                     (Module::Volume | Module::Live, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {
@@ -3044,6 +3061,27 @@ impl Bars {
         });
     }
 
+    /// What the bars on `monitor` are to be.
+    fn on_monitor(&self, config: &BarsConfig, monitor: &Monitor) -> Result<BarsConfig> {
+        let mut config = config.for_monitor(&monitor.device, monitor.primary)?;
+        config.resolve(|| self.system_pins.clone());
+        // Plugin height also participates in the work-area reservation.
+        if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
+            config.top.height = f64::from(h.clamp(16.0, 96.0));
+        }
+        if self.shelf_out {
+            config.lend(Module::Shelf);
+        }
+        Ok(config)
+    }
+
+    /// The top bar has the shelf ready as soon as something is dragged over it; a dock, whose
+    /// icons would move away from the pointer, only once something is on it.
+    fn wants_shelf(&self) -> bool {
+        let over_top = self.drag.as_ref().is_some_and(|drag| drag.bar().and_then(|i| self.bars.get(i)).is_some_and(|b| b.kind == BarKind::Top));
+        over_top || crate::shelf::with(|shelf| !shelf.items.is_empty())
+    }
+
     /// Keep compatible windows and resize their reservations in place. Dropping a reservation
     /// before resizing would make Explorer expand maximized apps and then shrink them again.
     fn reconcile(&mut self, ui: &mut Ui) -> Result<()> {
@@ -3078,12 +3116,7 @@ impl Bars {
             battery: glaze_desktop::on_battery(),
         };
         for monitor in monitors {
-            let mut config = self.config.for_monitor(&monitor.device, monitor.primary)?;
-            config.resolve(|| self.system_pins.clone());
-            // Plugin height also participates in the work-area reservation.
-            if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
-                config.top.height = f64::from(h.clamp(16.0, 96.0));
-            }
+            let config = self.on_monitor(&self.config, &monitor)?;
             for kind in [BarKind::Top, BarKind::Dock] {
                 if bar::included(kind, &config, &monitor) {
                     let tokens = context.tokens(kind, &config, &monitor, None);

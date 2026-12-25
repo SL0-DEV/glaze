@@ -205,6 +205,18 @@ fn ai_limits() -> super::limits::Limits {
     super::limits::Limits::with(accounts, now)
 }
 
+/// The first two have a picture, the last of several is gone.
+fn shelf(names: &[&str], chosen: Vec<u64>) -> super::shelf::Shelf {
+    let picture = |width: u32, height: u32| {
+        let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| [200 - (y * 120 / height) as u8, 130, (90 + x * 100 / width) as u8, 255]));
+        Some(std::sync::Arc::new(glaze_ui::Image { width, height, pixels: pixels.collect() }))
+    };
+    let items = names.iter().enumerate().map(|(i, name)| glaze_config::shelf::Item { id: i as u64 + 1, path: format!(r"C:\Work\{name}").into() });
+    let pictures = [picture(68, 96), picture(144, 90)];
+    let gone: Vec<u64> = (names.len() > 1).then_some(names.len() as u64).into_iter().collect();
+    super::shelf::Shelf::with(items.collect(), true, chosen, &gone, &pictures)
+}
+
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
     let quick = controls::State {
         radios: vec![
@@ -494,6 +506,9 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ("home-typed", Box::new(home(None, "lunch with Ada tomorrow 13:00"))),
         ("limits", Box::new(ai_limits())),
         ("limits-none", Box::new(super::limits::Limits::with(Vec::new(), 0))),
+        ("shelf", Box::new(shelf(&["Holiday plan.pdf", "coast at dusk.png", "Notes.txt", "Budget 2026 final.xlsx", "old.zip"], vec![4, 2]))),
+        ("shelf-one", Box::new(shelf(&["coast at dusk.png"], vec![]))),
+        ("shelf-empty", Box::new(shelf(&[], vec![]))),
     ]
 }
 

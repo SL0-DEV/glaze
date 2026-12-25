@@ -17,7 +17,7 @@ use super::services::{Model, percent};
 /// From Lucide (ISC), drawn like the kit's own.
 macro_rules! outlines {
     ($($name:ident $d:literal)*) => {
-        $(const $name: Icon = Icon::Path(&IconPath { name: stringify!($name), d: $d });)*
+        $(pub const $name: Icon = Icon::Path(&IconPath { name: stringify!($name), d: $d });)*
     };
 }
 
@@ -29,6 +29,7 @@ outlines! {
     BLUETOOTH_OFF "M17 17l-5 5V12l-5 5M2 2l20 20M14.5 9.5L17 7l-5-5v4.5"
     COFFEE "M10 2v2M14 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1M6 2v2"
     SPEED "M21 16l-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"
+    SHELF "M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"
     CAPS "M9 13a1 1 0 0 0-1-1H5.061a1 1 0 0 1-.75-1.811l6.836-6.835a1.207 1.207 0 0 1 1.707 0l6.835 6.835a1 1 0 0 1-.75 1.811H16a1 1 0 0 0-1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM9 20h6"
 }
 
@@ -242,6 +243,7 @@ pub fn facts(module: Module, model: &Model, options: Option<&ModuleOptions>) -> 
             }
         }
         Module::Trash => Facts { quiet: !model.trash_full, ..Facts::default() },
+        Module::Shelf => Facts { values: vec![("count", more.shelf.to_string())], quiet: more.shelf == 0, ..Facts::default() },
         Module::Live => Facts { quiet: Live::now(model).is_none(), ..Facts::default() },
         Module::Limits => {
             let used = more.limits.iter().filter_map(Account::tightest).map(|l| l.used);
@@ -347,6 +349,7 @@ pub fn icon(module: Module, model: &Model) -> Option<Icon> {
         Module::Theme => Icon::Sun,
         Module::Keys => CAPS,
         Module::Trash => Icon::Delete,
+        Module::Shelf => SHELF,
         Module::Desktop => Icon::Desktop,
         Module::Visualizer | Module::Live => Icon::Music,
         _ => return None,
@@ -477,6 +480,11 @@ pub fn tooltip(module: Module, model: &Model, facts: &Facts) -> Option<String> {
         Module::Keys => "Caps Lock is on".into(),
         Module::Trash => if model.trash_full { "Recycle Bin (full)" } else { "Recycle Bin (empty)" }.into(),
         Module::Desktop => "Show desktop".into(),
+        Module::Shelf => match more.shelf {
+            0 => "The shelf: drop files here to keep them at hand".into(),
+            1 => "One thing is on the shelf".into(),
+            n => format!("{n} things are on the shelf"),
+        },
         Module::Live => {
             let live = Live::now(model)?;
             let click = match live {

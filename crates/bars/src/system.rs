@@ -4,8 +4,10 @@
 //! foreground rights to pass to the app; the bar itself remains nonactivating.
 
 mod desk;
+mod dropped;
 mod end_task;
 pub use desk::{Desk, desk};
+pub use dropped::{bring, open_with};
 pub use end_task::EndTask;
 
 use std::sync::atomic::{AtomicU32, Ordering};

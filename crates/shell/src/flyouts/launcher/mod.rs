@@ -42,7 +42,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 pub use self::command::Command;
 pub use self::currency::Rates;
-pub use self::details::Details;
+pub use self::details::{Details, picture, start as start_pictures};
 
 use self::actions::{Act, Action};
 use self::answer::Answer;

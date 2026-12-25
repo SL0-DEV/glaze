@@ -3,11 +3,13 @@
 //! of what can be undone, whatever app a change came from.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use glaze_agent::{Answer, Call, Program, Running, Then, Tool};
+use glaze_config::shelf::Shelf;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -304,6 +306,21 @@ impl Desk {
                 });
                 Ok(json!({"plans": accounts.collect::<Vec<_>>()}))
             }
+            "shelf_read" => {
+                let Nothing {} = read(tool, input)?;
+                Ok(on_shelf(&Shelf::load()?))
+            }
+            "shelf_change" => {
+                let Shelve { add, remove } = read(tool, input)?;
+                for path in &add {
+                    ensure!(path.is_absolute() && path.exists(), "There is no {}. Give full paths.", path.display());
+                }
+                let (shelf, ()) = Shelf::change(|shelf| {
+                    shelf.remove(&remove);
+                    shelf.add(add).map(drop)
+                })?;
+                Ok(on_shelf(&shelf))
+            }
             "open" => open(&read(tool, input)?),
             "changes" => {
                 let Limit { limit } = read(tool, input)?;
@@ -435,6 +452,18 @@ struct Nothing {}
 #[serde(deny_unknown_fields)]
 struct Limit {
     limit: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Shelve {
+    add: Vec<PathBuf>,
+    remove: Vec<u64>,
+}
+
+fn on_shelf(shelf: &Shelf) -> Value {
+    let items = shelf.items.iter().map(|item| json!({"id": item.id, "path": item.path, "there": item.path.exists()}));
+    json!({"items": items.collect::<Vec<_>>(), "stay_after_dragging_out": shelf.keep})
 }
 
 #[derive(Deserialize)]

@@ -1,7 +1,9 @@
 //! Explorer-compatible OLE clipboard and drag/drop. The shell supplies IDataObject, including
 //! CF_HDROP and shell namespace formats; file mutations still go through IFileOperation.
 use crate::{app::App, backend::WAKE, native::Picked, shell::Operation};
-use anyhow::{Result, ensure};
+use anyhow::Result;
+pub use glaze_desktop::data_object::files;
+use glaze_desktop::data_object::{named, number, set};
 use glaze_ui::{Point, Rect};
 use std::{
     cell::{Cell, RefCell},
@@ -16,63 +18,19 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{
-            Com::*, DataExchange::RegisterClipboardFormatW, Memory::*, Ole::*, SystemServices::*,
+            Com::*, Ole::*, SystemServices::*,
         },
         UI::{Shell::*, WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW}},
     },
     core::{Ref, implement},
 };
 
-fn format(id: u16) -> FORMATETC {
-    FORMATETC {
-        cfFormat: id,
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-        ..Default::default()
-    }
-}
-
-struct Medium(STGMEDIUM);
-impl Drop for Medium {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns the STGMEDIUM returned by GetData and releases it once.
-        unsafe { ReleaseStgMedium(&mut self.0) };
-    }
-}
-
 pub fn data_object(items: &[Picked]) -> Result<IDataObject> {
     crate::native::selection_object(HWND::default(), items)
 }
 
 fn effect_format() -> u16 {
-    // SAFETY: the constant registered-format name is terminated and remains live for the call.
-    unsafe { RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect")) as u16 }
-}
-
-/// Hands a data object a copy of `bytes` under a clipboard format.
-fn set_data(data: &IDataObject, id: u16, bytes: &[u8]) -> Result<()> {
-    // SAFETY: the movable HGLOBAL has the size of `bytes` and is locked before writing; SetData transfers ownership only on success.
-    unsafe {
-        let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?;
-        let pointer = GlobalLock(global);
-        if pointer.is_null() {
-            let _ = GlobalFree(Some(global));
-            anyhow::bail!("Allocating clipboard data");
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast(), bytes.len());
-        let _ = GlobalUnlock(global);
-        let medium = STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: global },
-            ..Default::default()
-        };
-        if let Err(error) = data.SetData(&format(id), &medium, true) {
-            let _ = GlobalFree(Some(global));
-            return Err(error.into());
-        }
-    }
-    Ok(())
+    named(windows::core::w!("Preferred DropEffect"))
 }
 
 pub fn copy(items: &[Picked], cutting: bool) -> Result<()> {
@@ -82,49 +40,10 @@ pub fn copy(items: &[Picked], cutting: bool) -> Result<()> {
     } else {
         DROPEFFECT_COPY
     };
-    set_data(&data, effect_format(), &effect.0.to_le_bytes())?;
+    set(&data, effect_format(), &effect.0.to_le_bytes())?;
     // SAFETY: the OLE UI thread hands its live data object to the clipboard, which retains it.
     unsafe { OleSetClipboard(&data)? };
     Ok(())
-}
-
-pub fn files(data: &IDataObject) -> Result<Vec<String>> {
-    // SAFETY: IDataObject returns an owned medium, released by the immediately constructed guard.
-    let Ok(medium) = (unsafe { data.GetData(&format(15)) }) else {
-        // ZIP folders and portable devices can supply shell items without CF_HDROP.
-        // SAFETY: owned interfaces on the calling OLE apartment, each index below count.
-        unsafe {
-            let items: IShellItemArray = SHCreateShellItemArrayFromDataObject(data)?;
-            let count = items.GetCount()?;
-            ensure!(count <= 100_000, "Too many clipboard files");
-            return (0..count).map(|i| {
-                crate::shell::display(&items.GetItemAt(i)?, SIGDN_DESKTOPABSOLUTEPARSING)
-            }).collect();
-        }
-    };
-    let medium = Medium(medium);
-    ensure!(
-        medium.0.tymed == TYMED_HGLOBAL.0 as u32,
-        "Clipboard does not contain files"
-    );
-    // SAFETY: tymed was checked to be TYMED_HGLOBAL before reading this union member.
-    let drop = HDROP(unsafe { medium.0.u.hGlobal }.0);
-    // SAFETY: the live CF_HDROP medium owns this handle for the query.
-    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
-    ensure!(count <= 100_000, "Too many clipboard files");
-    let mut paths = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        // SAFETY: the CF_HDROP handle remains owned by medium while querying each filename length.
-        let length = unsafe { DragQueryFileW(drop, i, None) } as usize;
-        ensure!(length <= 32_768, "Clipboard filename is too long");
-        let mut path = vec![0; length + 1];
-        // SAFETY: the filename buffer has the queried length plus its terminator and the medium remains live.
-        unsafe {
-            DragQueryFileW(drop, i, Some(&mut path));
-        }
-        paths.push(String::from_utf16_lossy(&path[..length]));
-    }
-    Ok(paths)
 }
 
 /// What pasting would do here. The program that copied answers for it, so ask on a thread that
@@ -133,33 +52,7 @@ pub fn paste(destination: String) -> Result<Operation> {
     // SAFETY: this thread has initialized OLE and receives an owned clipboard IDataObject.
     let data = unsafe { OleGetClipboard() }?;
     let paths = files(&data)?;
-    // SAFETY: the format descriptor is live and a successful returned medium is immediately guarded.
-    let moving = unsafe { data.GetData(&format(effect_format())) }
-        .ok()
-        .is_some_and(|medium| {
-            let medium = Medium(medium);
-            if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
-                return false;
-            }
-            // SAFETY: tymed was checked before accessing its HGLOBAL union member.
-            let global = unsafe { medium.0.u.hGlobal };
-            // SAFETY: this live medium owns the HGLOBAL; size is checked before reading a DWORD.
-            if unsafe { GlobalSize(global) } < size_of::<u32>() {
-                return false;
-            }
-            // SAFETY: the medium owns this HGLOBAL until after the matching unlock.
-            let pointer = unsafe { GlobalLock(global) };
-            if pointer.is_null() {
-                return false;
-            }
-            // SAFETY: the effect allocation is checked to contain a DWORD and remains locked while reading it.
-            let moving = unsafe { pointer.cast::<u32>().read() } & DROPEFFECT_MOVE.0 != 0;
-            // SAFETY: this balances the successful GlobalLock above while the medium still owns the handle.
-            unsafe {
-                let _ = GlobalUnlock(global);
-            }
-            moving
-        });
+    let moving = number(&data, effect_format()).is_some_and(|effect| effect & DROPEFFECT_MOVE.0 != 0);
     Ok(Operation::Copy {
         paths,
         destination,
@@ -356,18 +249,7 @@ fn describe(data: &IDataObject, effect: DROPEFFECT, destination: &str) {
         DROPEFFECT_COPY => (DROPIMAGE_COPY, "Copy to %1"),
         _ => (DROPIMAGE_INVALID, ""),
     };
-    let mut bytes = image.0.to_le_bytes().to_vec();
-    for text in [message, &crate::progress::folder_label(destination)] {
-        let mut wide = [0u16; 260];
-        for (slot, unit) in wide[..259].iter_mut().zip(text.encode_utf16()) {
-            *slot = unit;
-        }
-        bytes.extend(wide.iter().flat_map(|unit| unit.to_le_bytes()));
-    }
-    // SAFETY: the constant registered-format name is terminated and remains live for the call.
-    let id = unsafe { RegisterClipboardFormatW(CFSTR_DROPDESCRIPTION) } as u16;
-    // Only the words are lost with a source that cannot take them.
-    let _ = set_data(data, id, &bytes);
+    glaze_desktop::data_object::describe(data, image, message, &crate::progress::folder_label(destination));
 }
 
 impl IDropTarget_Impl for Target_Impl {

@@ -190,6 +190,8 @@ pub struct Readings {
     pub limits: Vec<Account>,
     /// A limit that just got short: whose, and what of it.
     pub short: Option<(String, String)>,
+    /// How many things are on the shelf.
+    pub shelf: usize,
 }
 
 /// A notification in the live pill.
@@ -257,6 +259,7 @@ impl Readings {
                 account("claude", "Claude", &[("5 hours", 38.0), ("Week", 25.0)]),
                 account("codex", "Codex", &[("Week", 84.0)]),
             ],
+            shelf: 3,
             running: vec![app("File Explorer", r"C:\Windows\explorer.exe", 1), app("Notepad", r"C:\Windows\notepad.exe", 2)],
             ..Default::default()
         }

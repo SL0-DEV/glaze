@@ -1,68 +1,17 @@
-//! Drag local pictures to another program. The shell supplies all file formats.
+//! Drag local pictures to another program.
 use anyhow::{Result, ensure};
+use glaze_desktop::drag::{self, Picture};
 use glaze_ui::Image;
 use std::path::PathBuf;
-use windows::{
-    Win32::{
-        Foundation::*,
-        Graphics::Gdi::*,
-        System::{Com::*, Ole::*, SystemServices::*},
-        UI::Shell::*,
-    },
-    core::{BOOL, HRESULT, HSTRING, implement},
-};
-
-#[implement(IDropSource)]
-struct Source;
-impl IDropSource_Impl for Source_Impl {
-    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() {
-            DRAGDROP_S_CANCEL
-        } else if keys.contains(MK_LBUTTON) {
-            HRESULT(0)
-        } else {
-            DRAGDROP_S_DROP
-        }
-    }
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
-    }
-}
 
 /// Run on the OLE thread, outside the view callback. A cancelled drag is not a drop.
 pub fn pictures(paths: &[PathBuf], thumbnail: Option<&Image>) -> Result<bool> {
     ensure!(!paths.is_empty(), "Select a picture first");
-    let mut ids = Vec::with_capacity(paths.len());
-    // SAFETY: keep every PIDL through shell array construction, including on a partial failure.
-    let items = unsafe {
-        let parsed = paths.iter().try_for_each(|path| {
-            let mut id = std::ptr::null_mut();
-            let known = crate::files::known_file(false, 0, 0)?;
-            SHParseDisplayName(&HSTRING::from(path.as_path()), &known, &mut id, 0, None)?;
-            ids.push(id.cast_const());
-            windows::core::Result::Ok(())
-        });
-        let items = parsed.and_then(|()| SHCreateShellItemArrayFromIDLists(&ids));
-        for id in ids {
-            CoTaskMemFree(Some(id.cast()));
-        }
-        items?
-    };
-    // SAFETY: both COM objects and the effect buffer outlive the modal drag.
-    unsafe {
-        let data: IDataObject = items.BindToHandler(None, &BHID_DataObject)?;
-        if let Some(image) = thumbnail {
-            let _ = preview(&data, image, paths.len());
-        }
-        let source: IDropSource = Source.into();
-        let mut effect = DROPEFFECT_NONE;
-        let status = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
-        status.ok()?;
-        Ok(status == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
-    }
+    let known = crate::files::known_file(false, 0, 0)?;
+    drag::files(paths, thumbnail.map(|image| preview(image, paths.len())), drag::COPY, Some(&known))
 }
 
-fn preview(data: &IDataObject, image: &Image, count: usize) -> Result<()> {
+fn preview(image: &Image, count: usize) -> Picture {
     let scale = (156.0 / image.width.max(image.height) as f32).min(1.0);
     let w = (image.width as f32 * scale).round().max(1.0) as u32;
     let h = (image.height as f32 * scale).round().max(1.0) as u32;
@@ -87,27 +36,5 @@ fn preview(data: &IDataObject, image: &Image, count: usize) -> Result<()> {
             }
         }
     }
-    // SAFETY: top-down BGRA matches Image. On success the helper owns the bitmap.
-    unsafe {
-        let helper: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
-        let bitmap = CreateBitmap(w as i32, h as i32, 1, 32, Some(small.pixels.as_ptr().cast()));
-        ensure!(!bitmap.is_invalid(), "Could not prepare a drag image");
-        let drag = SHDRAGIMAGE {
-            sizeDragImage: SIZE {
-                cx: w as i32,
-                cy: h as i32,
-            },
-            ptOffset: POINT {
-                x: w as i32 / 2,
-                y: h as i32 / 2,
-            },
-            hbmpDragImage: bitmap,
-            crColorKey: COLORREF(u32::MAX),
-        };
-        if let Err(e) = helper.InitializeFromBitmap(&drag, data) {
-            let _ = DeleteObject(bitmap.into());
-            return Err(e.into());
-        }
-    }
-    Ok(())
+    Picture { width: w, height: h, pixels: small.pixels, grab: (w as i32 / 2, h as i32 / 2) }
 }

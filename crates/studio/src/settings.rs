@@ -490,6 +490,8 @@ pub static SETTINGS: &[Setting] = &[
         .words("print screen snipping tool prtsc win shift s hotkeys"),
     sw("capture_copy", "Copy to clipboard", "", C, "/capture/copy", true, CAPTURE).words("screenshot"),
     sw("capture_save", "Save screenshots as PNG", "", C, "/capture/save", true, CAPTURE),
+    sw("capture_shelf", "Keep screenshots on the shelf", "In the bar, to drag them where you need them", C, "/capture/shelf", false, CAPTURE)
+        .words("screenshot drag bar dock drop"),
     txt("capture_folder", "Screenshot folder", C, "/capture/folder", r"Pictures\Screenshots", CAPTURE)
         .words("save location path directory"),
     sw("capture_cursor", "Include the pointer", "", C, "/capture/cursor", false, CAPTURE)

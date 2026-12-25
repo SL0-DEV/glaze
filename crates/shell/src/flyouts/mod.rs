@@ -41,6 +41,7 @@ mod quick;
 pub(crate) use launcher::actions::copy_secret;
 pub(crate) use quick::data_image;
 mod settings_pages;
+pub mod shelf;
 mod slider;
 #[cfg(test)]
 mod tests;
@@ -108,6 +109,8 @@ pub enum Kind {
     Weather,
     /// What is used up of the AI subscriptions.
     Limits,
+    /// The files put aside to be dragged out again.
+    Shelf,
     /// A component plugin's panel, by its `bars::plugin_modules::panel_number`.
     Plugin(u16),
 }
@@ -190,6 +193,8 @@ pub enum PanelCommand {
     UnmuteNotificationApp(String),
     /// A plan or a to-do of the shared list.
     Forget(u64),
+    /// Something with one thing on the shelf.
+    Shelf(shelf::Act, u64),
 }
 
 /// A provider's answer, from a lane.
@@ -205,6 +210,12 @@ pub enum Reply {
     Bluetooth(Result<Vec<glaze_bars::flyouts::bluetooth::Device>, String>),
     Vpn(Vec<glaze_bars::flyouts::vpn::Profile>),
     Limits(Vec<glaze_config::limits::Account>),
+    /// Whether a thing on the shelf is still where it was, and its picture.
+    Shelf {
+        id: u64,
+        there: bool,
+        picture: Option<Arc<Image>>,
+    },
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
@@ -257,6 +268,11 @@ pub trait Panel {
     }
     fn double(&mut self, _id: HitId, _cx: &mut Cx) -> Effect {
         Effect::None
+    }
+    /// The files hit `id` stands for, which a drag of it takes to another program, and a picture
+    /// for the pointer.
+    fn carry(&self, _id: HitId) -> Option<(crate::shelf::Carry, Option<Arc<Image>>)> {
+        None
     }
     /// Width in design pixels.
     fn width(&self) -> f32;
@@ -387,6 +403,7 @@ pub struct Lanes {
     mixer: Option<Lane<MixerLane>>,
     wifi: Option<Lane<WifiLane>>,
     devices: Option<Lane<()>>,
+    pictures: Option<Lane<()>>,
     apps: Option<Lane<Builder>>,
     clipboard: Option<Lane<glaze_bars::flyouts::clipboard::ClipboardLane>>,
     /// The default output's volume (quick settings and the mixer), with change notifications.
@@ -455,6 +472,12 @@ impl Lanes {
         Self::run(&mut self.devices, "devices", || (), &self.replies, &self.waker, |()| job());
     }
 
+    /// Files' pictures as Windows shows them.
+    pub fn pictures(&mut self, job: impl FnOnce() -> Reply + Send + 'static) {
+        let start = launcher::start_pictures;
+        Self::run(&mut self.pictures, "pictures", start, &self.replies, &self.waker, |()| job());
+    }
+
     pub fn apps(&mut self, job: impl FnOnce(&mut Builder) -> Reply + Send + 'static) {
         let icons = self.icons.clone();
         let init = move || Builder::new(icons);
@@ -512,6 +535,7 @@ impl Lanes {
         self.mixer = None;
         self.wifi = None;
         self.devices = None;
+        self.pictures = None;
         self.apps = None;
         self.clipboard = None;
         self.audio = None;
@@ -715,6 +739,8 @@ struct Open {
     /// The slider being dragged.
     drag: Option<slider::Drag>,
     swipe: Option<(HitId, glaze_ui::Point)>,
+    /// Where the button went down on something that can be dragged out ([`Panel::carry`]).
+    lift: Option<(HitId, glaze_ui::Point)>,
     /// The hit being activated, in screen px (for `Cx::hit`).
     hit: Rect,
     /// Shown yet, and how often it was drawn: in all, and once its motion had settled.
@@ -855,6 +881,7 @@ impl Flyouts {
                 mixer: None,
                 wifi: None,
                 devices: None,
+                pictures: None,
                 apps: None,
                 clipboard: None,
                 audio: None,
@@ -1453,6 +1480,7 @@ impl Flyouts {
             Kind::Language => Box::new(language::Language::new(cx)),
             Kind::Weather => Box::new(weather::Weather::new(cx)),
             Kind::Limits => Box::new(limits::Limits::new(cx)),
+            Kind::Shelf => Box::new(shelf::Shelf::new(cx)),
             Kind::Launcher => {
                 let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
                 let mut launcher = launcher::Launcher::new(cx, cx.window, room);
@@ -1510,6 +1538,7 @@ impl Flyouts {
             focus: None,
             drag: None,
             swipe: None,
+            lift: None,
             hit: request.anchor,
             shown: false,
             draws: 0,
@@ -1983,14 +2012,15 @@ impl Flyouts {
             return;
         }
         // Windows reports a quick second press as a double click, with no press before it.
-        // Only the tray overflow wants double clicks (an icon's own); elsewhere it is a press,
-        // so a second quick click on a button works as the first did.
+        // Only the tray overflow wants double clicks (an icon's own), and the shelf, which opens
+        // things with them; elsewhere it is a press, so a second quick click on a button works as
+        // the first did.
         let event = &match *event {
             Event::DoubleClick(p, Button::Left)
                 if self
                     .open
                     .as_ref()
-                    .is_some_and(|o| o.kind != Kind::TrayOverflow) =>
+                    .is_some_and(|o| !matches!(o.kind, Kind::TrayOverflow | Kind::Shelf)) =>
             {
                 Event::Press(p, Button::Left)
             }
@@ -1998,6 +2028,9 @@ impl Flyouts {
         };
         match *event {
             Event::Move(p) => {
+                if self.lift(ui, Some(p.at)) {
+                    return;
+                }
                 let hit = self.surface.shown().hit_at(p.at).filter(|h| h.enabled);
                 let id = hit.map(|h| h.id);
                 if let Some(drag) = self.open.as_mut().and_then(|o| o.drag.as_mut()) {
@@ -2031,6 +2064,7 @@ impl Flyouts {
                 }
             }
             Event::Leave => {
+                self.lift(ui, None);
                 if let Some(open) = &mut self.open
                     && open.drag.is_none()
                     && (open.hover.is_some() || open.pressed.is_some())
@@ -2052,6 +2086,7 @@ impl Flyouts {
                     open.pressed = Some(hit.id);
                     open.swipe = (open.kind == Kind::Notifications && hit.role == Role::Button)
                         .then_some((hit.id, p.at));
+                    open.lift = open.panel.carry(hit.id).map(|_| (hit.id, p.at));
                     open.focus = None;
                     open.dirty = true;
                 }
@@ -2077,6 +2112,7 @@ impl Flyouts {
                 let Some(open) = &mut self.open else { return };
                 let pressed = open.pressed.take();
                 let swipe = open.swipe.take();
+                open.lift = None;
                 if swipe.is_some() || open.drag.is_some() {
                     // SAFETY: this thread owns the capture started by a card or slider.
                     let _ = unsafe { ReleaseCapture() };
@@ -2158,6 +2194,7 @@ impl Flyouts {
                 if let Some(open) = &mut self.open {
                     open.pressed = None;
                     open.swipe = None;
+                    open.lift = None;
                     open.dirty = true;
                     if let Some(drag) = open.drag.take() {
                         self.with_panel(ui, bars, |panel, cx| {
@@ -2234,6 +2271,21 @@ impl Flyouts {
             Event::DpiChanged(_) => self.hide(),
             _ => {}
         }
+    }
+
+    /// Starts dragging what the button went down on once the pointer is a few pixels from there,
+    /// or left the panel (`None`). Whether it did.
+    fn lift(&mut self, ui: &mut Ui, at: Option<glaze_ui::Point>) -> bool {
+        let Some(open) = &mut self.open else { return false };
+        let Some((id, from)) = open.lift else { return false };
+        if at.is_some_and(|at| (at.x - from.x).hypot(at.y - from.y) <= 5.0 * open.scale) {
+            return false;
+        }
+        (open.lift, open.pressed, open.hover, open.dirty) = (None, None, None, true);
+        let Some((what, image)) = open.panel.carry(id) else { return false };
+        let picture = shelf::picture(ui, &self.look.theme(), open.scale, image, what.files.len());
+        crate::shelf::carry(what, picture);
+        true
     }
 
     fn sync_field(&mut self, ui: &mut Ui, bars: &mut Bars) {

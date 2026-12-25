@@ -224,6 +224,27 @@ pub static TOOLS: &[Tool] = &[
         input: nothing,
     },
     Tool {
+        name: "shelf_read",
+        title: "Read the shelf",
+        about: "The files the person put aside on the shelf, which they drag into other programs from there.",
+        program: Ctl,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "shelf_change",
+        title: "Change the shelf",
+        about: "Puts files on the shelf, for example ones you made for the person, or takes them off; the files stay where they are. Returns shelf_read.",
+        program: Ctl,
+        effect: Changes,
+        first: "add",
+        input: || object(&[], json!({
+            "add": {"type": "array", "items": text("a full path")},
+            "remove": {"type": "array", "items": {"type": "integer"}, "description": "ids"},
+        })),
+    },
+    Tool {
         name: "ai_limits",
         title: "AI limits",
         about: "How much of the person's Claude, Codex, Cursor and other AI plans is used, when each limit starts over, and whether it runs out sooner.",

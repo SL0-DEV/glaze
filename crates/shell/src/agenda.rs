@@ -1,70 +1,39 @@
 //! The shared list of plans and things to do (`glaze_config::agenda`) as the shell keeps it: read
 //! once, again when its file changed, and with the times at which one of the plans is near.
 
-use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use glaze_config::agenda::{Agenda, Event};
 use glaze_ui::calendar::Date;
 
+use crate::kept::Kept;
 use crate::widgets::time::{epoch_ms, local_epoch};
 
 /// How long before its time a plan shows up by itself, and how long it stays after.
 const AHEAD: i64 = 10 * 60_000;
 const AFTER: i64 = 60_000;
 
-#[derive(Default)]
-struct Kept {
-    agenda: Option<Agenda>,
-    revision: u64,
-}
-
 thread_local! {
-    static KEPT: RefCell<Kept> = RefCell::default();
+    static KEPT: Kept<Agenda> = const { Kept::new("agenda", Agenda::load) };
 }
 
 /// Goes up with every change.
 pub fn revision() -> u64 {
-    KEPT.with_borrow(|kept| kept.revision)
+    KEPT.with(Kept::revision)
 }
 
-/// The list as it was last read. One that can't be read counts as empty, and is not written over.
 pub fn with<T>(read: impl FnOnce(&Agenda) -> T) -> T {
-    KEPT.with_borrow_mut(|kept| {
-        read(kept.agenda.get_or_insert_with(|| {
-            // Tests start with an empty one and keep it in memory.
-            if cfg!(test) {
-                return Agenda::default();
-            }
-            Agenda::load().inspect_err(|e| log::warn!("agenda: {e:#}")).unwrap_or_default()
-        }))
-    })
+    KEPT.with(|kept| kept.with(read))
 }
 
 /// Its file changed.
 pub fn reload() {
-    KEPT.with_borrow_mut(|kept| {
-        kept.agenda = None;
-        kept.revision += 1;
-    });
+    KEPT.with(Kept::reload);
 }
 
 /// Changes it for everyone.
 pub fn change<T>(change: impl FnOnce(&mut Agenda) -> anyhow::Result<T>) -> Result<T, String> {
-    let keep = || {
-        if cfg!(test) {
-            let mut agenda = with(Agenda::clone);
-            let done = change(&mut agenda)?;
-            return Ok((agenda, done));
-        }
-        Agenda::change(change)
-    };
-    let (agenda, done) = keep().map_err(|e: anyhow::Error| format!("{e:#}"))?;
-    KEPT.with_borrow_mut(|kept| {
-        kept.agenda = Some(agenda);
-        kept.revision += 1;
-    });
-    Ok(done)
+    KEPT.with(|kept| kept.change(change, |change| Agenda::change(change)))
 }
 
 /// When `event` starts, in milliseconds since 1970. All day long is no start.

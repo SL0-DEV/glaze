@@ -75,6 +75,7 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Dnd | Module::Awake | Module::Theme => "Turn on or off",
                 Module::Privacy => "Privacy settings",
                 Module::Trash => "Open the Recycle Bin",
+                Module::Shelf => "What is on the shelf",
                 Module::Desktop => "Show desktop",
                 Module::Windows => "Switch to the app",
                 Module::Fold => "Show or hide items",

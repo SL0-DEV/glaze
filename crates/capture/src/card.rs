@@ -32,6 +32,8 @@ pub enum Act {
     Suggest,
     Copy,
     Reveal,
+    /// Keeps the saved file on the shelf.
+    Shelve,
     Delete,
     Drag,
     Pin,
@@ -169,11 +171,10 @@ impl Model for Card {
             }
         }
         if self.saved.is_some() {
-            menu = menu.item(item("Show in folder", Icon::Folder, Act::Reveal)).item(item(
-                "Move to Recycle Bin",
-                Icon::Delete,
-                Act::Delete,
-            ));
+            menu = menu
+                .item(item("Keep on the shelf", Icon::Layers, Act::Shelve))
+                .item(item("Show in folder", Icon::Folder, Act::Reveal))
+                .item(item("Move to Recycle Bin", Icon::Delete, Act::Delete));
         }
         menu = menu.item(item("History", Icon::Clock, Act::History));
         if self.stacked {

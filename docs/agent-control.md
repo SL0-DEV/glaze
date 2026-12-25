@@ -41,6 +41,7 @@ Any other MCP client takes this:
 | Windows | `windows_settings`, `windows_setting_change`, `windows_apps`, `windows_app_change`, `windows_network_usage`, `system_list`, `system_change`, `registry_read`, `events_find`, `devices`, `disks` |
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
 | Plans and to-dos | `agenda_read`, `agenda_change` |
+| The shelf | `shelf_read`, `shelf_change` |
 | What is left of AI plans | `ai_limits` |
 | Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open`, `notes_compare` |
 | Capture | `capture_read` (text and QR codes in a picture file) |

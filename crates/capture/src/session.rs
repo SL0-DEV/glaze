@@ -1044,9 +1044,18 @@ fn keep(image: &Image, config: &CaptureConfig, owner: HWND) -> Kept {
             let folder = folder(config)?;
             let path = files::free_name(&folder, &name(SystemTime::now()), "png")?;
             picture::write(&png, &path)?;
+            if config.shelf
+                && let Err(e) = shelve(&path)
+            {
+                log::warn!("the shelf: {e:#}");
+            }
             Ok(path)
         }),
     }
+}
+
+fn shelve(path: &Path) -> Result<()> {
+    glaze_config::shelf::Shelf::change(|shelf| shelf.add([path.to_owned()])).map(drop)
 }
 
 fn folder(config: &CaptureConfig) -> Result<PathBuf> {
@@ -1080,6 +1089,7 @@ fn perform(act: Act, owner: HWND, image: &Image, saved: Option<&Path>) -> Result
         (Act::History, _) => history().map(|_| None),
         (Act::Copy, _) => picture::copy(owner, image).map(|()| Some("Copied".into())),
         (Act::Reveal, Some(path)) => files::reveal(path).map(|()| None),
+        (Act::Shelve, Some(path)) => shelve(path).map(|()| Some("On the shelf".into())),
         (Act::Delete, Some(path)) => Ok((!files::recycle(owner, &[path.to_owned()])?).then(|| "Kept".into())),
         (Act::Delete, None) => Ok(None),
 
@@ -1093,7 +1103,7 @@ fn perform(act: Act, owner: HWND, image: &Image, saved: Option<&Path>) -> Result
         }
         (Act::Describe, None) => send_picture(image, None, true).map(|()| None),
         (Act::Edit, saved) => send_picture(image, saved, false).map(|()| None),
-        (Act::Reveal, None) => Ok(None),
+        (Act::Reveal | Act::Shelve, None) => Ok(None),
         _ => unreachable!("handled by card"),
     }
 }

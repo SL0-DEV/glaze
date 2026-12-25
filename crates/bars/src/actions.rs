@@ -83,6 +83,8 @@ pub enum Topic {
     /// Whether the PC is kept awake.
     Awake,
     Limits,
+    /// What is on the shelf.
+    Shelf,
 }
 
 impl Topic {
@@ -114,6 +116,7 @@ impl Topic {
             Self::Spectrum => "spectrum",
             Self::Awake => "awake",
             Self::Limits => "limits",
+            Self::Shelf => "shelf",
         }
     }
 
@@ -173,6 +176,7 @@ fn module_topic(module: &ModuleRef) -> Option<Topic> {
         Module::Awake => Some(Topic::Awake),
         Module::Privacy => Some(Topic::Privacy),
         Module::Limits => Some(Topic::Limits),
+        Module::Shelf => Some(Topic::Shelf),
         Module::Keys => Some(Topic::Keys),
         Module::Trash => Some(Topic::Trash),
         Module::Language => Some(Topic::Language),

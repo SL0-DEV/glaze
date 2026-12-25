@@ -439,6 +439,7 @@ serialized command envelope.
 | uptime | Time since the PC started; click opens Task Manager |
 | weather | Temperature and sky from Open-Meteo; click opens the next hours and days |
 | limits | A ring for each AI plan you use (Claude, Codex, Cursor…) that fills up with its most used limit; `show` `both` adds the number, `graph` `level` a small meter. A click opens every limit, when it starts over and whether it runs out sooner at this pace. One notice when a limit passes 90%. See "AI limits" |
+| shelf | Files put aside, with their number; a click opens them. On its own as long as something is on it. See "The shelf" |
 | timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
 | visualizer | Bars that move with whatever is playing |
 | live | One pill for what matters right now: a timer that ran out, a new notification, the volume while it changes, a plan that is about to start, the song with its cover, a running timer. With none of them it is not there. A click on it opens the home panel, one on its picture pauses the song or the timer; a message opens its app, or copies the sign-in code in it; a middle click goes to the next song, the wheel changes the volume. `messages` (`all`, `codes`, `off`) says which notifications it takes; without it, all of them where Windows shows none itself and those with a code otherwise. On a screen that shows it, the volume keys open no panel of their own |
@@ -485,6 +486,28 @@ Options live in `modules.<id>`, for every bar that shows the module:
   }
 }
 ```
+
+### The shelf
+
+Files dropped on a bar or the dock wait on the shelf until they are dragged to where they belong.
+The `shelf` module comes to the end of the top bar (or of the dock) while something is on it, or
+stays where the config lists it. What a drop does depends on what is under it:
+
+| Dropped on | |
+|---|---|
+| the dock, for a program or its shortcut | keeps it in the dock |
+| an app in the dock | the app opens the files; staying on it for half a second brings its window forward, to drop into that |
+| a folder in the dock | moves the files there, or copies them from another drive |
+| the Recycle Bin | recycles them |
+| anywhere else | the shelf |
+
+A click in the panel chooses, a double click opens, and a drag takes the thing, the chosen ones or
+all of them into another program; what was taken leaves the shelf unless the pin is on. The shelf
+remembers where files are and does not copy them (`%APPDATA%\glaze\shelf.json`). Only what never was
+a file, such as a picture or some text dragged out of a browser, is written to
+`%LOCALAPPDATA%\glaze\shelf`, and deleted a week after it left the shelf. Glaze Files, the card of a
+screenshot and `capture.shelf` (every screenshot) put files on it too, and agents use `shelf_read`
+and `shelf_change`.
 
 ### AI limits
 

@@ -371,7 +371,7 @@ pub fn time(app: &App, b: &mut B, c: &mut Col) {
 pub fn capture(app: &App, b: &mut B, c: &mut Col) {
     page_title(app, b, c, "Capture", "");
     group(b, c, "Screenshots", |b, c| {
-        rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_copy", "capture_save"]);
+        rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_copy", "capture_save", "capture_shelf"]);
         crate::ui::anchor(app, "capture_folder", c.view, c.y);
         let s = crate::settings::Setting::get("capture_folder").unwrap();
         let folder = app.get(s.doc, s.path).and_then(Value::as_str);

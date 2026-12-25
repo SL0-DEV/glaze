@@ -4,12 +4,16 @@
 mod config_watch;
 mod control;
 mod cover;
+pub mod data_object;
 pub mod desktop_hit;
 pub mod desktop_view;
 pub mod desktop_wallpaper;
 pub mod display_gpu;
+pub mod drag;
+pub mod dropping;
 mod explorer;
 pub mod file_dialogs;
+pub mod file_work;
 mod fullscreen;
 pub mod health;
 pub mod hold;

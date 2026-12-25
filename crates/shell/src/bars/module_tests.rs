@@ -297,6 +297,26 @@ fn ai_limits_match_their_picture() {
 }
 
 #[test]
+fn the_shelf_counts_what_is_on_it_and_hides_empty_when_asked() {
+    let mut sheet = Sheet::default();
+    let mut model = busy();
+    let quiet = r#"{ "top": { "height": 28, "left": ["shelf", "cpu"], "center": [], "right": ["clock"] }, "modules": { "shelf": { "quiet": true } } }"#;
+    let plain = r#"{ "top": { "height": 28, "left": ["shelf", "cpu"], "center": [], "right": ["clock"] } }"#;
+    for (bar, count, says) in [(plain, 0, "The shelf"), (plain, 1, "One thing"), (plain, 12, "12 things"), (quiet, 0, "")] {
+        model.more.shelf = count;
+        let mut config = parse(bar);
+        config.top.look.style = Some(NativeStyle::Solid);
+        config.top.look.scheme = Some(Scheme::Dark);
+        let frame = top(&config, &model, &tokens(&config), 320);
+        let told = frame.list.hits.iter().any(|h| h.label.starts_with("The shelf") || h.label.contains(" on the shelf"));
+        assert_eq!(told, !says.is_empty());
+        assert!(!told || frame.list.hits.iter().any(|h| h.label.starts_with(says)));
+        sheet.add(frame);
+    }
+    sheet.check("shelf", 320.0, Rgba::new(0.22, 0.22, 0.24, 1.0));
+}
+
+#[test]
 fn dock_marks_match_their_picture() {
     let mut sheet = Sheet::default();
     let mut items = apps();

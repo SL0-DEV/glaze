@@ -123,6 +123,15 @@ pub static MODULES: &[About] = &[
     About { module: Module::Tray, id: "tray", name: "Tray", says: "Icons of apps in the background", ..PLAIN },
     About { module: Module::Desktop, id: "desktop", name: "Show desktop", says: "Clears the windows away and brings them back", ..PLAIN },
     About {
+        module: Module::Shelf,
+        id: "shelf",
+        name: "Shelf",
+        says: "Keeps files you drop on a bar until you drag them out again",
+        fields: &[("count", "How many things are on it")],
+        quiet: "something is on it",
+        ..PLAIN
+    },
+    About {
         module: Module::Trash,
         id: "trash",
         name: "Recycle Bin",

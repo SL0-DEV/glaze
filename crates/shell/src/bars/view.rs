@@ -903,10 +903,10 @@ fn contents(
         return output;
     }
     // The bell and its tooltip should describe the same snapshot.
-    let notif_count = if *builtin == Module::Notifications {
-        crate::integrations::notification_count().or(model.notifications)
-    } else {
-        None
+    let notif_count = match builtin {
+        Module::Notifications => crate::integrations::notification_count().or(model.notifications),
+        Module::Shelf => Some(model.more.shelf),
+        _ => None,
     };
     let icon = |ui: &Ui, images: &mut Images| {
         module_icon(*builtin, model).map_or(Glyph::None, |icon| {
@@ -1231,7 +1231,7 @@ fn contents(
                 }
             }
         }
-        Module::Notifications => {
+        Module::Notifications | Module::Shelf => {
             let glyph = icon(ui, images);
             let count = notif_count
                 .filter(|&n| n > 0)
