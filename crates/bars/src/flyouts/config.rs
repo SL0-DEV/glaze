@@ -188,9 +188,9 @@ pub enum Weekday {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct AudioConfig {
-    /// Let the mixer switch the default output device. This uses `IPolicyConfig`, an
-    /// **undocumented** COM interface (what the Sound settings page uses); without it the mixer
-    /// lists the devices and links to Sound settings.
+    /// No longer asked for: the sound panel always switches the output. Read so that older files
+    /// still load.
+    #[serde(skip_serializing)]
     pub switch_output: bool,
 }
 
@@ -230,7 +230,6 @@ mod tests {
         assert_eq!(config.launcher.pinned, None);
         assert!(!config.tray.host);
         assert!(config.tray.pinned.is_empty());
-        assert!(!config.audio.switch_output);
         let default_json = serde_json::to_value(&config).unwrap();
         assert!(
             default_json["tray"].get("pinned").is_none(),
@@ -253,11 +252,10 @@ mod tests {
         );
         assert_eq!(config.calendar.first_day, Some(Weekday::Sunday));
         assert_eq!(config.calendar.zones[0].label.as_deref(), Some("Studio"));
-        assert!(config.audio.switch_output);
         // The page gets camelCase keys.
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["launcher"]["winKey"], false);
-        assert_eq!(json["audio"]["switchOutput"], true);
+        assert!(json["audio"].get("switchOutput").is_none());
     }
 
     #[test]

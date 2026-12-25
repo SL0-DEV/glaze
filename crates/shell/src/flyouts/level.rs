@@ -185,7 +185,7 @@ impl Level {
         let hit = |p: &glaze_ui::Pointer| shown.surface.shown().hit_at(p.at).map(|h| (h.id, h.rect));
         match event {
             Event::Press(p, Button::Left) | Event::DoubleClick(p, Button::Left) => match hit(p) {
-                Some((SLIDER, rect)) => shown.drag = Some(Drag::start(SLIDER, rect, shown.place.scale, p.at.x)),
+                Some((SLIDER, rect)) => shown.drag = Some(Drag::start(SLIDER, rect, 28.0, shown.place.scale, p.at.x)),
                 Some((MUTE, _)) => *volume = audio.change(None, Some(!volume.muted), None).unwrap_or(*volume),
                 _ => return,
             },

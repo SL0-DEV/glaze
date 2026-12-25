@@ -4,8 +4,8 @@
 //! going or changing volume (`IAudioSessionNotification`, `IAudioSessionEvents`) and the default
 //! device changing (`IMMNotificationClient`) refresh the flyout while it's open.
 //!
-//! Switching the default output uses `IPolicyConfig`, an **undocumented** COM interface (what the
-//! Sound settings page uses), declared here by hand; only with `audio.switchOutput`.
+//! Switching the default output or microphone uses `IPolicyConfig`, an **undocumented** COM
+//! interface (what the Sound settings page uses), declared here by hand.
 
 use std::path::PathBuf;
 
@@ -66,10 +66,11 @@ pub struct Session {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MixerState {
+    /// The outputs.
     pub devices: Vec<Device>,
+    /// The microphones.
+    pub inputs: Vec<Device>,
     pub sessions: Vec<Session>,
-    /// Whether the default output can be switched from here (`audio.switchOutput`).
-    pub switchable: bool,
 }
 
 /// Orders the sessions as the flyout lists them: system sounds first, then playing apps, then
@@ -355,8 +356,8 @@ impl MixerLane {
         }
     }
 
-    pub fn read(&mut self, switchable: bool) -> MixerState {
-        let devices = self.devices();
+    pub fn read(&mut self) -> MixerState {
+        let (devices, inputs) = (self.devices(), self.devices_of(Side::Microphone));
         self.drop_sinks();
         let mut sessions = Vec::new();
         if let Some(manager) = self.manager() {
@@ -383,8 +384,8 @@ impl MixerLane {
         order(&mut sessions);
         MixerState {
             devices,
+            inputs,
             sessions,
-            switchable,
         }
     }
 

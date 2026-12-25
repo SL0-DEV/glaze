@@ -319,6 +319,36 @@ fn designs_made_of_modules_match_their_picture() {
     sheet.check("module-designs", 1280.0, Rgba::new(0.22, 0.24, 0.28, 1.0));
 }
 
+/// The one row, with each thing its live pill can show, and with none of them.
+#[test]
+fn the_row_matches_its_pictures() {
+    let now = Instant::now();
+    let mut volume = busy();
+    volume.volume = Some(providers::audio::Volume { level: 0.51, muted: false });
+    volume.more.heard = Some(now);
+    let mut timer = busy();
+    timer.media = None;
+    timer.more.timer = Some(Timer::start(Duration::from_secs(600), now - Duration::from_millis(150_400)));
+    let mut calm = model();
+    calm.media = None;
+    for (scheme, name, wall) in [
+        (Scheme::Dark, "row", Rgba::new(0.22, 0.24, 0.28, 1.0)),
+        (Scheme::Light, "row-light", Rgba::new(0.72, 0.78, 0.85, 1.0)),
+    ] {
+        let mut sheet = Sheet::default();
+        for model in [&busy(), &volume, &timer, &calm] {
+            let mut config = parse(r#"{ "dock": { "design": "row" } }"#);
+            config.dock.look.scheme = Some(scheme);
+            // The plates without the blur, which is the desktop's own.
+            config.dock.look.style = Some(NativeStyle::Solid);
+            let tokens = look::Tokens::resolve(&config.dock.look, &Appearance::default(), &crate::flyouts::look::fixed_system());
+            let mut ui = Ui::new().unwrap();
+            sheet.add(view::dock(&config, model, &apps(), &tokens, 1.0, (1600, 80), &[], &[], &mut ui, &mut Default::default(), None));
+        }
+        sheet.check(name, 1500.0, wall);
+    }
+}
+
 #[test]
 fn every_icon_a_button_can_name_is_drawn() {
     let drawn: Vec<_> = modules::NAMED.iter().map(|(name, _)| *name).collect();

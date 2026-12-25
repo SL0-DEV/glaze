@@ -9,6 +9,7 @@
 //! the location privacy settings.
 
 use std::ffi::c_void;
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE};
@@ -17,7 +18,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA_PSK,
     DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE, DOT11_AUTH_ALGORITHM,
     L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
+    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
     WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle, WlanConnect, WlanDeleteProfile,
     WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList,
     WlanOpenHandle, WlanRegisterNotification, WlanScan, WlanSetProfile,
@@ -114,6 +115,9 @@ pub struct WifiState {
     pub networks: Vec<Network>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<WifiError>,
+    /// The network whose last [`WifiLane::connect`] Windows gave up on (a wrong password, mostly).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -207,16 +211,22 @@ pub fn profile_xml(
 pub struct WifiLane {
     handle: Option<HANDLE>,
     /// The notification callback's context, freed after unregistering.
-    waker: *mut Waker,
+    heard: *mut Heard,
+}
+
+struct Heard {
+    waker: Waker,
+    /// See [`WifiState::failed`].
+    failed: Mutex<Option<String>>,
 }
 
 // SAFETY: the handle and the context pointer are only used from the lane's thread; the callback
-// only reads the Waker, which is Send.
+// only shares the context, a Waker and a mutex.
 unsafe impl Send for WifiLane {}
 
 impl WifiLane {
     pub fn new(waker: Waker) -> Self {
-        let waker = Box::into_raw(Box::new(waker));
+        let heard = Box::into_raw(Box::new(Heard { waker, failed: Mutex::default() }));
         let mut version = 0;
         let mut handle = HANDLE::default();
         // SAFETY: out-pointers valid for the call; the context outlives the registration.
@@ -227,14 +237,19 @@ impl WifiLane {
                     WLAN_NOTIFICATION_SOURCE_ACM,
                     true,
                     Some(on_wlan),
-                    Some(waker.cast_const().cast()),
+                    Some(heard.cast_const().cast()),
                     None,
                     None,
                 );
                 handle
             })
         };
-        Self { handle, waker }
+        Self { handle, heard }
+    }
+
+    fn failed(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        // SAFETY: the context lives until drop, and is only ever shared.
+        unsafe { &*self.heard }.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The first Wi-Fi interface.
@@ -258,6 +273,7 @@ impl WifiLane {
             return WifiState {
                 networks: Vec::new(),
                 error: Some(WifiError::NoAdapter),
+                failed: None,
             };
         };
         let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
@@ -268,12 +284,14 @@ impl WifiLane {
                 return WifiState {
                     networks: Vec::new(),
                     error: Some(WifiError::Location),
+                    failed: None,
                 };
             }
             if status != ERROR_SUCCESS.0 || list.is_null() {
                 return WifiState {
                     networks: Vec::new(),
                     error: Some(WifiError::Unavailable),
+                    failed: None,
                 };
             }
             let entries = std::slice::from_raw_parts(
@@ -303,6 +321,7 @@ impl WifiLane {
             WifiState {
                 networks: dedupe(networks),
                 error: None,
+                failed: self.failed().clone(),
             }
         }
     }
@@ -350,6 +369,7 @@ impl WifiLane {
             }
             ssid.to_owned()
         };
+        *self.failed() = None;
         let name = HSTRING::from(profile);
         let parameters = WLAN_CONNECTION_PARAMETERS {
             wlanConnectionMode: wlan_connection_mode_profile,
@@ -410,26 +430,29 @@ impl Drop for WifiLane {
                 );
                 WlanCloseHandle(handle, None);
             }
-            drop(Box::from_raw(self.waker));
+            drop(Box::from_raw(self.heard));
         }
     }
 }
 
 unsafe extern "system" fn on_wlan(data: *mut L2_NOTIFICATION_DATA, context: *mut c_void) {
-    // SAFETY: the API passes valid notification data; the context is our Waker.
-    let (code, waker) = unsafe {
-        (
-            (*data).NotificationCode,
-            &*context.cast_const().cast::<Waker>(),
-        )
-    };
+    // SAFETY: the API passes valid notification data; the context is ours.
+    let (data, heard) = unsafe { (&*data, &*context.cast_const().cast::<Heard>()) };
+    let code = data.NotificationCode;
+    if code == wlan_notification_acm_connection_complete.0 as u32 && !data.pData.is_null() {
+        // SAFETY: what this notification carries, which Windows doesn't promise to align.
+        let done = unsafe { data.pData.cast::<WLAN_CONNECTION_NOTIFICATION_DATA>().read_unaligned() };
+        let ssid = &done.dot11Ssid.ucSSID[..done.dot11Ssid.uSSIDLength.min(32) as usize];
+        *heard.failed.lock().unwrap_or_else(PoisonError::into_inner) =
+            (done.wlanReasonCode != 0).then(|| String::from_utf8_lossy(ssid).into_owned());
+    }
     let interesting = [
         wlan_notification_acm_scan_complete.0,
         wlan_notification_acm_connection_complete.0,
         wlan_notification_acm_disconnected.0,
     ];
     if interesting.contains(&(code as i32)) {
-        waker.send(Msg::Flyout(Done::Changed(Watched::Wifi)));
+        heard.waker.send(Msg::Flyout(Done::Changed(Watched::Wifi)));
     }
 }
 

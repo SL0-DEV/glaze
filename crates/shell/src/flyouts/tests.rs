@@ -3,6 +3,7 @@
 //! click coverage of every body and control, placement, and the panels' pure logic.
 
 use glaze_bars::audio::Volume;
+use glaze_bars::flyouts::bluetooth::Device as Paired;
 use glaze_bars::flyouts::clipboard::{Entry as ClipEntry, History as ClipHistory, Kind as ClipKind};
 use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::index::App;
@@ -10,15 +11,19 @@ use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
 use glaze_bars::flyouts::quick::{PowerMode, RadioInfo, RadioKind};
+use glaze_bars::flyouts::vpn::Profile;
 use glaze_bars::flyouts::wifi::{Network, Security, WifiError, WifiState};
 use glaze_bars::style::{Look as BarLook, NativeStyle, Scheme};
 use glaze_bars::system::Battery;
 use glaze_bars::tray_data::TrayItem;
 use glaze_desktop::{Monitor, Rect as Screen};
+use glaze_ui::icons::Icon;
 use glaze_ui::{Kind as SurfaceKind, Point, Role, Surface, TextField, Ui, render};
 use windows::Win32::Foundation::SYSTEMTIME;
 
+use super::bluetooth::Bluetooth;
 use super::calendar::Calendar;
+use super::energy::Energy;
 use super::language::Language;
 use super::ask::Asked;
 use super::launcher::{self, Launcher, Scope};
@@ -133,6 +138,10 @@ fn forecast() -> crate::bars::readings::Weather {
     }
 }
 
+fn no_wifi() -> WifiState {
+    WifiState { networks: vec![], error: Some(WifiError::NoAdapter), failed: None }
+}
+
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
     let quick = controls::State {
         radios: vec![
@@ -160,6 +169,23 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
             Network::new("Neighbour 5G", 28, Security::Wpa3, false, false),
         ],
         error: None,
+        failed: None,
+    };
+    let vpn = |id: &str, name: &str, connected| Profile {
+        id: id.into(),
+        name: name.into(),
+        shared: false,
+        connected,
+        can_change: true,
+    };
+    let paired = |id: &str, icon, connected, battery| Paired {
+        id: id.into(),
+        name: id.into(),
+        icon,
+        connected,
+        battery,
+        sound: icon == Icon::Headphones,
+        container: None,
     };
     let mixer = MixerState {
         devices: vec![
@@ -173,6 +199,10 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                 name: "Headphones".into(),
                 default: false,
             },
+        ],
+        inputs: vec![
+            Device { id: "m".into(), name: "Microphone (USB Audio)".into(), default: true },
+            Device { id: "n".into(), name: "Headset".into(), default: false },
         ],
         sessions: vec![
             Session {
@@ -194,7 +224,6 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                 active: true,
             },
         ],
-        switchable: false,
     };
     let layout = |id: &str, language: &str, layout: &str| Layout {
         id: id.into(),
@@ -263,12 +292,42 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                     progress: Some(0.58),
                     artwork_src: None,
                 }),
-                mixer.devices.clone(),
+                Some("Speakers (Realtek Audio)"),
             )),
         ),
         (
             "wifi",
-            Box::new(Wifi::with(wifi, Some(true), Some("Café Libre"))),
+            Box::new(Wifi::with(wifi.clone(), Some(true), Some("Café Libre"))),
+        ),
+        (
+            "wifi-password",
+            Box::new(Wifi::with(wifi, Some(true), None).asking("Neighbour 5G", None)),
+        ),
+        (
+            "network",
+            Box::new(
+                Wifi::with(no_wifi(), None, None)
+                    .wired("Home", vec![vpn("a", "Office", true), vpn("b", "Travel", false)]),
+            ),
+        ),
+        (
+            "bluetooth",
+            Box::new(Bluetooth::with(
+                Some(true),
+                vec![
+                    paired("Studio Headphones", Icon::Headphones, true, Some(80)),
+                    paired("Travel Buds", Icon::Headphones, false, None),
+                    paired("Keyboard", Icon::Keyboard, true, None),
+                ],
+            )),
+        ),
+        (
+            "energy",
+            Box::new(Energy::with(
+                PowerMode::Balanced,
+                Some(Battery { percent: 64, charging: false }),
+                Some(std::time::Duration::from_secs(200 * 60)),
+            )),
         ),
         (
             "mixer",
@@ -397,23 +456,24 @@ fn pressing_the_painted_slider_edge_keeps_the_value_at_each_scale() {
             assert_eq!(hits.len(), if name == "quick" { 2 } else { 3 });
             for hit in hits {
                 let expected = panel.slider_current(hit.id).unwrap();
+                let cap = panel.slider_cap(hit.id);
                 // Per-app controls are inside the scroll viewport's clip.
                 let ops = list.ops.iter().flat_map(|op| match op {
                     glaze_ui::Op::Clipped { ops, .. } => ops.as_ref(),
                     _ => std::slice::from_ref(op),
                 });
                 let edge = ops.filter_map(|op| {
-                    let glaze_ui::Op::Fill { rect, .. } = op else { return None };
-                    ((rect.left - hit.rect.left).abs() < 0.01 && rect.top >= hit.rect.top
+                    let glaze_ui::Op::Fill { rect, color, .. } = op else { return None };
+                    (color.a > 0.0 && (rect.left - hit.rect.left).abs() < 0.01 && rect.top >= hit.rect.top
                         && rect.bottom <= hit.rect.bottom && rect.width() > 0.0)
                         .then_some(rect.right)
                 }).min_by(f32::total_cmp).unwrap_or_else(|| panic!("missing fill for {name} {:?}", hit.rect));
-                let drag = super::slider::Drag::start(hit.id, hit.rect, scale, edge);
+                let drag = super::slider::Drag::start(hit.id, hit.rect, cap, scale, edge);
                 assert!((drag.value - expected).abs() < 0.001,
                     "{name} at {scale}x, {} became {}", hit.label, drag.value);
                 let mut clipped = hit.rect;
                 clipped.top = clipped.bottom - 4.0;
-                assert_eq!(super::slider::Drag::start(hit.id, clipped, scale, edge).value, drag.value);
+                assert_eq!(super::slider::Drag::start(hit.id, clipped, cap, scale, edge).value, drag.value);
             }
         }
     }
@@ -527,7 +587,7 @@ fn small_panels_match_their_golden_images() {
         let mut samples = super::level::samples(&mut ui.text, look);
         samples.extend(super::toasts::samples(&mut ui.text, look));
         for (name, list, size) in samples {
-            let list = super::on_body(list, size, look, 1.0, false);
+            let list = super::on_body(list, size, look, &look.theme(), 1.0, false);
             let image = render(&mut ui, &list, size.0, size.1).unwrap();
             glaze_ui::golden::check(&image, &golden.join(format!("{name}{suffix}.png"))).unwrap();
         }
@@ -569,7 +629,7 @@ fn hover_and_focus_redraw_only_the_control_they_touch() {
     let tile = rest
         .hits
         .iter()
-        .find(|h| h.label.as_ref() == "Bluetooth")
+        .find(|h| h.label.starts_with("Bluetooth,"))
         .unwrap()
         .clone();
     let (hovered, _) = build(
@@ -723,17 +783,18 @@ fn launcher_opening_uses_snappy_pop_rise_and_integer_aligned_bounds() {
 #[test]
 fn explicit_rounding_keeps_quick_tiles_round_and_chevrons_independently_clickable() {
     let mut ui = Ui::new().unwrap();
-    let quick = Quick::with(controls::State::default(), None, None, None);
+    let wifi = RadioInfo { kind: RadioKind::Wifi, name: "Wi-Fi".into(), on: true };
+    let quick = Quick::with(controls::State { radios: vec![wifi], ..Default::default() }, None, None, None);
     let mut settings = glaze_config::Look::default();
     for corners in [None, Some(0.0), Some(8.0), Some(24.0)] {
         let mut look = Look::default();
         settings.shape.corners = corners;
         look.apply_settings(&settings, &ui.text);
         let radius = look.theme().radius.card;
-        let outer = corners.unwrap_or(glaze_ui::WINDOW_CORNER_RADIUS);
+        let outer = corners.unwrap_or(26.0);
         assert_eq!(radius > 0.0, outer > 0.0);
         assert_eq!(look.theme().radius.surface, outer);
-        assert_eq!(look.menu_tokens().radius, outer);
+        assert_eq!(look.menu_tokens().radius, corners.unwrap_or(glaze_ui::WINDOW_CORNER_RADIUS));
         let (glass, _) = build(&quick, &mut ui.text, &look, 1.5, 900.0, (None, None, None), true);
         assert!(matches!(&glass.ops[0],
             glaze_ui::Op::Fill { radius, color, .. } | glaze_ui::Op::Continuous { radius, color, .. }
@@ -744,9 +805,9 @@ fn explicit_rounding_keeps_quick_tiles_round_and_chevrons_independently_clickabl
             glaze_ui::Op::Fill { radius, .. } | glaze_ui::Op::Continuous { radius, .. }
                 if *radius == outer
         ));
-        let wifi = list.hits.iter().find(|h| &*h.label == "Wi-Fi").unwrap();
-        let more = list.hits.iter().find(|h| &*h.label == "Wi-Fi settings").unwrap();
-        assert!(!wifi.enabled && more.actionable);
+        let wifi = list.hits.iter().find(|h| &*h.label == "Wi-Fi, Home").unwrap();
+        let more = list.hits.iter().find(|h| &*h.label == "More about Wi-Fi").unwrap();
+        assert!(wifi.actionable && more.actionable);
         let at = Point::new(more.rect.left + 1.0, more.rect.top + 5.0);
         assert_eq!(list.hit_at(at).unwrap().id, more.id);
         assert!(list.ops.iter().any(|op| matches!(op,
@@ -859,10 +920,10 @@ fn notifications_group_by_app_newest_first_and_say_how_old_they_are() {
 }
 
 #[test]
-fn wifi_sends_passwords_to_windows_and_shows_signal_in_four_steps() {
+fn wifi_asks_for_passwords_itself_and_shows_signal_in_four_steps() {
     assert_eq!(
         wifi::join(&Network::new("a", 50, Security::Wpa2, false, false)),
-        Join::Prompt
+        Join::Password
     );
     assert_eq!(
         wifi::join(&Network::new("a", 50, Security::Wpa2, false, true)),
@@ -985,10 +1046,7 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
         (
             "wifi-no-adapter",
             Box::new(Wifi::with(
-                WifiState {
-                    networks: vec![],
-                    error: Some(WifiError::NoAdapter),
-                },
+                no_wifi(),
                 None,
                 None,
             )),
@@ -999,6 +1057,7 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
                 WifiState {
                     networks: vec![],
                     error: Some(WifiError::Location),
+                    failed: None,
                 },
                 Some(true),
                 None,
@@ -1010,6 +1069,7 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
                 WifiState {
                     networks: vec![Network::new(long, 85, Security::Enterprise, true, true)],
                     error: None,
+                    failed: None,
                 },
                 Some(true),
                 None,
@@ -1020,8 +1080,8 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
             Box::new(Mixer::with(
                 MixerState {
                     devices: vec![],
+                    inputs: vec![],
                     sessions: vec![],
-                    switchable: false,
                 },
                 None,
             )),

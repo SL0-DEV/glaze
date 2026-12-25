@@ -5,6 +5,7 @@ pub mod jump_menu;
 pub(crate) mod icons;
 pub(crate) mod look;
 mod lift;
+mod live;
 mod maximized;
 #[cfg(test)]
 mod module_tests;
@@ -31,7 +32,7 @@ use anyhow::Result;
 use bar::Bar;
 use glaze_bars::{
     self as providers, BarsConfig, Module, ModuleRef, TaskbarMode,
-    actions::{BarKind, Button as TrayButton, Direction, MediaAction, PowerAction},
+    actions::{BarKind, bar_modules, Button as TrayButton, Direction, MediaAction, PowerAction},
     config::{self, Action, AppClick, AppMiddle, BuiltinAction, Clicks, Extra, Filled, Pinned, Trigger},
     events::{self, Broadcast},
     style::Family,
@@ -49,6 +50,7 @@ use glaze_ui::{
 };
 pub use modules::NAMED as BUTTON_ICONS;
 pub use services::OpenWindow;
+use live::Live;
 use services::Services;
 use std::{
     collections::BTreeMap,
@@ -646,6 +648,19 @@ impl Bars {
             .min()
             .filter(|top| *top > monitor.rect.y + monitor.rect.height / 2)
     }
+    /// Whether a live pill on `monitor` is there to say what changed.
+    pub fn has_live(&self, monitor: &Monitor) -> bool {
+        self.bars.iter().any(|b| {
+            b.monitor.device == monitor.device
+                && b.shows_content()
+                && bar_modules(b.kind, &b.config).any(|m| *m == ModuleRef::Builtin(Module::Live))
+        })
+    }
+    /// A volume key was pressed: the live pill shows where it stands.
+    pub fn hear(&mut self) {
+        self.services.hear();
+        self.dirty();
+    }
     pub fn external_foreground(&self) -> isize {
         self.services.model.foreground.unwrap_or(0)
     }
@@ -864,6 +879,7 @@ impl Bars {
         self.hover_tick(ui, now);
         at = tick_spent("hover", at);
         let changes = self.services.tick(now);
+        self.services.read_cover(ui);
         let loaded = self.images.collect();
         if loaded { self.dirty(); }
         if let Some(full) = self.trash_read.as_ref().and_then(services::Latest::take)
@@ -2298,8 +2314,7 @@ impl Bars {
             (Module::Microphone, Trigger::Left | Trigger::Middle) => sources.change_microphone(None, true),
             (Module::Microphone, _) if step != 0 => sources.change_microphone(Some(0.04 * step as f32), false),
             (Module::Brightness, _) if step != 0 => sources.brighten(5 * step, model),
-            (Module::Bluetooth, Trigger::Left) => sources.toggle_bluetooth(model),
-            (Module::Bluetooth, Trigger::Middle) => system::open("ms-settings:bluetooth".into()),
+            (Module::Bluetooth, Trigger::Middle) => sources.toggle_bluetooth(model),
             (Module::Dnd, Trigger::Left) => sources.toggle_dnd(model),
             (Module::Awake, Trigger::Left) => model.awake = crate::awake::toggle(),
             (Module::Theme, Trigger::Left) => self.switch_theme(),
@@ -2307,6 +2322,7 @@ impl Bars {
                 let camera = model.in_use.iter().any(|u| u.camera);
                 system::open(if camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }.into());
             }
+            (Module::Live, _) => return self.live_click(ui, index, input, point),
             (Module::Visualizer, Trigger::Left) => self.services.media.control(MediaAction::Toggle),
             (Module::Visualizer, _) if step != 0 => {
                 self.services.media.control(if step > 0 { MediaAction::Previous } else { MediaAction::Next });
@@ -2315,6 +2331,22 @@ impl Bars {
             (Module::Trash, Trigger::Right) => self.trash_menu(ui, index, point, false),
             (Module::Desktop, Trigger::Left) => system::show_desktop(),
             (Module::Fold, Trigger::Left) => self.bars[index].toggle_fold(),
+            _ => return false,
+        }
+        self.dirty();
+        true
+    }
+
+    /// The live pill answers for what it shows: the volume's own click opens the mixer. The wheel
+    /// always changes the volume.
+    fn live_click(&mut self, ui: &mut Ui, index: usize, input: Trigger, point: (i32, i32)) -> bool {
+        let shown = Live::now(&self.services.model);
+        match (shown, input) {
+            (Some(Live::Timer { .. }), Trigger::Left | Trigger::Right) => {
+                return self.module_click(ui, index, Module::Timer, input, point);
+            }
+            (Some(Live::Song { .. }), Trigger::Left) => self.services.media.control(MediaAction::Toggle),
+            (Some(Live::Song { .. }), Trigger::Middle) => self.services.media.control(MediaAction::Next),
             _ => return false,
         }
         self.dirty();
@@ -2449,12 +2481,17 @@ impl Bars {
                     }),
                     (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
-                    (Module::Volume, Trigger::Left) => Some(if grouped {
+                    (Module::Volume | Module::Live, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {
                         flyouts::Kind::Mixer
                     }),
-                    (Module::Battery, Trigger::Left) if grouped => Some(flyouts::Kind::Quick),
+                    (Module::Battery, Trigger::Left) => Some(if grouped {
+                        flyouts::Kind::Quick
+                    } else {
+                        flyouts::Kind::Energy
+                    }),
+                    (Module::Bluetooth, Trigger::Left) => Some(flyouts::Kind::Bluetooth),
                     (Module::Power, Trigger::Left) => Some(flyouts::Kind::Power),
                     (Module::Language, Trigger::Left) => Some(flyouts::Kind::Language),
                     _ => None,
@@ -2469,9 +2506,6 @@ impl Bars {
                     (Module::Network | Module::NetworkSpeed, Trigger::Middle) => {
                         system::open("ms-settings:network".into())
                     }
-                    (Module::Battery, Trigger::Left) => {
-                        system::open("ms-settings:batterysaver".into())
-                    }
                     (Module::Media, Trigger::Left) => {
                         self.services.media.control(MediaAction::Toggle)
                     }
@@ -2485,8 +2519,8 @@ impl Bars {
                         self.services.media.control(MediaAction::Next)
                     }
                     (Module::Volume, Trigger::Middle) => self.volume(None, true),
-                    (Module::Volume, Trigger::WheelUp) => self.volume(Some(0.04), false),
-                    (Module::Volume, Trigger::WheelDown) => self.volume(Some(-0.04), false),
+                    (Module::Volume | Module::Live, Trigger::WheelUp) => self.volume(Some(0.04), false),
+                    (Module::Volume | Module::Live, Trigger::WheelDown) => self.volume(Some(-0.04), false),
                     _ => {}
                 }
             }
@@ -3109,7 +3143,7 @@ impl Bars {
                 .iter()
                 .filter(|b| b.shows_content())
                 .filter(|_| !self.game_active)
-                .flat_map(|b| glaze_bars::actions::bar_modules(b.kind, &b.config)),
+                .flat_map(|b| bar_modules(b.kind, &b.config)),
             self.bars
                 .iter()
                 .any(|b| !self.game_active && b.shows_content() && b.kind == BarKind::Dock),

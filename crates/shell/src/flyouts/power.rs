@@ -56,7 +56,7 @@ impl Panel for Power {
     }
 
     fn view(&self, kit: &mut Kit) {
-        let asking = self.asking;
+        let (asking, back) = (self.asking, kit.back);
         kit.frame(|f, area| {
             let c = f.theme.color;
             if let Some(i) = asking {
@@ -107,7 +107,7 @@ impl Panel for Power {
                 return area.top + column.used();
             }
             let mut column = Stack::column(area, f.px(8.0));
-            header(f, &mut column, "Power", &[]);
+            header(f, &mut column, "Power", back, &[]);
             let row_h = f.px(f.theme.metrics.row_single);
             let sep_h = f.px(9.0);
             let content = ACTIONS.len() as f32 * row_h + sep_h;

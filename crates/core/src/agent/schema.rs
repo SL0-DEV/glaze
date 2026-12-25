@@ -434,7 +434,6 @@ fn doc_schema(doc: DocId) -> Value {
                 "/launcher": { "type": "object", "fields": ["winKey", "layout", "files", "pinned"] },
                 "/tray": { "type": "object", "fields": ["host", "pinned"] },
                 "/calendar": { "type": "object", "fields": ["zones (max 4)", "firstDay ('monday'|'sunday'|'saturday')"] },
-                "/audio": { "type": "object", "fields": ["switchOutput"] },
                 "/overrides/<monitor_key>": {
                     "type": "partial_bars_object",
                     "monitor_keys": "'primary', 'secondary', or device name like 'DISPLAY2'",

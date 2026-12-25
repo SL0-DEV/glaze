@@ -17,11 +17,12 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    pub fn start(id: HitId, rect: Rect, scale: f32, x: f32) -> Self {
-        // Frame::slider with an icon reserves the first capsule for the glyph.
+    /// `cap`: `Panel::slider_cap`.
+    pub fn start(id: HitId, rect: Rect, cap: f32, scale: f32, x: f32) -> Self {
+        // A slider with an icon reserves the first capsule for the glyph.
         // Match the moving edge of the fill, not the full accessibility hit box.
         // Scrolling can clip the hit vertically without changing the painted track.
-        let cap = (28.0 * scale).round().min(rect.width() / 2.0);
+        let cap = (cap * scale).round().min(rect.width() / 2.0);
         let mut drag = Self {
             id,
             left: rect.left + cap,
@@ -109,7 +110,7 @@ mod tests {
     fn hit_tracks_the_painted_edge_and_clamps_when_captured_outside() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let rect = Rect::new(31.0, 5.0, 228.0 * scale, 32.0 * scale);
-            let mut drag = Drag::start(1, rect, scale, rect.left + 128.0 * scale);
+            let mut drag = Drag::start(1, rect, 28.0, scale, rect.left + 128.0 * scale);
             assert_eq!(drag.value, 0.5);
             drag.update(rect.left - 100.0);
             assert_eq!(drag.value, 0.0);

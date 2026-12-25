@@ -290,6 +290,14 @@ pub static MODULES: &[About] = &[
         ..PLAIN
     },
     About {
+        module: Module::Live,
+        id: "live",
+        name: "Live pill",
+        says: "The volume while it changes, the song with its cover, or the timer",
+        section: Section::Sound,
+        ..PLAIN
+    },
+    About {
         module: Module::Visualizer,
         id: "visualizer",
         name: "Sound bars",
@@ -412,7 +420,8 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
     parts(template, values).into_iter().map(|(text, _)| text).collect()
 }
 
-/// [`fill`] in pieces: the typed text, and the values (`true`).
+/// [`fill`] in pieces: the typed text, and the values (`true`). A `{name:quiet}` counts as text:
+/// it stands beside the value that matters.
 pub fn parts(template: &str, values: &[(&str, String)]) -> Vec<(String, bool)> {
     let mut parts = Vec::new();
     let mut text = String::new();
@@ -421,15 +430,17 @@ pub fn parts(template: &str, values: &[(&str, String)]) -> Vec<(String, bool)> {
         text.push_str(&rest[..open]);
         let after = &rest[open + 1..];
         let value = after.find('}').and_then(|close| {
-            let (_, value) = values.iter().find(|(name, _)| *name == &after[..close])?;
-            Some((close, value))
+            let name = &after[..close];
+            let (name, loud) = name.strip_suffix(":quiet").map_or((name, true), |name| (name, false));
+            let (_, value) = values.iter().find(|(known, _)| *known == name)?;
+            Some((close, value, loud))
         });
         match value {
-            Some((close, value)) => {
+            Some((close, value, loud)) => {
                 if !text.is_empty() {
                     parts.push((std::mem::take(&mut text), false));
                 }
-                parts.push((value.clone(), true));
+                parts.push((value.clone(), loud));
                 rest = &after[close + 1..];
             }
             None => {
@@ -467,6 +478,8 @@ mod tests {
     fn templates_fill_known_names_and_keep_the_rest() {
         let values = [("percent", "42%".to_owned()), ("free", "8 GB".to_owned())];
         assert_eq!(fill("CPU {percent} · {free}", &values), "CPU 42% · 8 GB");
+        let quiet = parts("{percent} {free:quiet}", &values);
+        assert_eq!(quiet.iter().map(|(text, loud)| (text.as_str(), *loud)).collect::<Vec<_>>(), [("42%", true), (" ", false), ("8 GB", false)]);
         assert_eq!(fill("{nope} {percent}{", &values), "{nope} 42%{");
         assert_eq!(fill("plain", &values), "plain");
         assert_eq!(parts("CPU {percent}", &values), [("CPU ".to_owned(), false), ("42%".to_owned(), true)]);

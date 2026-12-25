@@ -69,7 +69,7 @@ impl Panel for Language {
             let c = f.theme.color;
             let gap = f.px(8.0);
             let mut column = Stack::column(area, gap);
-            header(f, &mut column, "Keyboard", &[]);
+            header(f, &mut column, "Keyboard", false, &[]);
             self.filter.view(f, &mut column, CLEAR_FILTER);
 
             let footer_h = f.px(9.0) + f.px(f.theme.metrics.row_single) + gap;

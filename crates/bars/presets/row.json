@@ -1,0 +1,1 @@
+{ "top": { "design": "minimal", "enabled": false }, "dock": { "design": "row", "enabled": true, "monitors": "all" } }

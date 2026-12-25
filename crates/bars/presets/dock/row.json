@@ -1,0 +1,71 @@
+{
+  "style": "floating",
+  "islands": true,
+  "size": 26,
+  "margin": 8,
+  "padding": 7,
+  "spacing": 8,
+  "indicator": "pill",
+  "left": [
+    "cpu",
+    "|",
+    "memory",
+    "|",
+    "weather",
+    "network",
+    "volume",
+    "battery",
+    "clock",
+    "|",
+    "live",
+    "|",
+    "start"
+  ],
+  "right": [
+    "tray",
+    "quick",
+    "notifications",
+    "|",
+    "disk"
+  ],
+  "clock": {
+    "format": "ddd d  HH:mm"
+  },
+  "modules": {
+    "cpu": {
+      "graph": "line"
+    },
+    "memory": {
+      "graph": "ring",
+      "format": "{percent}  {used:quiet}"
+    },
+    "disk": {
+      "graph": "ring",
+      "format": "{free}  free"
+    }
+  },
+  "look": {
+    "background": {
+      "type": "blur"
+    },
+    "tint": 0.4,
+    "radius": 22,
+    "font": {
+      "size": 13,
+      "weight": 500
+    },
+    "indicator": {
+      "active": "accent"
+    }
+  },
+  "animation": {
+    "duration": 320,
+    "curve": "spring",
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "pop"
+    }
+  }
+}

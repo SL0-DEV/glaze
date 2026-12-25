@@ -644,7 +644,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "windows_settings",
         title: "Find Windows settings",
-        about: "Settings of Windows itself (mouse, power, privacy, VPN, sound output per app, security…) with their ids, values now and what each takes. `settings_find` has Glaze's own.",
+        about: "Settings of Windows itself (mouse, power, privacy, VPN, sound, Bluetooth, security…) with their ids, values now and what each takes. `settings_find` has Glaze's own.",
         program: Program::Settings,
         effect: Reads,
         first: "query",

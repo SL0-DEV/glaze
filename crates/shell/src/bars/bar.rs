@@ -94,6 +94,8 @@ pub struct Bar {
     pub band: DesktopRect,
     pub edge_surface: Option<Surface>,
     slide: Value,
+    /// Where along the dock, from its middle, the pointer was when it called it.
+    called_at: Option<f32>,
     /// How evenly the running slide is drawn, for the log.
     pace: Option<Pace>,
     /// Other programs' small floating bars, clear of a hiding dock while it shows.
@@ -127,6 +129,8 @@ pub struct Bar {
     jelly: Option<Jiggle>,
     switch: Option<motion::Transition>,
     animations: HashMap<String, (Instant, bool)>,
+    /// A split dock's islands on their way to a new place or size: how far each end still is.
+    glides: HashMap<String, (Value, Value)>,
     /// The floating dock's sprites (DWM places and scales its icons); none for other bars and
     /// styles, or when DirectComposition is unavailable.
     sprites: Option<super::sprites::Sprites>,
@@ -249,6 +253,7 @@ impl Bar {
                 size: (1, 1),
                 rest: vec![],
                 slots: vec![],
+                islands: vec![],
             },
             items: vec![],
             hover: None,
@@ -272,6 +277,7 @@ impl Bar {
             band,
             edge_surface,
             slide,
+            called_at: None,
             pace: None,
             lifted: None,
             presentation,
@@ -302,6 +308,7 @@ impl Bar {
             jelly: None,
             switch: None,
             animations: HashMap::new(),
+            glides: HashMap::new(),
             sprites: None,
             sprites_failed: false,
         };
@@ -755,6 +762,16 @@ impl Bar {
             };
             self.lifted = Some(super::lift::Lifted::clear(dock, edge, self.monitor.rect));
         }
+        if self.slide.value >= 0.999 {
+            let mut at = windows::Win32::Foundation::POINT::default();
+            // SAFETY: writes the point.
+            let known = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) }.is_ok();
+            let (x, y) = (at.x - self.band.x, at.y - self.band.y);
+            self.called_at = known.then(|| match self.horizontal() {
+                true => (x - self.band.width / 2) as f32,
+                false => (y - self.band.height / 2) as f32,
+            });
+        }
         self.slide.target(0.0, self.animate, now);
         self.hide_at = Some(now + Duration::from_secs(1));
         self.dirty = true;
@@ -922,6 +939,72 @@ impl Bar {
         let changed = next != self.zoom;
         self.zoom = next;
         changed
+    }
+
+    /// Sends every island whose place changed since the last frame to it from where it stands; one
+    /// that is new grows out of the gap between its neighbours. Whether one has to go.
+    fn glide(&mut self, next: &[view::Island], now: Instant) -> bool {
+        let old = std::mem::take(&mut self.frame.islands);
+        let timing = self.slide.settings;
+        if old.is_empty() || !timing.enabled || self.presentation_dirty || !self.shows_content() {
+            self.glides.clear();
+            self.tokens.glide.clear();
+            return false;
+        }
+        let stood = |key: &str| {
+            let island = old.iter().find(|island| island.key == key)?;
+            let (from, to) = self.tokens.glide.get(key).copied().unwrap_or_default();
+            Some((island.from + from, island.to + to))
+        };
+        let mut order: Vec<_> = next.iter().collect();
+        order.sort_by(|a, b| a.from.total_cmp(&b.from));
+        let mut going = Vec::new();
+        for (i, island) in order.iter().enumerate() {
+            let rested = old.iter().find(|o| o.key == island.key);
+            // Rounding moves everything by half a pixel now and then.
+            if rested.is_some_and(|o| (o.from - island.from).abs() <= 1.0 && (o.to - island.to).abs() <= 1.0) {
+                continue;
+            }
+            let (from, to) = stood(&island.key).unwrap_or_else(|| {
+                let before = order[..i].iter().rev().find_map(|o| stood(&o.key)).map(|(_, to)| to);
+                let after = order[i + 1..].iter().find_map(|o| stood(&o.key)).map(|(from, _)| from);
+                let at = match (before, after) {
+                    (Some(before), Some(after)) => (before + after) / 2.0,
+                    (Some(end), None) | (None, Some(end)) => end,
+                    _ => (island.from + island.to) / 2.0,
+                };
+                (at, at)
+            });
+            going.push((island.key.clone(), (from - island.from, to - island.to)));
+        }
+        let gone = |key: &String| !next.iter().any(|island| island.key == *key);
+        self.glides.retain(|key, _| !gone(key));
+        self.tokens.glide.retain(|key, _| !gone(key));
+        let away = |by: f32| {
+            let mut value = Value::new(by);
+            value.settings = timing;
+            value.target(0.0, true, now);
+            value
+        };
+        let any = !going.is_empty();
+        for (key, by) in going {
+            self.glides.insert(key.clone(), (away(by.0), away(by.1)));
+            self.tokens.glide.insert(key, by);
+        }
+        any
+    }
+
+    fn step_glides(&mut self, now: Instant) {
+        let glide = &mut self.tokens.glide;
+        self.glides.retain(|key, (from, to)| {
+            let moving = from.step(now) | to.step(now);
+            if moving {
+                glide.insert(key.clone(), (from.value, to.value));
+            } else {
+                glide.remove(key);
+            }
+            moving
+        });
     }
 
     /// Tracks only entered items. Settlement removes resting entries and disarms the ticker.
@@ -1116,7 +1199,9 @@ impl Bar {
             })
             .collect();
         moving |= !self.animations.is_empty();
-        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation || activation_changed || jiggling;
+        let gliding = !self.glides.is_empty();
+        self.step_glides(now);
+        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation || activation_changed || jiggling || gliding;
         let timing = Instant::now();
         if rebuilt {
             self.reveal_snapshots.clear();
@@ -1127,12 +1212,12 @@ impl Bar {
                 focus: self.focus,
                 focus_visible: self.focus.is_some(),
             };
-            let mut frame = if self.kind == BarKind::Top {
+            let mut draw = |bar: &Self| if bar.kind == BarKind::Top {
                 view::top(
-                    self.band.width as u32,
-                    &self.config,
+                    bar.band.width as u32,
+                    &bar.config,
                     model,
-                    &self.tokens,
+                    &bar.tokens,
                     scale,
                     ui,
                     images,
@@ -1140,20 +1225,26 @@ impl Bar {
                 )
             } else {
                 view::dock_with_drag(
-                    &self.config,
+                    &bar.config,
                     model,
-                    &self.items,
-                    &self.tokens,
+                    &bar.items,
+                    &bar.tokens,
                     scale,
-                    (self.band.width as u32, self.band.height as u32),
-                    &self.zoom,
+                    (bar.band.width as u32, bar.band.height as u32),
+                    &bar.zoom,
                     &hops,
                     ui,
                     images,
                     Some(&hot),
-                    self.dock_drag.as_ref(),
+                    bar.dock_drag.as_ref(),
                 )
             };
+            let mut frame = draw(self);
+            // Islands that got another place or size go there from where they are.
+            if self.glide(&frame.islands, now) {
+                frame = draw(self);
+            }
+            moving |= !self.glides.is_empty();
             let (margin, grow) = self.float();
             if margin > 0 {
                 frame.reach_edge(edge(self.kind, &self.config), margin as f32, grow as f32);
@@ -1328,6 +1419,7 @@ impl Bar {
                 self.reveal_snapshots[i] = None;
             }
             self.offsets.push(offset);
+            let lag = if split && native { self.lag(body) } else { (0, 0) };
             let glass = material
                 .filter(|_| native || self.covered(body))
                 .map(|material| Glass {
@@ -1356,7 +1448,7 @@ impl Bar {
             );
             if surface.present_sparse(
                 ui,
-                (origin.0 + offset.x as i32, origin.1 + offset.y as i32),
+                (origin.0 + offset.x as i32 + lag.0, origin.1 + offset.y as i32 + lag.1),
                 size,
                 list,
             )? {
@@ -1487,18 +1579,37 @@ impl Bar {
                 Edge::Right => x += outset,
             }
         }
-        let slide = if self.presentation == Reveal::Slide {
-            self.slide.value
-        } else {
-            0.0
-        };
-        match e {
-            Edge::Top => y -= ((h + margin) as f32 * slide).round() as i32,
-            Edge::Bottom => y += ((h + margin) as f32 * slide).round() as i32,
-            Edge::Left => x -= ((w + margin) as f32 * slide).round() as i32,
-            Edge::Right => x += ((w + margin) as f32 * slide).round() as i32,
+        let (dx, dy) = if self.presentation == Reveal::Slide { self.slid(self.slide.value) } else { (0, 0) };
+        (x + dx, y + dy)
+    }
+
+    /// How far a bar `part` of the way out of the screen is from its place.
+    fn slid(&self, part: f32) -> (i32, i32) {
+        let (margin, grow) = self.float();
+        let by = |size: u32| ((size as i32 + margin - grow) as f32 * part).round() as i32;
+        match edge(self.kind, &self.config) {
+            Edge::Top => (0, -by(self.frame.size.1)),
+            Edge::Bottom => (0, by(self.frame.size.1)),
+            Edge::Left => (-by(self.frame.size.0), 0),
+            Edge::Right => (by(self.frame.size.0), 0),
         }
-        (x, y)
+    }
+
+    /// How much further out the island at `body` is than the dock while that slides: the ones by
+    /// the pointer come first and go last.
+    fn lag(&self, body: Rect) -> (i32, i32) {
+        let slide = self.slide.value;
+        let Some(called) = self.called_at.filter(|_| self.presentation == Reveal::Slide && slide > 0.0 && slide < 1.0) else {
+            return (0, 0);
+        };
+        let (at, length) = if self.horizontal() {
+            ((body.left + body.right) / 2.0, self.frame.size.0 as f32)
+        } else {
+            ((body.top + body.bottom) / 2.0, self.frame.size.1 as f32)
+        };
+        let far = ((at - length / 2.0 - called).abs() / (length / 2.0).max(1.0)).min(1.0);
+        let (now, late) = (self.slid(slide), self.slid(slide.powf(1.0 / (1.0 + 0.9 * far))));
+        (late.0 - now.0, late.1 - now.1)
     }
 
     /// Popup geometry from the last presented pixels/hits, including magnification and reveal.
@@ -1846,6 +1957,56 @@ mod tests {
             assert_eq!(ids, vec![1, 2, 3, 4]);
             assert!(bar.plates().is_empty());
         }
+    }
+
+    #[test]
+    fn islands_glide_to_make_room_for_the_live_pill() {
+        let mut ui = Ui::new().unwrap();
+        let mut model = super::super::tests::model();
+        model.media = None;
+        let mut config = BarsConfig::parse(r#"{"dock":{"design":"row","enabled":true,"look":{"style":"solid"}}}"#).unwrap();
+        config.resolve(Vec::new);
+        let rect = DesktopRect { x: -30000, y: -30000, width: 1920, height: 1080 };
+        let monitor = Monitor { device: "test".into(), dpi: 96, primary: true, rect, work: rect };
+        let tokens = Tokens::resolve(&config.dock.look, &Default::default(), &crate::flyouts::look::fixed_system());
+        let mut bar = Bar::new(BarKind::Dock, config, monitor, tokens, true).unwrap();
+        bar.items = super::super::tests::apps();
+        let mut images = Images::default();
+        let start = Instant::now();
+        // Where every plate is, from the middle of the screen.
+        let mut plates = |bar: &mut Bar, model: &Model, after: u64| {
+            let moving = bar.paint(&mut ui, model, &mut images, start + Duration::from_millis(after), false).unwrap();
+            let middle = bar.frame.size.0 as f32 / 2.0;
+            let mut plates: Vec<_> = bar.frame.shapes.iter().map(|(r, _)| (r.left - middle, r.right - middle)).collect();
+            plates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (plates, moving)
+        };
+        let (before, _) = plates(&mut bar, &model, 0);
+        model.media = Some(glaze_bars::media::MediaInfo { title: "A Quiet Place".into(), artist: "Hania Rani".into(), app: String::new(), playing: true });
+        bar.dirty = true;
+        let (first, moving) = plates(&mut bar, &model, 10);
+        assert!(moving);
+        assert_eq!(first.len(), before.len() + 1);
+        assert!((first[0].0 - before[0].0).abs() < 2.0, "nothing jumps: {before:?} {first:?}");
+        let new = first.iter().position(|p| p.1 - p.0 < 3.0).expect("the pill starts as nothing");
+        let (half, _) = plates(&mut bar, &model, 80);
+        assert!(half[new].1 - half[new].0 > 3.0);
+        assert!(half.windows(2).all(|two| two[0].1 <= two[1].0 + 1.0), "and never over its neighbours: {half:?}");
+        let (last, _) = plates(&mut bar, &model, 5000);
+        assert!(last[0].0 < before[0].0 - 20.0, "the row grew to both sides");
+        assert!(last.windows(2).all(|two| (two[1].0 - two[0].1 - 8.0).abs() <= 1.0), "even gaps: {last:?}");
+        assert!(!plates(&mut bar, &model, 5010).1, "at rest nothing ticks");
+        // A digit that changes moves nothing.
+        bar.dirty = true;
+        assert_eq!(plates(&mut bar, &model, 5020), (last, false));
+        // Called from its middle, its ends come last.
+        bar.called_at = Some(0.0);
+        let (middle, half) = (bar.frame.size.0 as f32 / 2.0, Rect::new(0.0, 0.0, 10.0, 40.0));
+        let lag = |bar: &Bar, x: f32| bar.lag(half.offset(x - 5.0, 0.0)).1;
+        assert_eq!(lag(&bar, 0.0), 0, "at rest every island is in its place");
+        bar.slide = Value::new(0.5);
+        assert_eq!(lag(&bar, middle), 0);
+        assert!(lag(&bar, middle / 2.0) > 0 && lag(&bar, 0.0) > lag(&bar, middle / 2.0));
     }
 
     #[test]

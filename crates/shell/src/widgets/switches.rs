@@ -18,7 +18,7 @@ pub enum Switch {
 
 impl Switch {
     /// The one behind tile `key` of [`TOGGLES`](super::views::TOGGLES). The other tiles open
-    /// their Settings page.
+    /// their flyout.
     pub fn of(key: &str) -> Option<Self> {
         Some(match key {
             "wifi" => Self::Radio(RadioKind::Wifi),

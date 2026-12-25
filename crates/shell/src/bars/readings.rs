@@ -4,6 +4,7 @@
 //! read on a worker thread.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use glaze_bars::config::{BarsConfig, Graph, Module, ModuleOptions, ModuleRef, Un
 use glaze_bars::flyouts::quick::{QuickLane, RadioKind};
 use glaze_bars::privacy::{InUse, Privacy};
 use glaze_bars::wake::Waker;
+use glaze_ui::Image;
 use glaze_plugin_weather::{client::OpenMeteo, location, service::Service};
 use glaze_widgets::audio::{Capture, resample};
 use glaze_widgets::stats::GpuCounters;
@@ -168,6 +170,10 @@ pub struct Readings {
     pub past: Past,
     /// The open apps, for a bar that lists them.
     pub running: Vec<Item>,
+    /// The volume just changed: the live pill shows it until then.
+    pub heard: Option<Instant>,
+    /// The song's picture, for the live pill.
+    pub cover: Option<Arc<Image>>,
 }
 
 impl Readings {

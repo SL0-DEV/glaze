@@ -1,10 +1,11 @@
 //! Quick toggles: Control Center's tiles in a **grid** (the column count that makes them
 //! largest), a **bar** of round buttons, or a **list** of rows. They switch what Control
-//! Center's do and show the state Windows reports; Display and Battery open their Settings
-//! page, and so does a tile with nothing to switch on this PC.
+//! Center's do and show the state Windows reports; Display and Battery open their flyout, and so
+//! does a tile with nothing to switch on this PC, or the Settings page where there is none.
 use super::super::model::Model;
 use super::super::switches::Switch;
 use super::{Ctx, ITEM, TOGGLES};
+use crate::flyouts::Kind;
 use glaze_ui::icons::Icon;
 use glaze_ui::{Accessory, Align, Lead, ListRow, Rect, Rgba, Role, TextRole, Tile};
 use glaze_widgets::stats::{LinkKind, Network};
@@ -17,7 +18,7 @@ struct Toggle {
     short: &'static str,
     status: String,
     on: bool,
-    /// Whether a click switches it; else it opens its page.
+    /// Whether a click switches it; else it opens its flyout or page.
     switch: bool,
     /// False while Windows is still switching it.
     enabled: bool,
@@ -34,7 +35,7 @@ fn network(m: &Model) -> Option<&Network> {
     m.stats.as_ref()?.network.as_ref()
 }
 
-/// The switch behind tile `key`, and whether it is on. `None` where the tile opens its page: on
+/// The switch behind tile `key`, and whether it is on. `None` where the tile opens something: on
 /// a cable, with nothing to switch, or before the state is known.
 pub fn switch(m: &Model, key: &str) -> Option<(Switch, bool)> {
     if key == "wifi" && network(m).is_some_and(|n| n.kind == LinkKind::Ethernet) {
@@ -42,6 +43,18 @@ pub fn switch(m: &Model, key: &str) -> Option<(Switch, bool)> {
     }
     let switch = Switch::of(key)?;
     Some((switch, m.switches.as_ref()?.on(switch)?))
+}
+
+/// What a tile that doesn't switch opens.
+pub fn flyout(key: &str) -> Option<Kind> {
+    Some(match key {
+        "wifi" => Kind::Wifi,
+        "bluetooth" => Kind::Bluetooth,
+        "sound" => Kind::Mixer,
+        "display" => Kind::Quick,
+        "battery" => Kind::Energy,
+        _ => return None,
+    })
 }
 
 fn toggles(c: &Ctx) -> Vec<Toggle> {

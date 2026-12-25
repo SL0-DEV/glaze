@@ -7,7 +7,8 @@
 //!   follows from provider lanes). Win, Win+N and Win+A come through `glaze_bars::flyouts::
 //!   winkey` and open the launcher, notifications and quick settings.
 //! - **One at a time, never overlapping.** Opening another replaces it; the same one again
-//!   closes it. It closes on Escape, on a click elsewhere (deactivation), and when an action
+//!   closes it. Quick settings' pages ([`Effect::Turn`]) take over the open panel in place, with
+//!   the way back in their header ([`BACK`]) and on Escape. It closes on Escape, on a click elsewhere (deactivation), and when an action
 //!   hands over to Windows.
 //! - **Motion** uses the configured reveal on a shared ticker armed only while it moves.
 //!   Once settled nothing redraws until its data changes.
@@ -15,8 +16,10 @@
 //!   dropped a few seconds after the flyout closes; nothing polls while closed.
 
 mod ask;
+mod bluetooth;
 pub(crate) mod calendar;
 mod dismiss;
+mod energy;
 mod filter;
 #[cfg(test)]
 mod glass_live;
@@ -31,12 +34,14 @@ pub(crate) mod notifications;
 mod plugin_panel;
 mod power;
 mod quick;
+pub(crate) use quick::data_image;
 mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
 mod toasts;
 mod tray;
+mod turn;
 mod weather;
 mod wifi;
 
@@ -62,7 +67,7 @@ use glaze_bars::wake::{Msg, Waker};
 use glaze_desktop::Monitor;
 use glaze_ui::{
     Button, Event, Glass, HitId, Image, Kind as SurfaceKind, Rect, Role, Surface, SurfaceId,
-    TextField, Ticker, Ui, focus,
+    TextField, Theme, Ticker, Ui, focus,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -83,9 +88,13 @@ pub enum Kind {
     Calendar,
     Quick,
     Wifi,
+    Bluetooth,
     Mixer,
+    /// The battery, the power mode and keeping the PC awake.
+    Energy,
     Notifications,
     Launcher,
+    /// Lock, sleep, sign out, restart and shut down.
     Power,
     TrayOverflow,
     Language,
@@ -155,18 +164,18 @@ pub enum Effect {
     Redraw,
     /// It is done (an action handed over, or a choice was made).
     Close,
-    /// Another flyout replaces it (quick settings' chevrons).
+    /// Another flyout replaces it.
     Switch(Kind),
+    /// One of its pages takes its place, in the same panel and with a way back.
+    Turn(Kind),
     Menu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelCommand {
-    SelectAudioOutput(String),
-    OpenSoundSettings,
     WifiDisconnect,
     WifiConnect(String),
-    WifiPrompt,
+    WifiForget(String),
     WifiSettings,
     MuteNotificationApp(String),
     UnmuteNotificationApp(String),
@@ -181,6 +190,9 @@ pub enum Reply {
     Mixer(u64, glaze_bars::flyouts::mixer::MixerState),
     Outputs(Vec<glaze_bars::flyouts::mixer::Device>),
     Wifi(glaze_bars::flyouts::wifi::WifiState),
+    /// The paired devices, or why they can't be listed.
+    Bluetooth(Result<Vec<glaze_bars::flyouts::bluetooth::Device>, String>),
+    Vpn(Vec<glaze_bars::flyouts::vpn::Profile>),
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
@@ -258,6 +270,10 @@ pub trait Panel {
     fn refresh(&mut self, _cx: &mut Cx) -> bool {
         false
     }
+    /// How wide slider `id`'s fill is at zero, in design pixels: the bar is as thick.
+    fn slider_cap(&self, _id: HitId) -> f32 {
+        28.0
+    }
     /// Current model value for relative input, including changes since the last draw.
     fn slider_current(&self, _id: HitId) -> Option<f32> {
         None
@@ -318,6 +334,8 @@ pub struct Cx<'a> {
     pub hit: Rect,
     /// Device pixels per design pixel on the flyout's monitor.
     pub scale: f32,
+    /// The flyouts' window, for a text field of the panel's.
+    pub window: HWND,
 }
 
 impl Cx<'_> {
@@ -356,6 +374,7 @@ pub struct Lanes {
     quick: Option<Lane<QuickLane>>,
     mixer: Option<Lane<MixerLane>>,
     wifi: Option<Lane<WifiLane>>,
+    devices: Option<Lane<()>>,
     apps: Option<Lane<Builder>>,
     clipboard: Option<Lane<glaze_bars::flyouts::clipboard::ClipboardLane>>,
     /// The default output's volume (quick settings and the mixer), with change notifications.
@@ -419,6 +438,11 @@ impl Lanes {
         );
     }
 
+    /// Bluetooth devices and VPN connections: each answer takes Windows a moment.
+    pub fn devices(&mut self, job: impl FnOnce() -> Reply + Send + 'static) {
+        Self::run(&mut self.devices, "devices", || (), &self.replies, &self.waker, |()| job());
+    }
+
     pub fn apps(&mut self, job: impl FnOnce(&mut Builder) -> Reply + Send + 'static) {
         let icons = self.icons.clone();
         let init = move || Builder::new(icons);
@@ -475,6 +499,7 @@ impl Lanes {
         self.quick = None;
         self.mixer = None;
         self.wifi = None;
+        self.devices = None;
         self.apps = None;
         self.clipboard = None;
         self.audio = None;
@@ -652,6 +677,10 @@ fn snap_rect(rect: Rect) -> Rect {
 struct Open {
     kind: Kind,
     panel: Box<dyn Panel>,
+    /// The panel this is a page of, and the width the page keeps (design px).
+    from: Option<(Kind, f32)>,
+    /// The page before, while it gives way to this one.
+    turn: Option<turn::Turn>,
     anchor: Rect,
     monitor: Monitor,
     /// Device pixels per design pixel.
@@ -688,6 +717,13 @@ struct Open {
     held: Option<menu_hold::Hold>,
     /// Observation-only outside-click and unfocused-Escape watcher active while this flyout is open.
     dismiss: dismiss::DismissWatch,
+}
+
+impl Open {
+    /// The flyout a click on the bar opened, which another click closes.
+    fn root(&self) -> Kind {
+        self.from.map_or(self.kind, |from| from.0)
+    }
 }
 
 /// The flyouts: one reused popup window and the panel shown in it.
@@ -801,6 +837,7 @@ impl Flyouts {
                 quick: None,
                 mixer: None,
                 wifi: None,
+                devices: None,
                 apps: None,
                 clipboard: None,
                 audio: None,
@@ -876,6 +913,7 @@ impl Flyouts {
             // A changed scale or presentation invalidates the reveal bitmap.
             open.motion = None;
             open.snapshot = None;
+            open.turn = None;
             open.motion_style = self.look.opening_style;
             open.interaction = glaze_ui::interact::motion::InteractionMotion::new(
                 self.look.hover_motion,
@@ -1041,7 +1079,20 @@ impl Flyouts {
         if self.open.as_ref().is_some_and(|o| o.dirty) {
             self.render(ui);
         }
+        self.follow_field();
         self.animate(ui, Instant::now());
+    }
+
+    /// Typing goes to the panel's text field, which can come and go while it is open.
+    fn follow_field(&mut self) {
+        let Some(open) = &self.open else { return };
+        let field = open.panel.field();
+        if field != self.surface.text_field().as_ref() {
+            self.surface.set_text_field(field.cloned());
+            if let Some(field) = field {
+                field.focus();
+            }
+        }
     }
 
     /// Asks the open panel when it next wants a tick.
@@ -1055,6 +1106,7 @@ impl Flyouts {
             look: &self.look,
             hit: open.anchor,
             scale: open.scale,
+            window: self.surface.hwnd(),
         };
         // A tick at `now` that changes nothing just reports the next deadline.
         let (changed, due) = open.panel.tick(now, &mut cx);
@@ -1078,6 +1130,7 @@ impl Flyouts {
             look: &self.look,
             hit: open.hit,
             scale: open.scale,
+            window: self.surface.hwnd(),
         };
         let effect = f(open.panel.as_mut(), &mut cx);
         self.apply(ui, bars, effect);
@@ -1132,7 +1185,26 @@ impl Flyouts {
                     self.show(ui, bars, request);
                 }
             }
+            Effect::Turn(kind) => self.turn(ui, bars, kind, false),
         }
+    }
+
+    /// A click, or the keyboard's, on hit `id` of the open panel.
+    fn activate(&mut self, ui: &mut Ui, bars: &mut Bars, id: HitId) {
+        if id == BACK {
+            self.back(ui, bars);
+        } else {
+            self.with_panel(ui, bars, |panel, cx| panel.activate(id, cx));
+        }
+    }
+
+    /// From a page back to its panel; whether there was a way back.
+    fn back(&mut self, ui: &mut Ui, bars: &mut Bars) -> bool {
+        let from = self.open.as_ref().and_then(|o| o.from);
+        if let Some((kind, _)) = from {
+            self.turn(ui, bars, kind, true);
+        }
+        from.is_some()
     }
 
     /// Whether `command` needed nothing from the launcher and has been carried out.
@@ -1146,13 +1218,14 @@ impl Flyouts {
             look: &self.look,
             hit: request.anchor,
             scale: 1.0,
+            window: self.surface.hwnd(),
         };
         command.runs_alone(window, &mut cx)
     }
 
     /// Opens `request`'s flyout, or closes it when it is the one open (see [`Toggle`]).
     fn toggle(&mut self, ui: &mut Ui, bars: &mut Bars, request: Request) {
-        let open = self.open.as_ref().map(|o| o.kind);
+        let open = self.open.as_ref().map(Open::root);
         match self.toggle.request(open, request.kind) {
             Step::Show => self.show(ui, bars, request),
             Step::Close => self.close(ui),
@@ -1170,14 +1243,17 @@ impl Flyouts {
                 self.close(ui);
                 bars.switch(ui, key);
             }
-            Target::Sound(key) => self.level.sound(ui, &self.look, key, level_place(bars)),
+            Target::Sound(key) => {
+                self.level.sound(ui, &self.look, key, level_place(bars));
+                bars.hear();
+            }
             Target::Media(action) => self.level.media(action),
             Target::App(place) => bars.dock_app(place.into()),
             Target::Desk(what) => glaze_bars::system::desk(what),
             Target::Layout(side) => {
                 // SAFETY: no preconditions.
                 let front = unsafe { GetForegroundWindow() }.0 as isize;
-                if let (Some(layout), Some(place)) = (language::step(front, side), level_place(bars)) {
+                if let (Some(layout), Some(place)) = (language::step(front, side), panel_place(bars)) {
                     self.level.layout(ui, &self.look, layout, place);
                 }
             }
@@ -1274,6 +1350,47 @@ impl Flyouts {
         }
     }
 
+    /// The panel `request` asks for, or `None` when its plugin is gone.
+    fn panel(&mut self, ui: &mut Ui, bars: &mut Bars, request: &Request, scale: f32) -> Option<Box<dyn Panel>> {
+        let mut cx = Cx {
+            lanes: &mut self.lanes,
+            bars,
+            images: &mut self.images,
+            ui,
+            look: &self.look,
+            hit: request.anchor,
+            scale,
+            window: self.surface.hwnd(),
+        };
+        let cx = &mut cx;
+        Some(match request.kind {
+            Kind::Integration(provider) => crate::integrations::panel(provider),
+            Kind::AppActions => crate::integrations::app_panel(),
+            Kind::Calendar => Box::new(calendar::Calendar::new(cx)),
+            Kind::Quick => Box::new(quick::Quick::new(cx)),
+            Kind::Wifi => Box::new(wifi::Wifi::new(cx)),
+            Kind::Bluetooth => Box::new(bluetooth::Bluetooth::new(cx)),
+            Kind::Mixer => Box::new(mixer::Mixer::new(cx)),
+            Kind::Energy => Box::new(energy::Energy::new(cx)),
+            Kind::Notifications => crate::integrations::notification_center(cx),
+            Kind::Power => Box::new(power::Power::new(cx)),
+            Kind::TrayOverflow => Box::new(tray::Overflow::new(cx)),
+            Kind::Language => Box::new(language::Language::new(cx)),
+            Kind::Weather => Box::new(weather::Weather::new(cx)),
+            Kind::Launcher => {
+                let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
+                let mut launcher = launcher::Launcher::new(cx, cx.window, room);
+                if let Some(command) = request.command {
+                    launcher.start_with(command, cx);
+                }
+                Box::new(launcher)
+            }
+            Kind::Plugin(number) => {
+                Box::new(plugin_panel::PluginPanel::new(crate::bars::plugin_modules::panel_name(number)?))
+            }
+        })
+    }
+
     /// Opens `request`'s panel: drawn, placed and shown at once; its data follows.
     fn show(&mut self, ui: &mut Ui, bars: &mut Bars, request: Request) {
         let started = Instant::now();
@@ -1290,45 +1407,14 @@ impl Flyouts {
         self.hide();
         self.release_due = None;
         let scale = scale(request.kind, &request.monitor, &self.look, bars);
-        let mut cx = Cx {
-            lanes: &mut self.lanes,
-            bars,
-            images: &mut self.images,
-            ui,
-            look: &self.look,
-            hit: request.anchor,
-            scale,
-        };
-        let panel: Box<dyn Panel> = match request.kind {
-            Kind::Integration(provider) => crate::integrations::panel(provider),
-            Kind::AppActions => crate::integrations::app_panel(),
-            Kind::Calendar => Box::new(calendar::Calendar::new(&mut cx)),
-            Kind::Quick => Box::new(quick::Quick::new(&mut cx)),
-            Kind::Wifi => Box::new(wifi::Wifi::new(&mut cx)),
-            Kind::Mixer => Box::new(mixer::Mixer::new(&mut cx)),
-            Kind::Notifications => crate::integrations::notification_center(&mut cx),
-            Kind::Power => Box::new(power::Power::new(&mut cx)),
-            Kind::TrayOverflow => Box::new(tray::Overflow::new(&mut cx)),
-            Kind::Language => Box::new(language::Language::new(&mut cx)),
-            Kind::Weather => Box::new(weather::Weather::new(&mut cx)),
-            Kind::Launcher => {
-                let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
-                let mut launcher = launcher::Launcher::new(&mut cx, self.surface.hwnd(), room);
-                if let Some(command) = request.command {
-                    launcher.start_with(command, &mut cx);
-                }
-                Box::new(launcher)
-            }
-            Kind::Plugin(number) => match crate::bars::plugin_modules::panel_name(number) {
-                Some(id) => Box::new(plugin_panel::PluginPanel::new(id)),
-                None => return,
-            },
-        };
+        let Some(panel) = self.panel(ui, bars, &request, scale) else { return };
         let center_y = request.anchor.top + request.anchor.height() / 2.0;
         let monitor_mid = request.monitor.rect.y as f32 + request.monitor.rect.height as f32 / 2.0;
         self.open = Some(Open {
             kind: request.kind,
             panel,
+            from: None,
+            turn: None,
             anchor: request.anchor,
             monitor: request.monitor,
             scale,
@@ -1457,7 +1543,7 @@ impl Flyouts {
     /// close (see [`Toggle`]).
     fn dismiss(&mut self, ui: &mut Ui) {
         if let Some(open) = &self.open {
-            self.toggle.deactivated(open.kind);
+            self.toggle.deactivated(open.root());
         }
         self.close(ui);
     }
@@ -1583,18 +1669,19 @@ impl Flyouts {
         let s = open.scale;
         let max_height = (open.monitor.work.height as f32 - 2.0 * GAP * s).max(120.0 * s);
         let glass = glaze_ui::glass::style();
-        let state = (open.hover, open.pressed, open.focus);
         let keep = retained_height(open.kind, glass.is_some(), open.size.1);
-        let (list, size) = build_animated(
+        let (content, size, theme) = content(
             open.panel.as_ref(),
             &mut ui.text,
             &self.look,
-            s,
-            max_height,
-            state,
-            glass.is_some(),
-            keep,
-            Some(&open.interaction),
+            &View {
+                scale: s,
+                max_height,
+                min_height: keep,
+                state: (open.hover, open.pressed, open.focus),
+                motion: Some(&open.interaction),
+                from: open.from.map(|from| from.1),
+            },
         );
         let (width, height) = (size.0 as f32, size.1 as f32);
         // The body's radius (`Look::theme`): the glass has exactly the body's shape.
@@ -1608,6 +1695,15 @@ impl Flyouts {
             s,
             open.below,
         );
+        // A page still turning in shows what it has now; it is presented whole at its end.
+        if let Some(turn) = &mut open.turn
+            && turn.replace(ui, &content, size)
+        {
+            return;
+        }
+        open.turn = None;
+        let glassy = glass.is_some() && !open.panel.search_palette();
+        let list = on_body(content, size, &self.look, &theme, s, glassy);
         // Data and typing can change during a scale reveal. Replace the source
         // bitmap and let animate() present it once at its current size, without
         // flashing the full-sized panel (and full glass) between frames.
@@ -1644,6 +1740,10 @@ impl Flyouts {
             self.ticker.schedule(false);
             return;
         };
+        if open.turn.is_some() {
+            self.animate_turn(ui, now);
+            return;
+        }
         let Some(opening) = open.motion else {
             let _ = self.surface.set_alpha(255);
             let _ = self.surface.move_to(open.origin);
@@ -1883,7 +1983,8 @@ impl Flyouts {
                     // SAFETY: our own window, released on release or capture loss.
                     unsafe { SetCapture(self.surface.hwnd()) };
                     if let Some(open) = &mut self.open {
-                        let drag = slider::Drag::start(hit.id, hit.rect, open.scale, p.at.x);
+                        let cap = open.panel.slider_cap(hit.id);
+                        let drag = slider::Drag::start(hit.id, hit.rect, cap, open.scale, p.at.x);
                         open.drag = Some(drag);
                         self.with_panel(ui, bars, |panel, cx| {
                             panel.slide(hit.id, drag.value, false, cx)
@@ -1928,7 +2029,7 @@ impl Flyouts {
                     .map(|h| h.id);
                 if let Some(id) = hit.filter(|&h| Some(h) == pressed) {
                     self.target(id);
-                    self.with_panel(ui, bars, |panel, cx| panel.activate(id, cx));
+                    self.activate(ui, bars, id);
                 }
             }
             Event::Release(p, Button::Right) => {
@@ -2011,7 +2112,7 @@ impl Flyouts {
             Event::Key(key) => self.key(ui, bars, key),
             Event::Invoke(hit) => {
                 self.target(hit);
-                self.with_panel(ui, bars, |panel, cx| panel.activate(hit, cx));
+                self.activate(ui, bars, hit);
             }
             Event::Focus(hit) => {
                 if let Some(open) = &mut self.open {
@@ -2039,7 +2140,7 @@ impl Flyouts {
                     }
                 } else if let Some(hit) = open.focus {
                     self.target(hit);
-                    self.with_panel(ui, bars, |panel, cx| panel.activate(hit, cx));
+                    self.activate(ui, bars, hit);
                 } else {
                     self.with_panel(ui, bars, |panel, cx| panel.submit(cx));
                 }
@@ -2105,7 +2206,11 @@ impl Flyouts {
             .and_then(|id| hits.iter().find(|h| h.id == id))
             .map(|h| (h.id, h.role));
         match key {
-            k if k == VK_ESCAPE.0 => self.close(ui),
+            k if k == VK_ESCAPE.0 => {
+                if !self.back(ui, bars) {
+                    self.close(ui);
+                }
+            }
             k if k == VK_TAB.0
                 || k == VK_DOWN.0
                 || k == VK_UP.0
@@ -2132,7 +2237,7 @@ impl Flyouts {
             k if k == VK_RETURN.0 || k == VK_SPACE.0 => {
                 if let Some((id, _)) = focused {
                     self.target(id);
-                    self.with_panel(ui, bars, |panel, cx| panel.activate(id, cx));
+                    self.activate(ui, bars, id);
                 }
             }
             _ => {}
@@ -2182,7 +2287,7 @@ fn present_on_glass(
     list: glaze_ui::DisplayList,
 ) -> Result<()> {
     let glass = glaze_ui::glass::style();
-    let list = on_body(list, size, look, s, glass.is_some());
+    let list = on_body(list, size, look, &look.theme(), s, glass.is_some());
     surface.set_glass_style(look.glass_style);
     surface.set_glass(glass.map(|material| Glass {
         body: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
@@ -2197,11 +2302,12 @@ fn on_body(
     mut list: glaze_ui::DisplayList,
     size: (u32, u32),
     look: &Look,
+    theme: &Theme,
     s: f32,
     glass: bool,
 ) -> glaze_ui::DisplayList {
     let (width, height) = (size.0 as f32, size.1 as f32);
-    Kit::body(&mut list, (width, height), look.radius_px(s), &look.theme(), glass);
+    Kit::body(&mut list, (width, height), look.radius_px(s), theme, glass);
     glaze_ui::geom::continuous::surface(&mut list, Rect::new(0.0, 0.0, width, height), look.glass_style.smoothing);
     list
 }
@@ -2226,8 +2332,15 @@ fn monitor_at(point: Option<(i32, i32)>) -> Option<Monitor> {
         .cloned()
 }
 
-/// Where the volume shows: on the pointer's monitor, over its dock. Nowhere over a fullscreen app.
+/// Where the volume or a song shows: as [`panel_place`], and nowhere where a bar's live pill
+/// says it.
 fn level_place(bars: &Bars) -> Option<level::Place> {
+    monitor_at(pointer()).filter(|monitor| !bars.has_live(monitor)).and_then(|_| panel_place(bars))
+}
+
+/// Where a key's small panel shows: on the pointer's monitor, over its dock. Nowhere over a
+/// fullscreen app.
+fn panel_place(bars: &Bars) -> Option<level::Place> {
     if glaze_desktop::fullscreen_app_in_front() {
         return None;
     }
@@ -2256,7 +2369,12 @@ pub fn build(
 fn retained_height(kind: Kind, glass: bool, previous: u32) -> f32 {
     // A search, dismissed group or disappearing media card can shrink the body.
     // Other glass flyouts keep their footprint through transient data updates.
-    if glass && !matches!(kind, Kind::Notifications | Kind::Launcher | Kind::Quick) {
+    // So do the pages that unfold a list or ask for a password.
+    let steady = !matches!(
+        kind,
+        Kind::Notifications | Kind::Launcher | Kind::Quick | Kind::Wifi | Kind::Bluetooth | Kind::Mixer | Kind::Energy
+    );
+    if glass && steady {
         previous as f32
     } else {
         0.0
@@ -2275,51 +2393,46 @@ pub fn build_at_least(
     glass: bool,
     min_height: f32,
 ) -> (glaze_ui::DisplayList, (u32, u32)) {
-    build_animated(
-        panel, text, look, s, max_height, state, glass, min_height, None,
-    )
+    let view = View { scale: s, max_height, min_height, state, motion: None, from: None };
+    let (list, size, theme) = content(panel, text, look, &view);
+    // The launcher needs a legible base even when the compositor hasn't supplied glass.
+    (on_body(list, size, look, &theme, s, glass && !panel.search_palette()), size)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_animated(
+/// How a panel is looked at while it is drawn.
+struct View<'a> {
+    /// Device px per design px.
+    scale: f32,
+    /// Its height is kept between these, in device px.
+    max_height: f32,
+    min_height: f32,
+    /// The hovered, pressed and focused hits.
+    state: (Option<HitId>, Option<HitId>, Option<HitId>),
+    motion: Option<&'a glaze_ui::interact::motion::InteractionMotion>,
+    /// For a page: the width of the panel it belongs to. Its header then has the way back.
+    from: Option<f32>,
+}
+
+/// A panel's content without its body, the size of both, and the theme the panel is drawn in
+/// (the launcher makes its own of the look's).
+fn content(
     panel: &dyn Panel,
     text: &mut glaze_ui::Text,
     look: &Look,
-    s: f32,
-    max_height: f32,
-    state: (Option<HitId>, Option<HitId>, Option<HitId>),
-    glass: bool,
-    min_height: f32,
-    motion: Option<&glaze_ui::interact::motion::InteractionMotion>,
-) -> (glaze_ui::DisplayList, (u32, u32)) {
-    let width = (panel.width() * s).round();
-    let mut kit = Kit::new(text, look, s, width);
-    kit.motion = motion;
+    view: &View,
+) -> (glaze_ui::DisplayList, (u32, u32), Theme) {
+    let width = (view.from.unwrap_or_else(|| panel.width()) * view.scale).round();
+    let mut kit = Kit::new(text, look, view.scale, width);
+    kit.motion = view.motion;
+    kit.back = view.from.is_some();
     let pad = kit.pad();
-    kit.limit = max_height - pad;
-    (kit.hover, kit.pressed, kit.focus) = state;
+    kit.limit = view.max_height - pad;
+    (kit.hover, kit.pressed, kit.focus) = view.state;
     panel.view(&mut kit);
-    let height = (kit.y + pad).round().max(min_height).min(max_height);
-    let palette = panel.search_palette();
-    let radius = look.radius_px(s);
-    let Kit {
-        mut list, theme, ..
-    } = kit;
-    list.focus = state.2;
-    // The launcher needs a legible base even when the compositor hasn't supplied glass.
-    Kit::body(
-        &mut list,
-        (width, height),
-        radius,
-        &theme,
-        glass && !palette,
-    );
-    glaze_ui::geom::continuous::surface(
-        &mut list,
-        Rect::new(0.0, 0.0, width, height),
-        look.glass_style.smoothing,
-    );
-    (list, (width as u32, height as u32))
+    let height = (kit.y + pad).round().max(view.min_height).min(view.max_height);
+    let (mut list, theme) = (kit.list, kit.theme);
+    list.focus = view.state.2;
+    (list, (width as u32, height as u32), theme)
 }
 
 /// Device px per design px of a flyout on `monitor`: the launcher has a size of its own.
@@ -2394,6 +2507,8 @@ fn position(open: &Open, now: Instant) -> (i32, i32) {
 
 /// Hit ids: a panel's controls are small numbers; list items `LIST + index`.
 pub const LIST: HitId = 1000;
+/// The way back from a page to its panel (`kit::header`), which the controller takes itself.
+pub const BACK: HitId = HitId::MAX;
 
 /// The shortcuts of Windows' own tools that Glaze has (`config.json`). An app that isn't
 /// installed leaves its shortcut to Windows. `alone`: Explorer doesn't run, so what it showed for
@@ -2429,6 +2544,12 @@ fn open_capture() {
     if !glaze_bars::system::open_app(Program::Capture, &[]) {
         glaze_bars::system::open("ms-screenclip:".into());
     }
+}
+
+/// Glaze Capture's color picker.
+fn pick_color() {
+    use glaze_config::programs::Program;
+    glaze_bars::system::open_app(Program::Capture, &["--color"]);
 }
 
 /// Files' map of what fills `drive`, or the drive in Explorer where Files isn't installed.

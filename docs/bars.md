@@ -81,12 +81,12 @@ overrides. Theme `bars.appearance` supplies the appearance under `bars.json`'s a
 
 - `preset` selects a pair. The built-in identifiers are `monochrome`, `macos`, `windows11`,
   `windows10`, `chromeos`, `islands`, `neon-glass`, `floating`, `pill`, `edge`, `graphite`,
-  `paper`, `midnight`, `nord`, `mocha`, `terminal`, `ember`, `porcelain`, `monitor`, `now` and `quiet`.
+  `paper`, `midnight`, `nord`, `mocha`, `terminal`, `ember`, `porcelain`, `monitor`, `now`, `quiet` and `row`.
 - Studio's paired picker turns on the dock and applies the preset's top-bar visibility.
   Choosing a design releases stale layout overrides on that bar, including the dock's style,
   titles, islands, indicator and icon colors. Pins, monitor assignments and module lists stay in
-  place, except for the designs that are mainly their modules (`monitor`, `tasks`, `now` and
-  `quiet`): those bring their own lists. **Use the design's modules** on a bar's page does the same
+  place, except for the designs that are mainly their modules (`monitor`, `tasks`, `now`,
+  `quiet` and the dock's `row`): those bring their own lists. **Use the design's modules** on a bar's page does the same
   for any other design.
   Undo reverses the pick. In a hand-written configuration, set `dock.enabled` explicitly.
 - `top.design` and `dock.design` can be mixed independently. Run `glaze-ctl capabilities`
@@ -385,7 +385,11 @@ Separators next to hidden or empty modules (such as a single virtual desktop, em
 or empty language), adjacent separators, and zone-edge separators collapse automatically. Width
 accepts full, auto, DIPs or a percentage. The bar may sit on the top or bottom edge. Dock layouts
 are floating (icons) and taskbar (full edge, left/right modules and optional window titles), on any
-of the four edges.
+of the four edges. A floating dock with `islands` gives the pinned apps, the running ones, the
+extras and every `|` group of its modules a plate of its own. Those plates glide to a new place or
+size on the bar's own `animation`, and one that appears grows out of the gap it takes; an empty
+group has none. The `row` design is made of them: one line at the bottom with the meters, the
+status, the live pill, Start, the apps and the tray.
 
 The visible bars **float over the wallpaper**. Each non-auto-hiding bar keeps a separate app-bar
 reservation (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`); its full band includes margins, so maximized
@@ -425,7 +429,7 @@ serialized command envelope.
 | network | Wi-Fi / ethernet / offline; click opens Wi-Fi (or quick settings for Fluent), middle-click opens network settings |
 | network-speed | Download/upload rates via `GetIfTable2`, sampled on the service tick every two seconds only while shown; click opens Wi-Fi/quick settings, middle-click opens network settings |
 | volume | Level/mute; click mixer, middle mute, wheel +/-4% |
-| battery | Percent/charging with low-battery warning/destructive tints; absent on desktops; power settings or Fluent quick settings |
+| battery | Percent/charging with low-battery warning/destructive tints; absent on desktops; opens Power, or quick settings in Fluent |
 | quick | Quick settings |
 | power | Windows power menu |
 | language | Current keyboard language/layout; opens Windows' layout switcher |
@@ -436,7 +440,9 @@ serialized command envelope.
 | weather | Temperature and sky from Open-Meteo; click opens the next hours and days |
 | timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
 | visualizer | Bars that move with whatever is playing |
-| microphone, brightness, bluetooth, dnd, awake, theme | A switch each; the wheel changes a level |
+| live | One pill for what matters right now: a timer that ran out, the volume while it changes, the song with its cover, a running timer. With none of them it is not there. Click pauses the song or the timer, a middle click goes to the next song, the wheel changes the volume. On a screen that shows it, the volume keys open no panel of their own |
+| microphone, brightness, dnd, awake, theme | A switch each; the wheel changes a level |
+| bluetooth | Click opens the paired devices; a middle click switches the radio |
 | privacy, keys | Only there while an app uses the camera or microphone, or Caps Lock is on |
 | trash, desktop | The Recycle Bin, and show desktop |
 | fold | An arrow that hides the items between it and the middle of the bar until it is clicked |
@@ -456,9 +462,9 @@ Options live in `modules.<id>`, for every bar that shows the module:
 | Option | Meaning |
 |---|---|
 | `show` | `icon`, `text` or `both` |
-| `format` | Its text, with `{field}` for the module's fields: `CPU {percent}`, `{drive} {free} free`, `{temp} {sky} in {place}`. Unknown names stay as typed |
+| `format` | Its text, with `{field}` for the module's fields: `CPU {percent}`, `{drive} {free} free`, `{temp} {sky} in {place}`. `{used:quiet}` draws that value as quietly as the typed text. Unknown names stay as typed |
 | `tooltip` | The same, for what appears on hover |
-| `graph` | `line` and `bars` draw the past minute, `ring` and `level` the reading now |
+| `graph` | `line` and `bars` draw the past minute after the text, `ring` (around the icon where the bar has room for both) and `level` the reading now. Graphs are in the accent color; at a limit they and the icon turn, and the text stays calm |
 | `max` | The longest its text may get, 40 to 600 DIPs |
 | `quiet` | Leaves it out while it has nothing to say: a calm processor, silence, a full battery |
 | `warn`, `alert` | Where it turns orange and red, 0 to 100. For the battery, low is what counts |
@@ -635,9 +641,11 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 |---|---|---|
 | Calendar | Clock clicks open this. today/time, centered localized month/weekdays with circular today badge and day selection, paging/Today, up to four labeled extra clocks in a grouped card with day/offset, Outlook Calendar link | Windows NLS and Globalization IANA zones, including DST |
 | Notifications | Retained Windows toasts grouped into expandable app stacks with `+N` stack badges, real logos, age/text, swipe/card/group/`Clear all` dismiss, per-app mute (`…` / right-click + muted-apps strip, stored in `muted-notifications.json`), DND/Settings and month underneath. The bell, Win+N and a middle click on the clock open this. | One shared integration lease; qualified Windows events plus four-second reads while this panel is open. No closed-panel polling. |
-| Quick | Control Center header (Settings, Power), Wi-Fi and Bluetooth tiles (Wi-Fi's chevron opens the Wi-Fi list), power mode (cycles), battery saver, do not disturb, focus, night light, Now Playing media card (artwork, progress, previous/play-pause/next), brightness and volume slider cards with live percentage readouts, mute toggle and anchored audio output device picker, clickable battery footer (hidden when absent) | `quick` lane, `mixer` lane, the endpoint volume, and a `Provider::Media` lease held only while open |
-| Wifi | the radio switch, type-to-filter network list in a scrollable grouped card with signal, security and lock (no inline row expansion); click connects directly (saved/open) or opens **Windows' own prompt** (`ms-availablenetworks:`) / Settings; connected or right-click opens an anchored action menu; location-access and no-adapter states | `wifi` lane, refreshed by its scan notification |
-| Mixer | Sound header, master volume slider card with live percentage, grouped output device card (switching the default needs `audio.switchOutput`, else Sound settings), type-to-filter per-app volume/mute card | `mixer` lane, refreshed by session events |
+| Quick | Four tiles, each with a page of its own in the same panel: Wi-Fi or the cable, Bluetooth, Sound (the output that plays) and Power (the mode). A click on Wi-Fi or Bluetooth switches the radio, its chevron or a right click opens the page. Then brightness and volume (a press on the volume's icon mutes), small switches (quiet, night light, dark mode, keep awake, airplane, hotspot, screenshot, pick a color; what this PC lacks is left out), what is playing, and a footer with the battery, Settings, Lock and Power | `quick`, `mixer` and `devices` lanes, the endpoint volume, and a `Provider::Media` lease held only while open |
+| Wifi | The radio switch, the cable that is plugged in, a type-to-filter network list with signal and security, and the VPN connections with a switch each. A click joins an open or saved network; one with a password asks for it in the panel, in place of the list, and asks again when it was wrong (Windows doesn't keep it then). Only networks with a company sign-in go to Settings. The connected one, or a right click on any, opens a menu (disconnect, forget); location-access and no-adapter states | `wifi` lane, refreshed by its scan notification; `devices` lane for VPNs |
+| Bluetooth | The radio switch and the paired devices with their battery; a click connects headphones and speakers or lets them go (Windows' own `KSPROPSETID_BtAudio` request), everything else connects by itself | `devices` lane, read every five seconds while open |
+| Energy | The battery and the time left, the three power modes, and keeping the PC awake | `quick` lane |
+| Mixer | The volume, the outputs and the microphones (a click makes one the default, at once), and a type-to-filter volume and mute per app | `mixer` lane, refreshed by session events |
 | Language | Keyboard header, type-to-filter installed layouts in a grouped card with short codes, the front app's checked; choosing switches it | `flyouts::language` |
 | Power | Power header, grouped card separating immediate actions (lock, sleep) from session-ending ones (sign out, restart, shut down); the last three show a destructive confirmation that Escape cancels back to the list | `system::power` |
 | TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar, and it stays open behind an icon's menu (see below) | `Bars::tray`, `Bars::click_tray` |
@@ -665,8 +673,11 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   Escape clears an active filter, search query, clipboard view or confirmation first, and closes
   the flyout when already at rest; a click elsewhere (deactivation) and handing over to Windows
   also close it. A click elsewhere while a panel's own menu is up (Wi-Fi actions, launcher `…`,
-  notification mute, output picker) closes the menu and the flyout, without taking the
+  notification mute) closes the menu and the flyout, without taking the
   foreground back from what was clicked.
+- **Pages.** Quick settings turns to its pages (`Effect::Turn`) inside the open panel: both slide a
+  little and cross-fade while the body takes the new size (`turn.rs`). Escape and the arrow in the
+  page's header go back; the module that opened the panel still closes it.
 - **Every click toggles.** A click on the open flyout's own module deactivates it at the press
   (the bar takes the foreground) and its request arrives at the release: `flyouts::Toggle` marks
   that close so the request does not reopen it, and drops the mark once no button is down, so it
@@ -689,7 +700,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Glass and style radii:** flyouts take their surface and concentric card radii from the active
   UI kit style (`liquid`, `oneui`, `fluent`, `solid`, `mono`), dark and light. For the liquid style
   the body is engine glass (more tinted than the bars' clear glass, `look.flyouts.tint`, default
-  0.5) under an invisible `Rgba::HIT` fill; solid and mono draw their own fill. Menus (the dock's,
+  0.5) under an invisible `Rgba::HIT` fill; solid and mono draw their own fill. Panels have 26 DIP
+  corners in `liquid` and `oneui`, and Windows' 8 in the others; menus always 8, unless the look
+  sets `corners`. Menus (the dock's,
   flyouts' anchored menus, and the desktop's) use the same material, style-native concentric radius
   and icon set. See [ui.md](ui.md) "Glass under a surface" and engine-notes "Glass overlays".
 - **Data never blocks the first frame.** Panels draw at once from what they have; lane replies and

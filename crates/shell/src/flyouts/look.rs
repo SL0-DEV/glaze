@@ -25,8 +25,9 @@ pub struct Look {
     pub glass_style: glaze_ui::glass::GlassStyle,
     /// The kit style: the bar's `look.style`, else its family's.
     pub style: Style,
-    /// Corner radius in design pixels.
+    /// Corner radius in design pixels, of a panel and of a menu.
     pub radius: f32,
+    menu_radius: f32,
     pub font: Arc<str>,
     pub icons: Arc<str>,
     /// How quick-settings modules group (Fluent folds network and volume into it).
@@ -35,8 +36,6 @@ pub struct Look {
     pub win_key: bool,
     /// `calendar.firstDay`, Monday = 1, Sunday = 0; `None` follows the locale.
     pub first_day: Option<u32>,
-    /// `audio.switchOutput`: the mixer may change the default output.
-    pub switch_output: bool,
     pub scale: f32,
     pub shadow: bool,
     resolved: Theme,
@@ -143,7 +142,6 @@ impl Look {
             config::Weekday::Monday => 1,
             config::Weekday::Saturday => 6,
         });
-        look.switch_output = bars.audio.switch_output;
         look
     }
 
@@ -205,7 +203,7 @@ impl Look {
             self.resolved.border = edge.then_some(self.resolved.color.separator);
         }
         if let Some(corners) = desktop.shape.corners {
-            self.radius = corners;
+            (self.radius, self.menu_radius) = (corners, corners);
             self.resolved = self.resolved.clone().with_surface_radius(corners);
             let radii = &mut self.resolved.radius;
             radii.small = corners.min(radii.small);
@@ -299,7 +297,7 @@ impl Look {
                     glass
                 }
             });
-        let radius = glaze_ui::WINDOW_CORNER_RADIUS;
+        let radius = panel_radius(kit);
         let mut resolved = tokens.theme.clone().with_surface_radius(radius);
         resolved.glass = glass;
         if appearance.tint.is_some() || appearance.opacity.is_some() || tokens.fill.is_some() {
@@ -331,12 +329,12 @@ impl Look {
             glass_style: tokens.glass_style,
             style: kit,
             radius,
+            menu_radius: glaze_ui::WINDOW_CORNER_RADIUS,
             font: tokens.font.family,
             icons: icons::SYSTEM_FAMILY.into(),
             family: bar.family.unwrap_or_default(),
             win_key: true,
             first_day: None,
-            switch_output: false,
             scale: tokens.scale,
             shadow: tokens.shadow,
             resolved,
@@ -367,7 +365,7 @@ impl Look {
 
     /// The kit's theme for the flyouts (docs/ui.md "The kit"): the bar's style (the same as the
     /// bar's own, see bars/look.rs), the ink the scheme, and the accent carries over. The body's
-    /// outer radius follows the user's corner setting, defaulting to Windows geometry.
+    /// outer radius follows the user's corner setting, or [`panel_radius`].
     pub fn theme(&self) -> Theme {
         self.resolved.clone()
     }
@@ -380,7 +378,7 @@ impl Look {
     /// Menus share the active family, font, colors and material with the panels.
     pub fn menu_tokens(&self) -> glaze_ui::Tokens {
         glaze_ui::Tokens {
-            radius: self.radius,
+            radius: self.menu_radius,
             icons: self.icons.clone(),
             icon_set: Some(self.resolved.icons.clone()),
             scale: self.scale,
@@ -388,6 +386,14 @@ impl Look {
             glass_style: self.glass_style,
             ..self.resolved.tokens()
         }
+    }
+}
+
+/// The rounded styles' panels are islands of their own; the others keep to Windows' corners.
+fn panel_radius(style: glaze_ui::Style) -> f32 {
+    match style {
+        glaze_ui::Style::Liquid | glaze_ui::Style::OneUi => 26.0,
+        _ => glaze_ui::WINDOW_CORNER_RADIUS,
     }
 }
 

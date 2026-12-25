@@ -136,13 +136,13 @@ impl Panel for Weather {
         kit.frame(|f, area| {
             let mut column = Stack::column(area, f.px(10.0));
             let Some(w) = &self.weather else {
-                header(f, &mut column, "Weather", &[]);
+                header(f, &mut column, "Weather", false, &[]);
                 let at = column.next(2.0 * f.line(TextRole::Callout));
                 let text = "No forecast yet. It shows up here once the bar has read it.";
                 f.paragraph(at.left, at.top, at.width(), text, TextRole::Callout, f.theme.color.secondary, 2);
                 return area.top + column.used();
             };
-            header(f, &mut column, if w.place.is_empty() { "Weather" } else { &w.place }, &[]);
+            header(f, &mut column, if w.place.is_empty() { "Weather" } else { &w.place }, false, &[]);
             now(f, &mut column, w);
             let list = |key: &str| w.forecast[key].as_array().map_or(&[][..], Vec::as_slice);
             if !list("hourly").is_empty() {

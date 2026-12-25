@@ -135,8 +135,16 @@ impl Topic {
     }
 }
 
-/// The topic a module shows, if any.
-pub fn module_topic(module: &ModuleRef) -> Option<Topic> {
+/// The topics a module shows.
+fn module_topics(module: &ModuleRef) -> impl Iterator<Item = Topic> + use<> {
+    let more: &[Topic] = match module {
+        ModuleRef::Builtin(Module::Live) => &[Topic::Volume, Topic::Timer],
+        _ => &[],
+    };
+    module_topic(module).into_iter().chain(more.iter().copied())
+}
+
+fn module_topic(module: &ModuleRef) -> Option<Topic> {
     let ModuleRef::Builtin(module) = module else {
         return matches!(module, ModuleRef::Custom(_)).then_some(Topic::Custom);
     };
@@ -145,7 +153,7 @@ pub fn module_topic(module: &ModuleRef) -> Option<Topic> {
         Module::App | Module::Window => Some(Topic::Foreground),
         Module::Windows => Some(Topic::Apps),
         Module::Clock | Module::Uptime => Some(Topic::Clock),
-        Module::Media => Some(Topic::Media),
+        Module::Media | Module::Live => Some(Topic::Media),
         Module::Tray => Some(Topic::Tray),
         Module::Network => Some(Topic::Network),
         Module::NetworkSpeed => Some(Topic::NetworkSpeed),
@@ -184,10 +192,16 @@ pub fn bar_modules(kind: BarKind, config: &BarsConfig) -> impl Iterator<Item = &
     top.into_iter().flatten().chain(dock.into_iter().flatten())
 }
 
+/// Whether one of `config`'s bars has `module` on it.
+pub fn shows(config: &BarsConfig, module: Module) -> bool {
+    let has = |kind| bar_modules(kind, config).any(|m| *m == ModuleRef::Builtin(module));
+    has(BarKind::Top) || has(BarKind::Dock)
+}
+
 /// What a bar shows: the dock its apps (and a taskbar's modules, the trash), the top bar its
 /// modules' topics.
 pub fn bar_topics(kind: BarKind, config: &BarsConfig) -> BTreeSet<Topic> {
-    let mut topics: BTreeSet<Topic> = bar_modules(kind, config).filter_map(module_topic).collect();
+    let mut topics: BTreeSet<Topic> = bar_modules(kind, config).flat_map(module_topics).collect();
     if kind == BarKind::Dock {
         topics.insert(Topic::Apps);
         if config.dock.extras.contains(&Extra::Trash) {

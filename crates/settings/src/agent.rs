@@ -116,16 +116,26 @@ fn list(ask: &Find) -> Result<Answer> {
         "security" => return Ok(json!({"security": pages::security::read()}).into()),
         "vpn" => {
             let profiles = pages::vpn::read()?;
-            let settings: Vec<_> = profiles.iter().map(pages::vpn::Profile::setting).collect();
+            let settings: Vec<_> = profiles.iter().map(pages::vpn::setting).collect();
             return Ok(json!({"settings":settings, "manage":"ms-settings:network-vpn"}).into());
         }
         "audio routes" => return Ok(pages::sound::agent_routes(None)?.into()),
         _ => {}
     }
-    let found: Vec<_> = setting::all()
+    let mut found: Vec<_> = setting::all()
         .filter(|(page, setting)| find::matches(&ask.query, *page, setting.label, setting.words))
         .filter_map(|(page, setting)| Some(line(page, setting, setting.read()?)))
         .collect();
+    // Devices come and go, so they are not in the table.
+    let devices: [(Page, &str, fn() -> Result<Json>); 2] = [
+        (Page::Bluetooth, "devices headphones speaker connect battery", || pages::bluetooth::agent(None)),
+        (Page::Sound, "output microphone input default device speakers headphones", pages::sound::defaults),
+    ];
+    for (page, words, read) in devices {
+        if !ask.query.trim().is_empty() && find::matches(&ask.query, page, "", words) {
+            found.extend(read()?.as_array().into_iter().flatten().cloned());
+        }
+    }
     Ok(json!({"settings": found}).into())
 }
 
@@ -140,7 +150,7 @@ fn change(call: &Call, so_far: SoFar, ask: &Change) -> Result<Answer> {
     if ask.id.starts_with("vpn/") {
         let connect = ask.value.as_bool().context("Use true to connect or false to disconnect.")?;
         let profile = pages::vpn::read()?.into_iter().find(|p| p.id == ask.id).context("Refresh the VPN list first.")?;
-        let before = profile.connected();
+        let before = profile.connected;
         if before != connect {
             let verb = if connect { "Connect" } else { "Disconnect" };
             let item = (profile.label(), String::new(), verb.to_owned());
@@ -150,8 +160,15 @@ fn change(call: &Call, so_far: SoFar, ask: &Change) -> Result<Answer> {
         }
         return Ok(json!({"id":ask.id, "before":before, "value":connect}).into());
     }
+    if ask.id.starts_with("bluetooth/") {
+        let on = ask.value.as_bool().context("Use true to connect or false to disconnect.")?;
+        return Ok(pages::bluetooth::agent(Some((&ask.id, on)))?.into());
+    }
     if ask.id.starts_with("audio/") {
         let device = ask.value.as_str().context("Choose a device id or Default.")?;
+        if let Some(side) = pages::sound::side(&ask.id) {
+            return Ok(pages::sound::set_default(side, device)?.into());
+        }
         return Ok(pages::sound::agent_routes(Some((&ask.id, device)))?.into());
     }
     let (page, setting) = setting::all()

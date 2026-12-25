@@ -138,7 +138,6 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | bars.json | `/launcher/snippets` | Live | [crates/shell/src/flyouts/launcher/mod.rs:326](../crates/shell/src/flyouts/launcher/mod.rs#L326) |
 | bars.json | `/launcher/winKey` | Live | [crates/shell/src/flyouts/mod.rs:787](../crates/shell/src/flyouts/mod.rs#L787) |
 | bars.json | `/calendar/firstDay` | Live | [crates/shell/src/flyouts/calendar.rs:38](../crates/shell/src/flyouts/calendar.rs#L38) |
-| bars.json | `/audio/switchOutput` | Live | [crates/shell/src/flyouts/mixer.rs:59](../crates/shell/src/flyouts/mixer.rs#L59) |
 | bars.json | `/tray/host` | Live | [crates/shell/src/bars/mod.rs:2160](../crates/shell/src/bars/mod.rs#L2160) |
 | widgets.json | `/overlay` | Live | [crates/shell/src/widgets/mod.rs:1120](../crates/shell/src/widgets/mod.rs#L1120); [crates/shell/src/widgets/views/mod.rs:212](../crates/shell/src/widgets/views/mod.rs#L212) |
 

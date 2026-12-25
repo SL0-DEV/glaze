@@ -215,7 +215,6 @@ pub struct Slot {
 pub enum Panel {
     Start,
     Calendar,
-    Sound,
     Tray,
     Notifications,
 }

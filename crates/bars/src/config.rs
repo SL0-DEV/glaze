@@ -877,6 +877,8 @@ pub enum Module {
     Brightness,
     /// The sound's spectrum.
     Visualizer,
+    /// What matters right now: the volume while it changes, the song, the timer.
+    Live,
     Bluetooth,
     /// Do not disturb.
     Dnd,

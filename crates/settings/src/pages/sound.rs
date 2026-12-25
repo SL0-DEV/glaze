@@ -98,7 +98,7 @@ fn read(desk: &mut Desk) -> State {
         });
     }
     let routes = routes::read(ends.each_ref().map(|end| end.devices.as_slice()));
-    State { now: Some(ends), apps: desk.mixer.read(true).sessions, routes, unfolded: None }
+    State { now: Some(ends), apps: desk.mixer.read().sessions, routes, unfolded: None }
 }
 
 pub fn load(app: &mut App) {
@@ -117,8 +117,7 @@ pub fn route(app: &mut App, route: Route, id: String) {
 }
 
 pub fn agent_routes(change: Option<(&str, &str)>) -> Result<serde_json::Value> {
-    let waker = glaze_bars::wake::Waker::new(std::sync::mpsc::channel().0, 0);
-    let mixer = MixerLane::new(waker, std::env::temp_dir());
+    let mixer = quiet_lane();
     let devices = SIDES.map(|side| mixer.devices_of(side));
     let devices = devices.each_ref().map(Vec::as_slice);
     let rows = routes::read(devices);
@@ -129,6 +128,39 @@ pub fn agent_routes(change: Option<(&str, &str)>) -> Result<serde_json::Value> {
     }
     let settings: Vec<_> = rows.iter().map(|row| row.setting(devices)).collect();
     Ok(serde_json::json!({"settings":settings}))
+}
+
+/// The default output's and microphone's ids for the person's own agents.
+const DEFAULTS: [(&str, &str); 2] = [("audio/output", "Sound output"), ("audio/microphone", "Microphone")];
+
+/// Which of [`SIDES`] a default's id stands for.
+pub fn side(id: &str) -> Option<usize> {
+    DEFAULTS.iter().position(|own| own.0 == id)
+}
+
+fn quiet_lane() -> MixerLane {
+    MixerLane::new(glaze_bars::wake::Waker::new(std::sync::mpsc::channel().0, 0), std::env::temp_dir())
+}
+
+/// The device each side uses, and what else it could.
+pub fn defaults() -> Result<serde_json::Value> {
+    let mixer = quiet_lane();
+    let rows = DEFAULTS.iter().zip(SIDES).map(|(&(id, name), side)| {
+        let devices = mixer.devices_of(side);
+        let choices: Vec<_> = devices.iter().map(|own| serde_json::json!({"id":own.id, "name":own.name})).collect();
+        let now = devices.iter().find(|own| own.default).map(|own| &own.id);
+        serde_json::json!({"id":id, "name":name, "page":"Sound", "value":now, "choices":choices})
+    });
+    Ok(rows.collect())
+}
+
+pub fn set_default(side: usize, to: &str) -> Result<serde_json::Value> {
+    let mixer = quiet_lane();
+    let devices = mixer.devices_of(SIDES[side]);
+    let new = devices.iter().find(|own| own.id == to || own.name == to).context("Choose an available device.")?;
+    mixer.set_output(&new.id).map_err(Error::msg)?;
+    let before = devices.iter().find(|own| own.default).map(|own| &own.id);
+    Ok(serde_json::json!({"id":DEFAULTS[side].0, "before":before, "value":new.id}))
 }
 
 fn change(app: &mut App, key: String, work: impl FnOnce(&mut Desk) -> Result<()> + Send + 'static) {

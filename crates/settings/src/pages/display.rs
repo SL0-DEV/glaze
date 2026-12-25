@@ -1,5 +1,7 @@
 //! The screens. Anything that could leave a person without a picture is tried first and goes
 //! back by itself unless they say to keep it.
+mod arrange;
+
 use crate::{
     app::App,
     pages::Page,
@@ -9,11 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Error, Result, ensure};
 use glaze_app::{
-    glaze_ui::{
-        Role, TextRole,
-        el::{self, Align, Justify, PointerPhase, col, row, text, token},
-        icons::Icon,
-    },
+    glaze_ui::icons::Icon,
     kit::AlertDialog,
 };
 use glaze_bars::flyouts::{quick::QuickLane, toggles::night_light};
@@ -110,6 +108,8 @@ struct Mode {
 pub struct Screen {
     /// Its place among [`Layout::paths`].
     path: usize,
+    /// Windows' own name (`\\.\DISPLAY2`), by which they are numbered here.
+    device: String,
     name: String,
     at: (i32, i32),
     now: Mode,
@@ -139,8 +139,9 @@ pub struct State {
     chosen: usize,
     brightness: Option<u32>,
     pub trial: Option<Trial>,
-    /// Where the screens were dragged to, until the change is tried.
-    dragged: Option<Vec<(i32, i32)>>,
+    /// Where the person put the screens on the board, until Windows is told.
+    placed: Option<Vec<(i32, i32)>>,
+    drag: Option<arrange::Drag>,
 }
 
 impl Layout {
@@ -395,6 +396,7 @@ fn screens(layout: &Layout) -> Vec<Screen> {
         }
         found.push(Screen {
             path: at,
+            device,
             name: name.unwrap_or_else(|| "Built-in screen".into()),
             at: (picture.position.x, picture.position.y),
             now: Mode { width, height, hertz },
@@ -404,7 +406,7 @@ fn screens(layout: &Layout) -> Vec<Screen> {
             hdr: hdr(path),
         });
     }
-    found.sort_by_key(|screen| (!screen.main(), screen.at));
+    found.sort_by(|a, b| (a.device.len(), &a.device).cmp(&(b.device.len(), &b.device)));
     found
 }
 
@@ -453,10 +455,16 @@ pub fn load(app: &mut App) {
         || (Layout::read().map(|layout| screens(&layout)).unwrap_or_default(), together()),
         |app, (screens, together)| {
             let state = &mut app.state.display;
+            let places = |all: &[Screen]| all.iter().map(|own| (own.at, area(own))).collect::<Vec<_>>();
+            match &state.screens {
+                Some(before) if places(before) == places(&screens) => {}
+                // Another arrangement than the one the person was changing.
+                Some(_) => (state.placed, state.drag) = (None, None),
+                None => state.chosen = screens.iter().position(Screen::main).unwrap_or(0),
+            }
             state.chosen = state.chosen.min(screens.len().saturating_sub(1));
             state.screens = Some(screens);
             state.together = together;
-            state.dragged = None;
         },
     );
     // Asking the screen itself over its cable takes a moment, so it comes after.
@@ -498,6 +506,7 @@ fn attempt(app: &mut App, apply: impl FnOnce(&Layout) -> Result<()> + Send + 'st
         },
         |app, done| {
             app.state.display.trial = None;
+            app.state.display.placed = None;
             if let Err(error) = done {
                 app.fail(&error);
             }
@@ -523,112 +532,10 @@ pub fn dialog(app: &App) -> Option<ui::Dialog> {
     Some(dialog.confirm("Keep it", |app: &mut App| answer(app, true)).build())
 }
 
-/// Moves a dragged screen to the closest place where its edge touches another's, and never over
-/// one. `all` are the others' places and sizes.
-fn snap((x, y): (i32, i32), (w, h): (i32, i32), all: &[((i32, i32), (i32, i32))]) -> (i32, i32) {
-    let clear = |(x, y): (i32, i32)| {
-        all.iter().all(|&((ox, oy), (ow, oh))| x + w <= ox || ox + ow <= x || y + h <= oy || oy + oh <= y)
-    };
-    let mut places = Vec::new();
-    for &((ox, oy), (ow, oh)) in all {
-        // Beside it, sharing part of the edge, with the tops, middles or bottoms in line when close.
-        let line = |at: i32, own: i32, other: i32, size: i32| {
-            let near = [other, other + (size - own) / 2, other + size - own];
-            let close = near.into_iter().min_by_key(|to| to.abs_diff(at)).filter(|to| to.abs_diff(at) < 160);
-            close.unwrap_or(at.clamp(other - own + 1, other + size - 1))
-        };
-        let (along_y, along_x) = (line(y, h, oy, oh), line(x, w, ox, ow));
-        places.extend([(ox - w, along_y), (ox + ow, along_y), (along_x, oy - h), (along_x, oy + oh)]);
-    }
-    let far = |&(px, py): &(i32, i32)| (i64::from(px - x)).pow(2) + (i64::from(py - y)).pow(2);
-    places.into_iter().filter(|&at| clear(at)).min_by_key(far).unwrap_or((x, y))
-}
-
 /// The size of a screen's picture on the desktop.
 fn area(screen: &Screen) -> (i32, i32) {
     let (w, h) = (screen.now.width as i32, screen.now.height as i32);
     if screen.turned % 2 == 1 { (h, w) } else { (w, h) }
-}
-
-/// Where the screens are after one was let go: touching, with the main one at the corner Windows
-/// counts from.
-fn arranged(screens: &[Screen], places: &[(i32, i32)], moved: usize) -> Vec<(usize, (i32, i32))> {
-    let others: Vec<_> =
-        (0..screens.len()).filter(|&at| at != moved).map(|at| (places[at], area(&screens[at]))).collect();
-    let mut places = places.to_vec();
-    places[moved] = snap(places[moved], area(&screens[moved]), &others);
-    let main = screens.iter().position(Screen::main).unwrap_or(0);
-    let (x, y) = places[main];
-    screens.iter().zip(places).map(|(screen, at)| (screen.path, (at.0 - x, at.1 - y))).collect()
-}
-
-/// The screens as they stand, to drag into place.
-fn map(app: &App, screens: &[Screen]) -> ui::V {
-    const TALL: f32 = 190.0;
-    let state = &app.state.display;
-    let places: Vec<_> = state.dragged.clone().unwrap_or_else(|| screens.iter().map(|screen| screen.at).collect());
-    // The frame stays where the screens were, so nothing jumps while one is dragged.
-    let edge = |far: bool, side: fn((i32, i32)) -> i32| {
-        let ends = screens.iter().map(|s| side(s.at) + if far { side(area(s)) } else { 0 });
-        if far { ends.max() } else { ends.min() }.unwrap_or(0)
-    };
-    let (left, top) = (edge(false, |p| p.0), edge(false, |p| p.1));
-    let (wide, high) = ((edge(true, |p| p.0) - left) as f32, (edge(true, |p| p.1) - top) as f32);
-    let room = (app.window.size().0 - 340.0).clamp(260.0, 640.0);
-    let scale = (room / wide).min((TALL - 40.0) / high);
-    let mut board = el::el().w(wide * scale).h(high * scale);
-    for (at, (screen, place)) in screens.iter().zip(&places).enumerate() {
-        let (w, h) = area(screen);
-        let chosen = at == state.chosen;
-        let name = format!("{}{}", screen.name, if screen.main() { ", main screen" } else { "" });
-        let tile = col()
-            .key(format!("screen/{at}"))
-            .absolute((place.0 - left) as f32 * scale + 2.0, (place.1 - top) as f32 * scale + 2.0)
-            .w(w as f32 * scale - 4.0)
-            .h(h as f32 * scale - 4.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .radius(token::RADIUS_SMALL)
-            .fill(if chosen { token::ACCENT } else { token::FILL })
-            .role(Role::Button)
-            .label(name)
-            .on_press(move |app: &mut App| app.state.display.chosen = at)
-            .on_pointer(move |app: &mut App, event, _| {
-                let state = &mut app.state.display;
-                let Some(screens) = state.screens.as_ref().filter(|screens| screens.len() > 1 && state.trial.is_none()) else {
-                    return false;
-                };
-                match event.phase {
-                    PointerPhase::Move => {
-                        let places = state.dragged.get_or_insert_with(|| screens.iter().map(|screen| screen.at).collect());
-                        let start = screens[at].at;
-                        let far = event.travel();
-                        places[at] = (start.0 + (far.x / scale) as i32, start.1 + (far.y / scale) as i32);
-                        state.chosen = at;
-                        true
-                    }
-                    PointerPhase::Up => {
-                        let Some(places) = state.dragged.take() else { return false };
-                        let new = arranged(screens, &places, at);
-                        let same = screens.iter().zip(&new).all(|(screen, (_, to))| screen.at == *to);
-                        if !same {
-                            state.dragged = Some(new.iter().map(|(_, to)| *to).collect());
-                            attempt(app, move |now| now.clone().with_places(&new).set(SDC_APPLY));
-                        }
-                        true
-                    }
-                    PointerPhase::Cancel => state.dragged.take().is_some(),
-                    _ => false,
-                }
-            })
-            .child(
-                text((at + 1).to_string())
-                    .font(TextRole::Title2)
-                    .color(if chosen { token::ON_ACCENT } else { token::LABEL }),
-            );
-        board = board.child(tile);
-    }
-    row().key("screens").w_full().h(TALL).align(Align::Center).justify(Justify::Center).radius(token::RADIUS_CARD).fill(token::CARD).child(board)
 }
 
 fn on_path(app: &mut App, key: &str, path: usize, work: impl FnOnce(&DISPLAYCONFIG_PATH_INFO) -> Result<()> + Send + 'static) {
@@ -695,9 +602,9 @@ fn screen(app: &App, one: &Screen) -> Option<ui::V> {
     if many && !one.main() {
         rows.push(ui::Row::new("Main screen").detail("Where the bar’s menus and new windows open.").button(app, "Make it the main one", move |app| {
             let Some(screens) = &app.state.display.screens else { return };
-            let Some(own) = screens.iter().find(|own| own.path == path) else { return };
-            let places: Vec<_> =
-                screens.iter().map(|other| (other.path, (other.at.0 - own.at.0, other.at.1 - own.at.1))).collect();
+            let now = arrange::places(&app.state.display, screens);
+            let Some(&(x, y)) = screens.iter().zip(&now).find(|(own, _)| own.path == path).map(|(_, at)| at) else { return };
+            let places: Vec<_> = screens.iter().zip(now).map(|(own, at)| (own.path, (at.0 - x, at.1 - y))).collect();
             attempt(app, move |now| now.clone().with_places(&places).set(SDC_APPLY));
         }));
     }
@@ -710,8 +617,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
     let Some(screens) = &state.screens else { return vec![ui::waiting("Looking at the screens…")] };
     let mut parts = Vec::new();
     if screens.len() > 1 {
-        parts.push(map(app, screens));
-        parts.push(ui::note("Drag the screens to where they stand on your desk. Click one to change it."));
+        parts.extend(arrange::board(app, screens));
     }
     if let Some(at) = state.together {
         let row = ui::Row::new("With more than one display").icon(Icon::Desktop);
@@ -759,9 +665,10 @@ pub fn view(app: &App) -> Vec<ui::V> {
 mod tests {
     use super::*;
 
-    fn at(place: (i32, i32), width: u32, height: u32, path: usize) -> Screen {
+    pub(super) fn at(place: (i32, i32), width: u32, height: u32, path: usize) -> Screen {
         Screen {
             path,
+            device: String::new(),
             name: "Screen".into(),
             at: place,
             now: Mode { width, height, hertz: 60 },
@@ -784,17 +691,6 @@ mod tests {
         assert_eq!(steps([-2, -1, 3]), Some((1, 0, 5)));
         assert_eq!(steps([0, 0, 0]), Some((0, 0, 0)));
         assert_eq!(steps([-20, 0, 1]), None);
-    }
-
-    #[test]
-    fn a_dragged_screen_lands_beside_another() {
-        let screens = [at((0, 0), 1920, 1080, 0), at((1920, 0), 2560, 1440, 1)];
-        // Let go over the first one's left half: it goes to its left, tops in line.
-        let left = arranged(&screens, &[(0, 0), (-2400, 40)], 1);
-        assert_eq!(left, [(0, (0, 0)), (1, (-2560, 0))]);
-        // The main screen stays where Windows counts from, so the other one moves.
-        let main = arranged(&screens, &[(4600, 30), (1920, 0)], 0);
-        assert_eq!(main, [(0, (0, 0)), (1, (-2560, 0))]);
     }
 
     #[test]

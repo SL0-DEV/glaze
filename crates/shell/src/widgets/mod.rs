@@ -2638,6 +2638,12 @@ impl Widgets {
                 let Some((key, _, page)) = view::toggle_at(hit) else { return };
                 if let Some((switch, on)) = view::toggles::switch(m, key) {
                     self.switch(id, Some((hit, switches::Change::new(switch, !on))));
+                } else if let Some(kind) = view::toggles::flyout(key) {
+                    let Some(entry) = self.entries.get(id) else { return };
+                    let Some(tile) = entry.surface.shown().hits.iter().find(|h| h.id == hit) else { return };
+                    let Some(monitor) = self.monitors.get(entry.monitor) else { return };
+                    let (x, y) = entry.surface.origin();
+                    crate::flyouts::open(kind, tile.rect.offset(x as f32, y as f32), monitor);
                 } else {
                     m.action_hit = Some(hit);
                     m.action_at = Some(Instant::now());

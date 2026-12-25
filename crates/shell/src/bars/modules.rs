@@ -9,6 +9,7 @@ use glaze_bars::network;
 use glaze_ui::icons::{Icon, IconPath};
 use glaze_ui::{Op, Point, Rect, Rgba, Theme, kit};
 
+use super::live::{self, Live};
 use super::readings::{self, PAST, Timer};
 use super::services::{Model, percent};
 
@@ -240,6 +241,7 @@ pub fn facts(module: Module, model: &Model, options: Option<&ModuleOptions>) -> 
             }
         }
         Module::Trash => Facts { quiet: !model.trash_full, ..Facts::default() },
+        Module::Live => Facts { quiet: Live::now(model).is_none(), ..Facts::default() },
         Module::Visualizer => Facts { quiet: more.spectrum.iter().all(|v| *v == 0.0), ..Facts::default() },
         _ => Facts::default(),
     };
@@ -264,7 +266,7 @@ fn bytes(bytes: u64) -> String {
 }
 
 /// `4:05`, or `1:20:00` for the long ones. A started second counts as whole.
-fn left(timer: &Timer, now: Instant) -> String {
+pub fn left(timer: &Timer, now: Instant) -> String {
     let seconds = timer.left(now).as_secs_f64().ceil() as u64;
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
@@ -334,7 +336,7 @@ pub fn icon(module: Module, model: &Model) -> Option<Icon> {
         Module::Keys => CAPS,
         Module::Trash => Icon::Delete,
         Module::Desktop => Icon::Desktop,
-        Module::Visualizer => Icon::Music,
+        Module::Visualizer | Module::Live => Icon::Music,
         _ => return None,
     })
 }
@@ -462,6 +464,17 @@ pub fn tooltip(module: Module, model: &Model, facts: &Facts) -> Option<String> {
         Module::Keys => "Caps Lock is on".into(),
         Module::Trash => if model.trash_full { "Recycle Bin (full)" } else { "Recycle Bin (empty)" }.into(),
         Module::Desktop => "Show desktop".into(),
+        Module::Live => {
+            let live = Live::now(model)?;
+            let click = match live {
+                Live::Level { .. } => "click for each app",
+                Live::Song { playing: true, .. } => "click to pause, scroll for the volume",
+                Live::Song { .. } => "click to play, scroll for the volume",
+                Live::Timer { over: true, .. } => "click to stop",
+                Live::Timer { .. } => "click to pause",
+            };
+            format!("{} · {click}", live.says())
+        }
         Module::Visualizer => match &model.media {
             Some(media) if media.playing => media.title.clone(),
             _ => "Whatever is playing".into(),
@@ -483,11 +496,13 @@ pub struct Drawing {
     pub centered: bool,
     /// Device px.
     pub width: f32,
+    /// Its own color; else the item's.
+    pub ink: Option<Rgba>,
 }
 
 impl Drawing {
-    /// `module`'s, with the past where it keeps one. Its width follows the icon's, `icon` px.
-    pub fn new(module: Module, graph: Graph, model: &Model, level: f64, icon: f32, scale: f32) -> Self {
+    /// `module`'s, with the past where it keeps one. A ring is `ring` px across.
+    pub fn new(module: Module, graph: Graph, model: &Model, level: f64, ring: f32, scale: f32) -> Self {
         let past = &model.more.past;
         let line = match module {
             Module::Cpu | Module::Stats => Some(&past.cpu),
@@ -502,7 +517,7 @@ impl Drawing {
         let width = match kind {
             Graph::Line => 34.0 * scale,
             Graph::Bars => 12.0 * 3.0 * scale - scale,
-            Graph::Ring => icon,
+            Graph::Ring => ring,
             Graph::Level => 5.0 * scale,
         };
         Self {
@@ -511,6 +526,7 @@ impl Drawing {
             level: (level as f32 / 100.0).clamp(0.0, 1.0),
             centered: false,
             width: width.round(),
+            ink: None,
         }
     }
 
@@ -522,27 +538,23 @@ impl Drawing {
             points,
             level: 0.0,
             centered: true,
+            ink: None,
         }
     }
 
-    /// Draws it in the middle of `slot`, as tall as `height`.
+    /// The past belongs after the value it led to; what shows only the value stands before it.
+    pub fn trails(&self) -> bool {
+        matches!(self.kind, Graph::Line | Graph::Bars) && !self.centered
+    }
+
+    /// Draws it in the middle of `slot`, as tall as `height`, over what is empty in `ink`.
     pub fn draw(&self, f: &mut kit::Frame, slot: Rect, height: f32, ink: Rgba) {
         let top = (slot.top + (slot.height() - height) / 2.0).round();
         let r = Rect::new(slot.left.round(), top, self.width, height.round());
-        let faint = ink.with_alpha(ink.a * 0.22);
+        let faint = ink.with_alpha(ink.a * 0.2);
+        let ink = self.ink.unwrap_or(ink);
         match self.kind {
-            Graph::Ring => {
-                let width = (r.width() * 0.15).max(1.5);
-                let center = Point::new(r.left + r.width() / 2.0, slot.top + slot.height() / 2.0);
-                let radius = (r.width() - width) / 2.0;
-                let mut arc = |sweep: f32, color| {
-                    f.push(Op::Arc { center, radius, start: 0.0, sweep, width, color });
-                };
-                arc(std::f32::consts::TAU, faint);
-                if self.level > 0.005 {
-                    arc(std::f32::consts::TAU * self.level.min(0.999), ink);
-                }
-            }
+            Graph::Ring => live::ring(f, Rect::new(r.left, slot.top, r.width(), slot.height()), self.level, ink, faint),
             Graph::Level => {
                 let radius = r.width() / 2.0;
                 f.fill(r, radius, faint);

@@ -1,5 +1,6 @@
 //! On-demand Windows providers, exposed as plain Rust calls for native flyouts.
 pub mod arrivals;
+pub mod bluetooth;
 pub mod clipboard;
 pub mod controls;
 pub mod index;
@@ -8,6 +9,7 @@ pub mod mixer;
 pub mod notifications;
 pub mod quick;
 pub mod toggles;
+pub mod vpn;
 pub mod wifi;
 pub mod winkey;
 use crate::actions::Topic;

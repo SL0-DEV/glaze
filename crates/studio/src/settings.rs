@@ -67,7 +67,6 @@ impl Place {
             Place::Bars(Some(Bar::Dock)) => "Bars › Dock",
             Place::BarsPanel(Panel::Start) => "Bars › Start menu",
             Place::BarsPanel(Panel::Calendar) => "Bars › Calendar",
-            Place::BarsPanel(Panel::Sound) => "Bars › Sound",
             Place::BarsPanel(Panel::Tray) => "Bars › Tray",
             Place::BarsPanel(Panel::Notifications) => "Bars › Notifications",
             Place::Settings(Section::General) => "Settings › General",
@@ -1544,16 +1543,6 @@ pub static SETTINGS: &[Setting] = &[
         Place::BarsPanel(Panel::Calendar),
     )
     .words("world clock time zone"),
-    sw(
-        "sound_switch",
-        "Switch the output device",
-        "From the sound panel",
-        B,
-        "/audio/switchOutput",
-        true,
-        Place::BarsPanel(Panel::Sound),
-    )
-    .words("audio speakers headphones mixer"),
     sw(
         "tray_host",
         "Collect the tray icons",

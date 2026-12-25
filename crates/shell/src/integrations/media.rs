@@ -44,6 +44,13 @@ impl BarMedia {
         }
         bar_changed(&mut state);
     }
+    /// The song's picture as a `data:` URI.
+    pub fn artwork(&self) -> Option<String> {
+        self.0.borrow().lease.as_ref()?.with_snapshot(|snapshot| match &snapshot.data {
+            Some(Data::Media(media)) => media.artwork.clone(),
+            _ => None,
+        })
+    }
     pub fn control(&self, action: glaze_bars::actions::MediaAction) {
         if let Some(lease) = &self.0.borrow().lease {
             let _ = lease.action(Action::Media(match action {

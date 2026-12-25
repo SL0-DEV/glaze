@@ -65,6 +65,7 @@ catalog! {
     Monitor => ("monitor", "System monitor"),
     Now => ("now", "Now playing"),
     Quiet => ("quiet", "Quiet"),
+    Row => ("row", "One row"),
 }
 
 catalog! {
@@ -114,6 +115,7 @@ catalog! {
     Porcelain => ("porcelain", "Porcelain"),
     Lines => ("lines", "Lines"),
     Tiles => ("tiles", "Tiles"),
+    Row => ("row", "One row"),
 }
 
 fn parse_bundle(source: &str, name: &dyn std::fmt::Debug) -> Value {
@@ -126,8 +128,8 @@ fn parse_bundle(source: &str, name: &dyn std::fmt::Debug) -> Value {
 /// The JSON a user's file resolves from, before parsing: each bar's design, then the preset,
 /// then the file with its shared `look` and `animation` folded under each bar's own. A design
 /// named in the file (`top.design`) beats the preset's; an unknown name is an error.
-/// A `floating` dock starts without modules: only the file's own lists count there, so what
-/// Studio lists is what the dock draws.
+/// A `floating` dock starts without modules, but for a design that is mainly its modules: only
+/// the file's own lists count there, so what Studio lists is what the dock draws.
 pub fn layered(raw: &Map<String, Value>) -> Result<Value, serde_json::Error> {
     let preset = match raw.get("preset") {
         Some(name) => Preset::deserialize(name)?,
@@ -142,13 +144,15 @@ pub fn layered(raw: &Map<String, Value>) -> Result<Value, serde_json::Error> {
     let top = named("top").map_or(Ok(TopDesign::default()), TopDesign::deserialize)?;
     let dock = named("dock").map_or(Ok(DockDesign::default()), DockDesign::deserialize)?;
     let ((top, top_modules), (dock, dock_modules)) = (top.parts(), dock.parts());
+    let bare = dock_modules.is_none();
     let mut value = serde_json::json!({ "top": top, "dock": dock });
     for modules in [dock_modules, top_modules].into_iter().flatten() {
         merge(&mut value, &serde_json::json!({ "modules": modules }));
     }
     merge(&mut value, &pairing);
     merge(&mut value, &Value::Object(fold_shared(raw)));
-    if let Some(dock) = value["dock"].as_object_mut()
+    if bare
+        && let Some(dock) = value["dock"].as_object_mut()
         && dock.get("style").is_none_or(|style| style == "floating")
     {
         for zone in ["left", "right"] {

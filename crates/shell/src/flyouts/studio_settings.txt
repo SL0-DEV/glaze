@@ -203,6 +203,5 @@ start_paste	Paste what you pick	Start menu	launcher clipboard history emoji snip
 start_currency	Convert money	Start menu	launcher currency exchange rate calculator
 start_win_key	The Windows key opens it	Start menu	windows key start
 calendar_zones	Other time zones	Calendar	world clock time zone
-sound_switch	Switch the output device	Sound	audio speakers headphones mixer
 tray_host	Collect the tray icons	Tray	notification area tray icons
 always_on_top	Always on top	Widgets	overlay widgets top

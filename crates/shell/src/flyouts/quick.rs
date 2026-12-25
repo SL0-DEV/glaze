@@ -1,21 +1,20 @@
-//! Control Center (quick settings): header with Settings and Power shortcuts, toggle tiles two
-//! to a row, Display and Sound slider cards (with live value readout and output device picker),
-//! a Now Playing media card (leased from SMTC only while open), and a battery footer on laptops.
+//! Quick settings. Four tiles say what this PC is connected to, plays through and how hard it
+//! works, each with a page of its own in the same panel (`Effect::Turn`); under them brightness
+//! and volume, a grid of small switches, what is playing, and a footer with the battery.
 //!
-//! Every tile is a real switch with live system readback (`controls`, read every five seconds
-//! while open and right after each change): radios, power mode and the hotspot through documented
-//! APIs; do not disturb, night light and airplane mode through `toggles` (undocumented, read back
-//! after each change). A tile shows the state Windows reports, never the one asked for. Secondary
-//! clicks open the matching Settings page.
+//! Every switch has live system readback (`controls`, read every five seconds while open and
+//! right after each change): radios, power mode and the hotspot through documented APIs; do not
+//! disturb, night light and airplane mode through `toggles` (undocumented, read back after each
+//! change). They show the state Windows reports, never the one asked for.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glaze_bars::actions::PowerAction;
 use glaze_bars::audio::Volume;
-use super::slider::{self, Latest, Readback};
+use glaze_bars::flyouts::bluetooth;
 use glaze_bars::flyouts::controls;
-use glaze_bars::flyouts::mixer::Device;
 use glaze_bars::flyouts::quick::{PowerMode, RadioKind};
 use glaze_bars::flyouts::toggles::Toggle;
 use glaze_bars::network::{self, Kind as Link, NetworkInfo};
@@ -24,37 +23,42 @@ use glaze_bars::wake::Msg;
 use glaze_integrations::{Action, Data, Lease, Provider, media::Action as MediaControl};
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{self, Align, Stack};
-use glaze_ui::{Entry, Frame, HitId, Image, MenuIcon, Op, Rect, Role, TextRole, Tile};
+use glaze_ui::{Frame, HitId, Image, Op, Rect, Role, TextRole};
 
-use super::kit::{
-    Kit, device_icon, header, header_button, slider_card_height, slider_card_labeled, volume_icon,
-};
-use super::{Cx, Effect, Kind, Panel, PanelCommand, Reply};
+use super::energy;
+use super::kit::{Kit, LEVEL, PAGE, device_icon, header_button, level, note, percentage, volume_icon};
+use super::slider::{self, Latest, Readback};
+use super::{Cx, Effect, Kind, Panel, Reply};
 
 const WIFI: HitId = 1;
-const WIFI_MORE: HitId = 2;
+const WIFI_PAGE: HitId = 2;
 const BLUETOOTH: HitId = 3;
-const POWER: HitId = 4;
-const HOTSPOT: HitId = 5;
-const DND: HitId = 6;
-const NIGHT_LIGHT: HitId = 7;
-const AIRPLANE: HitId = 8;
-const BRIGHTNESS: HitId = 9;
-const VOLUME: HitId = 10;
-const MUTE: HitId = 11;
-const MIXER: HitId = 12;
-const SETTINGS: HitId = 13;
-const BLUETOOTH_MORE: HitId = 14;
-const POWER_MENU: HitId = 15;
-const OUTPUT_PICKER: HitId = 16;
-const MEDIA_PREV: HitId = 17;
-const MEDIA_TOGGLE: HitId = 18;
-const MEDIA_NEXT: HitId = 19;
-const BATTERY_SETTINGS: HitId = 20;
+const BLUETOOTH_PAGE: HitId = 4;
+const SOUND_PAGE: HitId = 5;
+const ENERGY_PAGE: HitId = 6;
+const BRIGHTNESS: HitId = 7;
+const VOLUME: HitId = 8;
+const MUTE: HitId = 9;
+const MEDIA_PREV: HitId = 10;
+const MEDIA_TOGGLE: HitId = 11;
+const MEDIA_NEXT: HitId = 12;
+const BATTERY: HitId = 13;
+const SETTINGS: HitId = 14;
+const LOCK: HitId = 15;
+const POWER: HitId = 16;
+const DND: HitId = 20;
+const NIGHT_LIGHT: HitId = 21;
+const DARK: HitId = 22;
+const AWAKE: HitId = 23;
+const AIRPLANE: HitId = 24;
+const HOTSPOT: HitId = 25;
+const SCREENSHOT: HitId = 26;
+const PICK_COLOR: HitId = 27;
 
-/// A tile's height and the gap between blocks, design px.
-const TILE: f32 = 58.0;
-const GAP: f32 = 10.0;
+/// Heights of a tile and a small switch, and the gap between everything, design px.
+const TILE: f32 = 56.0;
+const SWITCH: f32 = 54.0;
+const GAP: f32 = 8.0;
 /// Media card height, design px.
 const MEDIA_CARD_H: f32 = 68.0;
 
@@ -68,19 +72,44 @@ pub struct MediaCard {
     pub artwork_src: Option<String>,
 }
 
+/// One of the four tiles.
+struct Tile {
+    icon: Icon,
+    title: &'static str,
+    subtitle: String,
+    on: bool,
+    /// What a click switches (id, and whether it can be now); without it the whole tile opens
+    /// the page.
+    switch: Option<(HitId, bool)>,
+    page: HitId,
+}
+
+/// A small switch, or with `on` `None` something to do.
+struct Small {
+    id: HitId,
+    icon: Icon,
+    label: &'static str,
+    /// The full name, where `label` is short for it.
+    name: &'static str,
+    on: Option<bool>,
+}
+
 pub struct Quick {
     /// What Windows reports (radios, power mode, the toggles), `None` until first read.
     live: Option<controls::State>,
     /// The display's brightness, 0–100 (its own slower read: DDC/CI).
     display: Option<u32>,
     volume: Option<Volume>,
-    /// Available audio output devices for the Sound card's device picker dropdown.
-    devices: Vec<Device>,
+    /// The output that is playing.
+    output: Option<String>,
     mixer_dirty: bool,
-    switch_output: bool,
     network: NetworkInfo,
+    /// The connected Bluetooth devices' names.
+    connected: Vec<String>,
+    awake: bool,
     battery: Option<Battery>,
-    /// Active SMTC media lease, held only while Control Center is open.
+    left: Option<Duration>,
+    /// Active SMTC media lease, held only while quick settings is open.
     media_lease: Option<Lease>,
     media_revision: u64,
     media: Option<MediaCard>,
@@ -97,8 +126,6 @@ pub struct Quick {
     jobs: VecDeque<bool>,
     /// When the switches and the display are read again.
     poll_due: Instant,
-    /// Anchored output-device dropdown entries.
-    menu_entries: Vec<Entry<PanelCommand>>,
 }
 
 /// How often the open panel reads the system again. Changes are read back at once; this only
@@ -111,7 +138,10 @@ struct Last {
     live: Option<controls::State>,
     display: Option<u32>,
     volume: Option<Volume>,
-    devices: Vec<Device>,
+    output: Option<String>,
+    connected: Vec<String>,
+    media: Option<MediaCard>,
+    artwork: Option<Arc<Image>>,
 }
 
 thread_local! {
@@ -120,42 +150,45 @@ thread_local! {
 
 impl Drop for Quick {
     fn drop(&mut self) {
-        let last = Last {
+        LAST.set(Last {
             live: self.live.take(),
             display: self.display,
             volume: self.volume,
-            devices: std::mem::take(&mut self.devices),
-        };
-        LAST.with_borrow_mut(|l| *l = last);
+            output: self.output.take(),
+            connected: std::mem::take(&mut self.connected),
+            media: self.media.take(),
+            artwork: self.artwork.take(),
+        });
     }
 }
 
 impl Quick {
     pub fn new(cx: &mut Cx) -> Self {
-        let switch_output = cx.look.switch_output;
         let mut brightness_read = Readback::default();
         brightness_read.request();
         cx.lanes
             .quick(|_| Reply::QuickControl(controls::read(), None));
         cx.lanes.mixer(|lane| Reply::Outputs(lane.devices()));
-        let media_lease = crate::integrations::acquire(Provider::Media).ok();
+        cx.lanes.devices(|| Reply::Bluetooth(bluetooth::paired().map_err(|e| e.message())));
         // A reopen starts from what was last shown, so its first frame has its final layout;
         // the reads that follow update it in place.
         let last = LAST.with_borrow(Clone::clone);
         let mut quick = Self {
-            live: last.live,
+            live: last.live.or_else(controls::seen),
             display: last.display,
             // The endpoint (COM activation, tens of ms cold) is opened once on screen.
             volume: last.volume,
-            devices: last.devices,
+            output: last.output,
             mixer_dirty: false,
-            switch_output,
             network: network::read(None),
+            connected: last.connected,
+            awake: crate::awake::on(),
             battery: system::battery(),
-            media_lease,
+            left: system::battery_left(),
+            media_lease: crate::integrations::acquire(Provider::Media).ok(),
             media_revision: u64::MAX,
-            media: None,
-            artwork: None,
+            media: last.media,
+            artwork: last.artwork,
             brightness_drag: false,
             brightness_writes: Latest::default(),
             brightness_read,
@@ -164,7 +197,6 @@ impl Quick {
             error: None,
             jobs: VecDeque::from([false]),
             poll_due: Instant::now() + POLL,
-            menu_entries: Vec::new(),
         };
         quick.sync_media(cx);
         quick
@@ -178,10 +210,10 @@ impl Quick {
         volume: Option<Volume>,
         battery: Option<Battery>,
     ) -> Self {
-        Self::with_media(live, display, volume, battery, None, Vec::new())
+        Self::with_media(live, display, volume, battery, None, None)
     }
 
-    /// Shown with media and output devices (tests).
+    /// Shown with media and an output (tests).
     #[cfg(test)]
     pub fn with_media(
         live: controls::State,
@@ -189,21 +221,23 @@ impl Quick {
         volume: Option<Volume>,
         battery: Option<Battery>,
         media: Option<MediaCard>,
-        devices: Vec<Device>,
+        output: Option<&str>,
     ) -> Self {
         Self {
             live: Some(live),
             display,
             volume,
-            devices,
+            output: output.map(Into::into),
             mixer_dirty: false,
-            switch_output: true,
             network: NetworkInfo {
                 kind: Link::Wifi,
                 name: Some("Home".into()),
                 signal: Some(80),
             },
+            connected: Vec::new(),
+            awake: false,
             battery,
+            left: None,
             media_lease: None,
             media_revision: 0,
             media,
@@ -216,7 +250,6 @@ impl Quick {
             error: None,
             jobs: VecDeque::new(),
             poll_due: Instant::now() + POLL,
-            menu_entries: Vec::new(),
         }
     }
 
@@ -231,6 +264,8 @@ impl Quick {
         }
         self.media_revision = snapshot.revision;
         let next = match snapshot.data {
+            // Not looked yet: what played when the panel last closed most likely still does.
+            None => return false,
             Some(Data::Media(m)) if !m.title.is_empty() || !m.artist.is_empty() => {
                 let progress = match (m.position_ms, m.duration_ms) {
                     (Some(pos), Some(dur)) if dur > 0 => {
@@ -301,139 +336,178 @@ impl Quick {
         self.change(cx, move || toggle.set(!on).err())
     }
 
-    /// Active audio output device, if known.
-    fn active_device(&self) -> Option<&Device> {
-        self.devices
-            .iter()
-            .find(|d| d.default)
-            .or_else(|| self.devices.first())
-    }
-
-    fn output_menu(&self) -> Vec<Entry<PanelCommand>> {
-        let mut entries: Vec<_> = self
-            .devices
-            .iter()
-            .map(|device| Entry::Action {
-                label: device.name.clone(),
-                command: PanelCommand::SelectAudioOutput(device.id.clone()),
-                checked: Some(device.default),
-                enabled: self.switch_output,
-            })
-            .collect();
-        entries.push(Entry::Separator);
-        let label = if self.switch_output {
-            "Sound settings"
-        } else {
-            "Change output in Settings"
-        };
-        entries.push(
-            Entry::action(label, PanelCommand::OpenSoundSettings)
-                .with_icon(MenuIcon::Glyph(Icon::Settings.glyph())),
-        );
-        entries
-    }
-
-    /// The tiles, in Control Center's order: connectivity, then focus and display, then power.
-    fn tiles(&self) -> Vec<(Tile<'static>, String)> {
+    fn tiles(&self) -> [Tile; 4] {
         let live = self.live.as_ref();
-        let loading = live.is_none();
-        let enabled = !self.changing();
-        let on_off = |on: bool| if on { "On" } else { "Off" };
-        let mut tiles = Vec::new();
+        let ready = !self.changing();
+        let waiting = |is: &str| if live.is_none() { "…".to_owned() } else { is.to_owned() };
+        let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
         let wifi = self.radio(RadioKind::Wifi);
-        let wifi_detail = match wifi {
-            None if loading => "…".to_owned(),
-            None => "Unavailable".to_owned(),
-            Some(true) => self
-                .network
-                .name
-                .clone()
-                .filter(|_| self.network.kind == Link::Wifi)
-                .unwrap_or_else(|| "On".into()),
-            Some(false) => "Off".into(),
-        };
-        tiles.push((
-            Tile {
-                id: WIFI,
+        let name = self.network.name.clone();
+        let network = match (wifi, self.network.kind) {
+            (Some(on), link) => Tile {
                 icon: Icon::Wifi(3),
                 title: "Wi-Fi",
-                subtitle: "",
-                on: wifi == Some(true),
-                enabled: wifi.is_some() && enabled,
-                more: Some(WIFI_MORE),
+                subtitle: match name.filter(|_| on && link == Link::Wifi) {
+                    Some(name) => name,
+                    None if link == Link::Ethernet => "Using the cable".into(),
+                    None if on => "Not connected".into(),
+                    None => "Off".into(),
+                },
+                on,
+                switch: Some((WIFI, ready)),
+                page: WIFI_PAGE,
             },
-            wifi_detail,
-        ));
-        let bluetooth = self.radio(RadioKind::Bluetooth);
-        tiles.push((
-            Tile {
-                id: BLUETOOTH,
-                icon: Icon::Bluetooth,
-                title: "Bluetooth",
-                subtitle: "",
-                on: bluetooth == Some(true),
-                enabled: bluetooth.is_some() && enabled,
-                more: Some(BLUETOOTH_MORE),
-            },
-            match bluetooth {
-                None if loading => "…".into(),
-                None => "Unavailable".into(),
-                Some(on) => on_off(on).into(),
-            },
-        ));
-        let mut toggle = |id, icon, title, state: Option<bool>| {
-            if let Some(on) = state {
-                tiles.push((
-                    Tile {
-                        id,
-                        icon,
-                        title,
-                        subtitle: "",
-                        on,
-                        enabled,
-                        more: None,
-                    },
-                    on_off(on).into(),
-                ));
+            (None, link) => {
+                let (icon, title, state) = match link {
+                    Link::Ethernet => (Icon::Ethernet, "Ethernet", "Connected"),
+                    Link::Wifi => (Icon::Wifi(3), "Wi-Fi", "Connected"),
+                    Link::None => (Icon::Offline, "Network", "Not connected"),
+                };
+                let on = link != Link::None;
+                let subtitle = name.filter(|_| on).unwrap_or_else(|| state.into());
+                Tile { icon, title, subtitle, on, switch: None, page: WIFI_PAGE }
             }
         };
-        toggle(DND, Icon::Moon, "Do Not Disturb", live.and_then(|l| l.dnd));
-        toggle(
-            NIGHT_LIGHT,
-            Icon::NightLight,
-            "Night Light",
-            live.and_then(|l| l.night_light),
-        );
-        toggle(
-            AIRPLANE,
-            Icon::Airplane,
-            "Airplane Mode",
-            live.and_then(|l| l.airplane),
-        );
-        toggle(
-            HOTSPOT,
-            Icon::Hotspot,
-            "Hotspot",
-            live.and_then(|l| l.hotspot),
-        );
-        let power = live.and_then(|l| l.power);
-        tiles.push((
-            Tile {
-                id: POWER,
-                icon: Icon::Gauge,
-                title: "Power Mode",
-                subtitle: "",
-                on: power.is_some_and(|p| p != PowerMode::Balanced),
-                enabled: power.is_some() && enabled,
-                more: None,
+        let radio = self.radio(RadioKind::Bluetooth);
+        let bluetooth = Tile {
+            icon: Icon::Bluetooth,
+            title: "Bluetooth",
+            subtitle: match (radio, &self.connected[..]) {
+                (None, _) => waiting("Unavailable"),
+                (Some(true), [name]) => name.clone(),
+                (Some(true), [_, _, ..]) => format!("{} connected", self.connected.len()),
+                (Some(on), _) => on_off(on),
             },
-            match power {
-                None if loading => "…".into(),
-                None => "Unavailable".into(),
-                Some(mode) => power_label(mode).into(),
-            },
-        ));
-        tiles
+            on: radio == Some(true),
+            switch: radio.map(|_| (BLUETOOTH, ready)),
+            page: BLUETOOTH_PAGE,
+        };
+        let output = self.output.as_deref();
+        let sound = Tile {
+            icon: output.map_or(Icon::Speaker, device_icon),
+            title: "Sound",
+            subtitle: output.unwrap_or("No output").to_owned(),
+            on: false,
+            switch: None,
+            page: SOUND_PAGE,
+        };
+        let mode = live.and_then(|l| l.power);
+        let power = Tile {
+            icon: Icon::Gauge,
+            title: "Power",
+            subtitle: mode.map_or_else(|| waiting("Sleep and battery"), |mode| energy::name(mode).into()),
+            on: mode.is_some_and(|mode| mode != PowerMode::Balanced),
+            switch: None,
+            page: ENERGY_PAGE,
+        };
+        [network, bluetooth, sound, power]
+    }
+
+    /// The small switches this PC has; `dark`: how Glaze looks now.
+    fn small(&self, dark: bool) -> Vec<Small> {
+        let live = self.live.as_ref();
+        let switch = |id, icon, label, name, on: Option<bool>| on.map(|on| Small { id, icon, label, name, on: Some(on) });
+        let action = |id, icon, label, name| Some(Small { id, icon, label, name, on: None });
+        [
+            switch(DND, Icon::BellOff, "Quiet", "Do not disturb", live.and_then(|l| l.dnd)),
+            switch(NIGHT_LIGHT, Icon::NightLight, "Night light", "Night light", live.and_then(|l| l.night_light)),
+            switch(DARK, Icon::Moon, "Dark mode", "Dark mode", Some(dark)),
+            switch(AWAKE, Icon::Eye, "Keep awake", "Keep awake", Some(self.awake)),
+            switch(AIRPLANE, Icon::Airplane, "Airplane", "Airplane mode", live.and_then(|l| l.airplane)),
+            switch(HOTSPOT, Icon::Hotspot, "Hotspot", "Mobile hotspot", live.and_then(|l| l.hotspot)),
+            action(SCREENSHOT, Icon::Camera, "Screenshot", "Take a screenshot"),
+            action(PICK_COLOR, Icon::Droplet, "Pick color", "Pick a color from the screen"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn draw_tile(&self, f: &mut Frame, tile: &Tile, rect: Rect) {
+        let c = f.theme.color;
+        let radius = f.px(f.theme.radius.card);
+        f.fill(rect, radius, c.card);
+        let (chevron, rest) = rect.take_right(f.px(28.0), 0.0);
+        let enabled = tile.switch.is_none_or(|(_, enabled)| enabled);
+        match tile.switch {
+            Some((id, enabled)) => {
+                f.wash(id, rest, radius, enabled);
+                f.wash(tile.page, chevron, radius, true);
+            }
+            None => f.wash(tile.page, rect, radius, true),
+        }
+        let d = f.px(32.0);
+        let (disc, text) = Rect { left: rest.left + f.px(10.0), ..rest }.take_left(d, f.px(9.0));
+        let disc = disc.place(d, d, Align::Center, Align::Center);
+        let (fill, ink) = match (tile.on, enabled) {
+            (true, true) => (c.accent, c.on_accent),
+            (true, false) => (c.accent_wash, c.accent),
+            (false, _) => (c.fill, c.label),
+        };
+        f.fill(disc, d / 2.0, fill);
+        f.icon(disc, tile.icon, 16.0, ink);
+        let (title, sub) = (f.line(TextRole::Headline), f.line(TextRole::Footnote));
+        let text = text.place(text.width(), title + sub, Align::Start, Align::Center);
+        let (top, bottom) = text.take_top(title, 0.0);
+        f.text_in(top, tile.title, TextRole::Headline, c.label, Align::Start);
+        f.text_in(bottom, &tile.subtitle, TextRole::Footnote, c.secondary, Align::Start);
+        f.icon(chevron, Icon::ChevronRight, 13.0, c.tertiary);
+        let says = format!("{}, {}", tile.title, tile.subtitle);
+        match tile.switch {
+            Some((id, enabled)) => {
+                f.focus_ring(id, rest, radius);
+                f.hit(id, rest, Role::Switch, &says, enabled, Some(tile.on));
+                f.focus_ring(tile.page, chevron, radius);
+                f.hit(tile.page, chevron, Role::Button, &format!("More about {}", tile.title), true, None);
+            }
+            None => {
+                f.focus_ring(tile.page, rect, radius);
+                f.hit(tile.page, rect, Role::Button, &says, true, None);
+            }
+        }
+    }
+
+    fn draw_small(&self, f: &mut Frame, small: &Small, rect: Rect) {
+        let c = f.theme.color;
+        let radius = f.px(f.theme.radius.card);
+        let on = small.on == Some(true);
+        // Those of Glaze's own answer at once; Windows' wait while a change is on its way.
+        let enabled = !self.changing() || matches!(small.id, DARK | AWAKE | SCREENSHOT | PICK_COLOR);
+        f.fill(rect, radius, if on { c.accent } else { c.card });
+        f.wash(small.id, rect, radius, enabled);
+        let ink = if on { c.on_accent } else { c.label };
+        let (icon, label) = rect.inflate(-f.px(4.0)).take_top(f.px(28.0), 0.0);
+        f.icon(icon, small.icon, 17.0, ink);
+        let ink = if on { c.on_accent } else { c.secondary };
+        let label = Rect { bottom: label.top + f.line(TextRole::Caption), ..label };
+        f.text_in(label, small.label, TextRole::Caption, ink, Align::Center);
+        f.focus_ring(small.id, rect, radius);
+        let role = if small.on.is_some() { Role::Switch } else { Role::Button };
+        f.hit(small.id, rect, role, small.name, enabled, small.on);
+    }
+
+    /// The battery at the left, what to do with the PC at the right.
+    fn draw_footer(&self, f: &mut Frame, row: Rect) {
+        let c = f.theme.color;
+        let mut rest = row;
+        let buttons = [(SETTINGS, Icon::Settings, "Settings"), (LOCK, Icon::Lock, "Lock"), (POWER, Icon::Power, "Power")];
+        for (id, icon, label) in buttons.into_iter().rev() {
+            let (button, left) = rest.take_right(f.px(30.0), f.px(4.0));
+            header_button(f, id, button, icon, 28.0, label, false, true);
+            rest = left;
+        }
+        let Some(battery) = self.battery else { return };
+        let text = energy::charge(battery, self.left);
+        let style = f.font(TextRole::Callout);
+        let (width, _) = f.text.measure(&text, &style);
+        let button = Rect { right: (rest.left + f.px(38.0) + width).min(rest.right), ..rest };
+        let radius = f.control_radius(button.height());
+        f.wash(BATTERY, button, radius, true);
+        let (icon, words) = Rect { left: button.left + f.px(6.0), ..button }.take_left(f.px(20.0), f.px(6.0));
+        f.icon(icon, energy::battery_icon(battery), 17.0, c.secondary);
+        f.text_in(words, &text, TextRole::Callout, c.secondary, Align::Start);
+        f.focus_ring(BATTERY, button, radius);
+        f.hit(BATTERY, button, Role::Button, &format!("Battery, {text}"), true, None);
     }
 
     /// Draws the Now Playing media card inside `rect`.
@@ -486,12 +560,13 @@ impl Quick {
 
 /// Decodes a `data:image/...;base64,...` URI or file path into a `glaze_ui::Image`.
 fn decode_artwork(cx: &mut Cx, src: &str) -> Option<Arc<Image>> {
-    if let Some(rest) = src.strip_prefix("data:") {
-        let (_, b64) = rest.split_once(";base64,")?;
-        let bytes = decode_base64(b64)?;
-        return cx.ui.decode_image(&bytes, (96, 96)).ok().map(Arc::new);
-    }
-    cx.image(Some(src))
+    if src.starts_with("data:") { data_image(cx.ui, src, (96, 96)) } else { cx.image(Some(src)) }
+}
+
+/// The picture in a `data:image/...;base64,...` URI, at most `size`.
+pub(crate) fn data_image(ui: &glaze_ui::Ui, uri: &str, size: (u32, u32)) -> Option<Arc<Image>> {
+    let (_, base64) = uri.strip_prefix("data:")?.split_once(";base64,")?;
+    ui.decode_image(&decode_base64(base64)?, size).ok().map(Arc::new)
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -536,149 +611,57 @@ fn settings(uri: &str) -> Effect {
     Effect::Close
 }
 
-fn power_label(mode: PowerMode) -> &'static str {
-    match mode {
-        PowerMode::Efficiency => "Best efficiency",
-        PowerMode::Balanced => "Balanced",
-        PowerMode::Performance => "Best performance",
-    }
-}
-
-fn next_power(mode: PowerMode) -> PowerMode {
-    match mode {
-        PowerMode::Efficiency => PowerMode::Balanced,
-        PowerMode::Balanced => PowerMode::Performance,
-        PowerMode::Performance => PowerMode::Efficiency,
-    }
-}
-
 impl Panel for Quick {
     fn width(&self) -> f32 {
-        360.0
+        PAGE
+    }
+
+    fn slider_cap(&self, _: HitId) -> f32 {
+        LEVEL
     }
 
     fn view(&self, kit: &mut Kit) {
-        let tiles = self.tiles();
-        let brightness = self.display;
-        let volume = self.volume;
-        let battery = self.battery;
-        let error = self.error.as_deref();
-        let active_device = self.active_device().map(|d| d.name.clone());
-        let has_picker = self.devices.len() > 1;
         kit.frame(|f, area| {
-            let c = f.theme.color;
             let gap = f.px(GAP);
             let mut column = Stack::column(area, gap);
-            header(
-                f,
-                &mut column,
-                "Control Center",
-                &[
-                    (SETTINGS, Icon::Settings, "All settings", false),
-                    (POWER_MENU, Icon::Power, "Power", false),
-                ],
-            );
-            // The tiles, two to a row; an odd trailing tile spans the full width cleanly.
             let height = f.px(TILE);
-            let rows = tiles.len().div_ceil(2);
-            let grid = column.next(rows as f32 * height + rows.saturating_sub(1) as f32 * gap);
-            for (i, (tile, subtitle)) in tiles.iter().enumerate() {
-                let mut cell = layout::grid(grid, 2, gap, height, i);
-                if tiles.len() % 2 == 1 && i + 1 == tiles.len() {
-                    cell.left = grid.left;
-                    cell.right = grid.right;
-                }
-                let tile = Tile {
-                    subtitle: subtitle.as_str(),
-                    ..tile.clone()
-                };
-                f.tile(&tile, cell);
+            let tiles = column.next(2.0 * height + gap);
+            for (i, tile) in self.tiles().iter().enumerate() {
+                self.draw_tile(f, tile, layout::grid(tiles, 2, gap, height, i));
             }
-            // Display and Sound, each a card with live value readout and a Control Center slider.
-            let card = slider_card_height(f);
-            if let Some(level) = brightness {
-                let pct = format!("{level}%");
-                slider_card_labeled(
-                    f,
-                    column.next(card),
-                    "Display",
-                    Some(&pct),
-                    &[],
-                    (BRIGHTNESS, level as f32 / 100.0, "Brightness", Icon::Brightness),
-                );
+            if let Some(display) = self.display {
+                let value = display as f32 / 100.0;
+                let bar = column.next(f.px(LEVEL));
+                let slider = (BRIGHTNESS, value, "Brightness", Icon::Brightness);
+                level(f, bar, slider, &percentage(value, false), None);
             }
-            if let Some(volume) = volume {
-                let level = if volume.muted { 0.0 } else { volume.level };
-                let icon = volume_icon(level, volume.muted);
-                let mute_label = if volume.muted { "Unmute" } else { "Mute" };
-                let pct = if volume.muted {
-                    "Muted".to_owned()
-                } else {
-                    format!("{}%", (level * 100.0).round() as u32)
-                };
-                let mut btns = Vec::with_capacity(3);
-                if has_picker {
-                    let dev_icon = active_device
-                        .as_deref()
-                        .map_or(Icon::Speaker, device_icon);
-                    btns.push((OUTPUT_PICKER, dev_icon, "Audio output", false));
-                }
-                btns.push((MUTE, icon, mute_label, volume.muted));
-                btns.push((MIXER, Icon::ChevronRight, "Volume mixer", false));
-                slider_card_labeled(
-                    f,
-                    column.next(card),
-                    "Sound",
-                    Some(&pct),
-                    &btns,
-                    (VOLUME, level, "Volume", icon),
-                );
+            if let Some(volume) = self.volume {
+                let value = slider::level(volume);
+                let bar = column.next(f.px(LEVEL));
+                let slider = (VOLUME, value, "Volume", volume_icon(value, volume.muted));
+                let mute = if volume.muted { "Unmute" } else { "Mute" };
+                level(f, bar, slider, &percentage(value, volume.muted), Some((MUTE, mute)));
+            }
+            let small = self.small(f.theme.dark());
+            let columns = match small.len() {
+                n @ ..=4 => n,
+                5 | 6 => 3,
+                _ => 4,
+            };
+            let (height, rows) = (f.px(SWITCH), small.len().div_ceil(columns) as f32);
+            let grid = column.next(rows * height + (rows - 1.0) * gap);
+            for (i, small) in small.iter().enumerate() {
+                self.draw_small(f, small, layout::grid(grid, columns, gap, height, i));
             }
             if let Some(media) = &self.media {
                 let rect = column.next(f.px(MEDIA_CARD_H));
                 self.draw_media(f, rect, media);
             }
-            if let Some(error) = error {
-                let width = column.rect.width();
-                let lines = f.line_count(error, TextRole::Footnote, width, 2);
-                let at = column.next(lines as f32 * f.line(TextRole::Footnote));
-                f.paragraph(at.left, at.top, width, error, TextRole::Footnote, c.destructive, 2);
+            if let Some(error) = &self.error {
+                note(f, &mut column, error, f.theme.color.destructive);
             }
-            // Battery footer (shown only on battery-powered devices).
-            if let Some(b) = battery {
-                let foot = column.next(f.px(28.0));
-                let radius = f.control_radius(foot.height());
-                f.wash(BATTERY_SETTINGS, foot, radius, true);
-                let inner = Rect {
-                    left: foot.left + f.px(4.0),
-                    right: foot.right - f.px(4.0),
-                    ..foot
-                };
-                let (chev, rest) = inner.take_right(f.px(16.0), f.px(4.0));
-                f.icon(chev, Icon::ChevronRight, 13.0, c.tertiary);
-                let text = format!(
-                    "{}%{}",
-                    b.percent,
-                    if b.charging { " · Charging" } else { "" }
-                );
-                let (icon_r, text_r) = rest.take_left(f.px(20.0), f.px(6.0));
-                let level = if b.charging {
-                    Icon::Charging
-                } else {
-                    Icon::Battery((b.percent / 10).min(10))
-                };
-                f.icon(icon_r, level, 16.0, c.secondary);
-                f.text_in(text_r, &text, TextRole::Callout, c.secondary, Align::Start);
-                f.focus_ring(BATTERY_SETTINGS, foot, radius);
-                f.hit(
-                    BATTERY_SETTINGS,
-                    foot,
-                    Role::Button,
-                    &format!("Battery {text}"),
-                    true,
-                    None,
-                );
-            }
+            let footer = column.next(f.px(30.0));
+            self.draw_footer(f, footer);
             area.top + column.used()
         });
     }
@@ -694,18 +677,36 @@ impl Panel for Quick {
         );
         match id {
             WIFI => self.set_radio(RadioKind::Wifi, cx),
-            WIFI_MORE => Effect::Switch(Kind::Wifi),
             BLUETOOTH => self.set_radio(RadioKind::Bluetooth, cx),
-            BLUETOOTH_MORE => settings("ms-settings:bluetooth"),
+            WIFI_PAGE => Effect::Turn(Kind::Wifi),
+            BLUETOOTH_PAGE => Effect::Turn(Kind::Bluetooth),
+            SOUND_PAGE => Effect::Turn(Kind::Mixer),
+            ENERGY_PAGE | BATTERY => Effect::Turn(Kind::Energy),
+            POWER => Effect::Turn(Kind::Power),
+            SETTINGS => settings("ms-settings:"),
+            LOCK => {
+                system::power(PowerAction::Lock);
+                Effect::Close
+            }
             DND => self.flip(Toggle::Dnd, dnd, cx),
             NIGHT_LIGHT => self.flip(Toggle::NightLight, night, cx),
             AIRPLANE => self.flip(Toggle::Airplane, airplane, cx),
-            POWER => {
-                let Some(mode) = live.and_then(|l| l.power).filter(|_| !self.changing()) else {
-                    return Effect::None;
-                };
-                let next = next_power(mode);
-                self.change(cx, move || controls::set_power_mode(next).err())
+            DARK => {
+                // The panel is drawn again once its look has changed.
+                super::set_dark(!cx.look.theme().dark());
+                Effect::None
+            }
+            AWAKE => {
+                self.awake = crate::awake::toggle();
+                Effect::Redraw
+            }
+            SCREENSHOT => {
+                super::open_capture();
+                Effect::Close
+            }
+            PICK_COLOR => {
+                super::pick_color();
+                Effect::Close
             }
             HOTSPOT => {
                 let Some(on) = hotspot.filter(|_| !self.changing()) else {
@@ -721,17 +722,6 @@ impl Panel for Quick {
                     .and_then(|a| a.change(None, Some(!muted), None));
                 Effect::Redraw
             }
-            OUTPUT_PICKER => {
-                if self.devices.is_empty() {
-                    return Effect::Switch(Kind::Mixer);
-                }
-                self.menu_entries = self.output_menu();
-                Effect::Menu
-            }
-            MIXER => Effect::Switch(Kind::Mixer),
-            POWER_MENU => Effect::Switch(Kind::Power),
-            SETTINGS => settings("ms-settings:"),
-            BATTERY_SETTINGS => settings("ms-settings:powersleep"),
             MEDIA_PREV | MEDIA_TOGGLE | MEDIA_NEXT => {
                 if let Some(lease) = &self.media_lease {
                     let action = match id {
@@ -743,27 +733,6 @@ impl Panel for Quick {
                 }
                 Effect::Redraw
             }
-            _ => Effect::None,
-        }
-    }
-
-    fn menu(&mut self) -> Vec<Entry<PanelCommand>> {
-        std::mem::take(&mut self.menu_entries)
-    }
-
-    fn command(&mut self, command: PanelCommand, cx: &mut Cx) -> Effect {
-        match command {
-            PanelCommand::SelectAudioOutput(id) => {
-                if !self.switch_output {
-                    return settings("ms-settings:sound");
-                }
-                cx.lanes.mixer(move |lane| match lane.set_output(&id) {
-                    Ok(()) => Reply::Outputs(lane.devices()),
-                    Err(e) => Reply::Failed(e),
-                });
-                Effect::Redraw
-            }
-            PanelCommand::OpenSoundSettings => settings("ms-settings:sound"),
             _ => Effect::None,
         }
     }
@@ -821,14 +790,19 @@ impl Panel for Quick {
                 changed
             }
             Reply::Outputs(devices) => {
-                let changed = self.devices != *devices;
-                let switched = self.devices.iter().find(|d| d.default).map(|d| &d.id)
-                    != devices.iter().find(|d| d.default).map(|d| &d.id);
-                self.devices.clone_from(devices);
-                if switched && let Some(audio) = cx.lanes.audio.as_mut() {
+                let output = devices.iter().find(|d| d.default).map(|d| d.name.clone());
+                let changed = self.output != output;
+                self.output = output;
+                if changed && let Some(audio) = cx.lanes.audio.as_mut() {
                     audio.follow_default();
                     self.volume = audio.read();
                 }
+                changed
+            }
+            Reply::Bluetooth(Ok(devices)) => {
+                let connected = devices.iter().filter(|d| d.connected).map(|d| d.name.clone()).collect();
+                let changed = self.connected != connected;
+                self.connected = connected;
                 changed
             }
             Reply::Failed(e) => {
@@ -864,14 +838,15 @@ impl Panel for Quick {
         self.sync_media(cx) || previous != self.volume
     }
 
+    /// A right click opens a tile's page, and Windows' own page of a small switch.
     fn context(&mut self, id: HitId, _: &mut Cx) -> Effect {
         match id {
-            WIFI => settings("ms-settings:network-wifi"),
-            BLUETOOTH => settings("ms-settings:bluetooth"),
-            POWER => settings("ms-settings:powersleep"),
+            WIFI => Effect::Turn(Kind::Wifi),
+            BLUETOOTH => Effect::Turn(Kind::Bluetooth),
             HOTSPOT => settings("ms-settings:network-mobilehotspot"),
             DND => settings("ms-settings:notifications"),
             NIGHT_LIGHT => settings("ms-settings:nightlight"),
+            DARK => settings("ms-settings:colors"),
             AIRPLANE => settings("ms-settings:network-airplanemode"),
             _ => Effect::None,
         }
@@ -893,7 +868,9 @@ impl Panel for Quick {
                 cx.lanes.quick(move |lane| Reply::Quick(ticket, lane.read()));
             }
         }
-        (false, Some(self.poll_due))
+        let before = (self.battery, self.left, self.awake);
+        (self.battery, self.left, self.awake) = (system::battery(), system::battery_left(), crate::awake::on());
+        (before != (self.battery, self.left, self.awake), Some(self.poll_due))
     }
 
     fn changed(&mut self, msg: &Msg, _: &mut Cx) -> bool {
@@ -912,30 +889,5 @@ impl Panel for Quick {
             return changed;
         }
         false
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn output_menu_only_offers_device_switches_when_permitted() {
-        let mut quick = Quick::with(Default::default(), None, None, None);
-        quick.devices = vec![
-            Device { id: "a".into(), name: "Speakers".into(), default: true },
-            Device { id: "b".into(), name: "Headset".into(), default: false },
-        ];
-        for enabled in [true, false] {
-            quick.switch_output = enabled;
-            let menu = quick.output_menu();
-            assert!(matches!(menu[0].plain(), Entry::Action { checked: Some(true), .. }));
-            assert_eq!(menu[1].selectable(), enabled);
-            assert!(matches!(menu[1].plain(), Entry::Action {
-                command: PanelCommand::SelectAudioOutput(id), ..
-            } if id == "b"));
-            assert!(menu.last().unwrap().selectable());
-            assert!(menu.last().unwrap().icon().is_some());
-        }
     }
 }

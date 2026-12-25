@@ -2,7 +2,7 @@
 mod about;
 mod access;
 pub mod apps;
-mod bluetooth;
+pub mod bluetooth;
 mod display;
 mod home;
 mod keyboard;

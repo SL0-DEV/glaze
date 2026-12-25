@@ -337,6 +337,15 @@ pub fn battery() -> Option<Battery> {
     battery_of(&status)
 }
 
+/// How long the battery lasts at the present rate, when Windows can tell.
+pub fn battery_left() -> Option<std::time::Duration> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` outlives the call.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    let seconds = status.BatteryLifeTime;
+    (seconds != u32::MAX).then(|| std::time::Duration::from_secs(seconds.into()))
+}
+
 fn battery_of(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
     const NO_BATTERY: u8 = 128;
     const UNKNOWN: u8 = 255;

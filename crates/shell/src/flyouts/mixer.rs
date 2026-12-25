@@ -1,11 +1,10 @@
-//! The volume mixer: unified Sound header, output devices in a grouped card (switching the
-//! default requires `audio.switchOutput`, else Sound settings), master volume in a slider card
-//! with live percentage, and per-app sliders in a scrollable card with type-to-filter.
+//! Sound: the volume, the outputs and microphones (a click makes one the default), and a slider
+//! per app in a scrolling card with type-to-filter.
 
 use std::time::Instant;
 
 use glaze_bars::audio::Volume;
-use glaze_bars::flyouts::mixer::{MixerState, Session};
+use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
 use glaze_bars::flyouts::{Done, Watched};
 use glaze_bars::system;
 use glaze_bars::wake::Msg;
@@ -16,8 +15,8 @@ use glaze_ui::{Accessory, Frame, HitId, Lead, ListRow, Op, Rect, Scroll, TextRol
 use super::filter::TypeFilter;
 use super::slider::{self, Latest, Readback};
 use super::kit::{
-    CARD_INSET, Kit, device_icon, footer, header, header_button, list_card, row_separator,
-    slider_card_height, slider_card_labeled, volume_icon,
+    self, CARD_INSET, Kit, LEVEL, PAGE, device_icon, header, header_button, list_card, note, note_height,
+    percentage, row_separator, volume_icon,
 };
 use super::{Cx, Effect, LIST, Panel, Reply};
 
@@ -25,8 +24,11 @@ const MASTER: HitId = 1;
 const MUTE: HitId = 2;
 const SETTINGS: HitId = 3;
 const CLEAR_FILTER: HitId = 4;
-/// Output devices: `DEVICES + index`.
-const DEVICES: HitId = 100;
+/// Shows the other microphones, or folds them away.
+const FOLD: HitId = 5;
+/// Output devices: `OUTPUTS + index`; microphones: `INPUTS + index`.
+const OUTPUTS: HitId = 100;
+const INPUTS: HitId = 400;
 /// Sessions: a slider at `LIST + 2 * index`, its mute button at `+ 1`.
 const SESSIONS: HitId = LIST;
 
@@ -46,7 +48,8 @@ impl Drop for Mixer {
 pub struct Mixer {
     state: Option<MixerState>,
     volume: Option<Volume>,
-    switchable: bool,
+    /// Every microphone shows, not only the one in use.
+    unfolded: bool,
     /// Session icons, decoded.
     icons: Vec<Option<std::sync::Arc<glaze_ui::Image>>>,
     error: Option<String>,
@@ -62,13 +65,12 @@ pub struct Mixer {
 
 impl Mixer {
     pub fn new(cx: &mut Cx) -> Self {
-        let switchable = cx.look.switch_output;
         let mut readback = Readback::default();
         readback.request();
         Self {
             state: LAST.with_borrow(|l| l.0.clone()),
             volume: LAST.with_borrow(|l| l.1),
-            switchable,
+            unfolded: false,
             icons: Vec::new(),
             error: None,
             dragging: false,
@@ -84,7 +86,7 @@ impl Mixer {
     pub fn with(state: MixerState, volume: Option<Volume>) -> Self {
         Self {
             icons: vec![None; state.sessions.len()],
-            switchable: state.switchable,
+            unfolded: false,
             state: Some(state),
             volume,
             error: None,
@@ -96,7 +98,6 @@ impl Mixer {
             scroll: Scroll::default(),
         }
     }
-
 
     fn session(&mut self, id: HitId) -> Option<(usize, &mut Session)> {
         let index = id.checked_sub(SESSIONS)? as usize / 2;
@@ -121,11 +122,7 @@ impl Mixer {
         let label = if session.muted { "Unmute" } else { "Mute" };
         let icon = volume_icon(level, session.muted);
         header_button(f, slider + 1, mute, icon, 24.0, label, session.muted, true);
-        let pct = if session.muted {
-            "Muted".to_owned()
-        } else {
-            format!("{}%", (level * 100.0).round() as u32)
-        };
+        let pct = percentage(level, session.muted);
         let pct_style = f.font(TextRole::Footnote);
         let (pct_w, _) = f.text.measure(&pct, &pct_style);
         let (pct_rect, head) = head.take_right((pct_w + f.px(4.0)).ceil(), f.px(6.0));
@@ -156,40 +153,67 @@ impl Mixer {
 const APP: f32 = 4.0 + 24.0 + 6.0 + 28.0 + 4.0;
 const APP_GAP: f32 = 6.0;
 
+/// A titled card with one row per device, each hit `base +` its number. `fold`: whether it is
+/// unfolded, for a list that shows only the device in use until asked.
+fn devices(
+    f: &mut Frame,
+    column: &mut Stack,
+    title: &str,
+    base: HitId,
+    list: &[(usize, &Device)],
+    icon: impl Fn(&str) -> Icon,
+    fold: Option<bool>,
+) {
+    let head = column.next(f.px(22.0));
+    f.section_header(head, title, fold.map(|open| (FOLD, if open { "Show less" } else { "Change" })));
+    let row_h = f.px(f.theme.metrics.row_single);
+    list_card(f, column, list.len() as f32 * row_h, |f, inner| {
+        let mut rows = Stack::column(inner, 0.0);
+        for (at, &(i, device)) in list.iter().enumerate() {
+            let rect = rows.next(row_h);
+            if at > 0 {
+                row_separator(f, inner, rect.top);
+            }
+            let row = ListRow {
+                id: base + i as HitId,
+                lead: Lead::Badge(icon(&device.name), device.default),
+                title: &device.name,
+                subtitle: None,
+                accessory: if device.default { Accessory::Check } else { Accessory::None },
+                selected: false,
+                enabled: true,
+            };
+            f.row(&row, rect);
+        }
+    });
+}
+
 impl Panel for Mixer {
     fn width(&self) -> f32 {
-        348.0
+        PAGE
+    }
+
+    fn slider_cap(&self, id: HitId) -> f32 {
+        if id == MASTER { LEVEL } else { 28.0 }
     }
 
     fn view(&self, kit: &mut Kit) {
+        let back = kit.back;
         kit.frame(|f, area| {
             let c = f.theme.color;
             let mut column = Stack::column(area, f.px(8.0));
-            header(f, &mut column, "Sound", &[]);
+            header(f, &mut column, "Sound", back, &[(SETTINGS, Icon::Settings, "Sound settings", false)]);
             self.filter.view(f, &mut column, CLEAR_FILTER);
 
             if let Some(volume) = self.volume {
-                let level = if volume.muted { 0.0 } else { volume.level };
-                let label = if volume.muted { "Unmute" } else { "Mute" };
+                let level = slider::level(volume);
+                let bar = column.next(f.px(LEVEL));
+                let says = percentage(level, volume.muted);
+                let mute = if volume.muted { "Unmute" } else { "Mute" };
                 let icon = volume_icon(level, volume.muted);
-                let pct = if volume.muted {
-                    "Muted".to_owned()
-                } else {
-                    format!("{}%", (level * 100.0).round() as u32)
-                };
-                let h = slider_card_height(f);
-                slider_card_labeled(
-                    f,
-                    column.next(h),
-                    "Master volume",
-                    Some(&pct),
-                    &[(MUTE, icon, label, volume.muted)],
-                    (MASTER, level, "Volume", icon),
-                );
+                kit::level(f, bar, (MASTER, level, "Volume", icon), &says, Some((MUTE, mute)));
             }
 
-            // Output devices inside a concentric grouped card.
-            f.section_header(column.next(f.px(22.0)), "Output", None);
             match &self.state {
                 None => {
                     let h = f.empty(column.rest(), Some(Icon::Speaker), "Loading audio devices…", None);
@@ -200,32 +224,16 @@ impl Panel for Mixer {
                     column.next(h);
                 }
                 Some(state) => {
-                    let row_h = f.px(f.theme.metrics.row_single);
-                    let total = state.devices.len() as f32 * row_h;
-                    list_card(f, &mut column, total, |f, inner| {
-                        let mut rows = Stack::column(inner, 0.0);
-                        for (i, device) in state.devices.iter().enumerate() {
-                            let rect = rows.next(row_h);
-                            if i > 0 {
-                                row_separator(f, inner, rect.top);
-                            }
-                            let row = ListRow {
-                                id: DEVICES + i as HitId,
-                                lead: Lead::Badge(device_icon(&device.name), device.default),
-                                title: &device.name,
-                                subtitle: None,
-                                accessory: if device.default {
-                                    Accessory::Check
-                                } else {
-                                    Accessory::None
-                                },
-                                selected: false,
-                                enabled: true,
-                            };
-                            f.row(&row, rect);
-                        }
-                    });
+                    let rows: Vec<_> = state.devices.iter().enumerate().collect();
+                    devices(f, &mut column, "Output", OUTPUTS, &rows, device_icon, None);
                 }
+            }
+            // One microphone is in use and seldom changed: the others stay folded away.
+            if let Some(state) = self.state.as_ref().filter(|s| !s.inputs.is_empty()) {
+                let rows: Vec<_> =
+                    state.inputs.iter().enumerate().filter(|(_, d)| self.unfolded || d.default).collect();
+                let fold = (state.inputs.len() > rows.len() || self.unfolded).then_some(self.unfolded);
+                devices(f, &mut column, "Microphone", INPUTS, &rows, |_| Icon::Mic, fold);
             }
 
             let sessions = self.state.as_ref().map_or(&[][..], |s| &s.sessions[..]);
@@ -234,11 +242,8 @@ impl Panel for Mixer {
                 .enumerate()
                 .filter(|(_, s)| self.filter.matches(&s.name))
                 .collect();
-            let footer_h = f.px(9.0) + f.px(f.theme.metrics.row_single) + f.px(8.0);
-            let error_h = self
-                .error
-                .as_ref()
-                .map_or(0.0, |_| 2.0 * f.line(TextRole::Footnote) + f.px(8.0));
+            let gap = f.px(8.0);
+            let error_h = self.error.as_ref().map_or(0.0, |error| note_height(f, &column, error, gap));
             if !sessions.is_empty() {
                 f.section_header(column.next(f.px(22.0)), "Apps", None);
                 if filtered.is_empty() {
@@ -253,7 +258,7 @@ impl Panel for Mixer {
                     let (app, gap, inset) = (f.px(APP), f.px(APP_GAP), f.px(CARD_INSET));
                     let n = filtered.len() as f32;
                     let content = n * app + (n - 1.0) * gap + 2.0 * inset;
-                    let room = (column.rest().height() - footer_h - error_h).max(app + 2.0 * inset);
+                    let room = (column.rest().height() - error_h).max(app + 2.0 * inset);
                     let viewport = column.next(content.min(room));
                     let width = viewport.width();
                     f.scroll(viewport, &self.scroll, Instant::now(), |f, at| {
@@ -273,10 +278,8 @@ impl Panel for Mixer {
                 }
             }
             if let Some(error) = &self.error {
-                let at = column.next(error_h);
-                f.paragraph(at.left, at.top, at.width(), error, TextRole::Footnote, c.destructive, 2);
+                note(f, &mut column, error, c.destructive);
             }
-            footer(f, &mut column, SETTINGS, "Sound settings");
             area.top + column.used()
         });
     }
@@ -298,21 +301,23 @@ impl Panel for Mixer {
                 Effect::Redraw
             }
             SETTINGS => {
-                system::open("ms-settings:apps-volume".into());
+                system::open("ms-settings:sound".into());
                 Effect::Close
             }
-            id if (DEVICES..SESSIONS).contains(&id) => {
-                let device = self
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.devices.get((id - DEVICES) as usize))
-                    .cloned();
-                let Some(device) = device.filter(|d| !d.default) else {
+            FOLD => {
+                self.unfolded = !self.unfolded;
+                Effect::Redraw
+            }
+            id if (OUTPUTS..SESSIONS).contains(&id) => {
+                let Some(state) = &mut self.state else { return Effect::None };
+                let (list, i) =
+                    if id >= INPUTS { (&mut state.inputs, id - INPUTS) } else { (&mut state.devices, id - OUTPUTS) };
+                let Some(device) = list.get(i as usize).filter(|d| !d.default).cloned() else {
                     return Effect::None;
                 };
-                if !self.switchable {
-                    system::open("ms-settings:sound".into());
-                    return Effect::Close;
+                // Shown at once; what Windows made of it is read back.
+                for own in list.iter_mut() {
+                    own.default = own.id == device.id;
                 }
                 self.readback.request();
                 cx.lanes
@@ -320,7 +325,7 @@ impl Panel for Mixer {
                         Ok(()) => Reply::Done,
                         Err(e) => Reply::Failed(e),
                     });
-                Effect::None
+                Effect::Redraw
             }
             id if id >= SESSIONS && (id - SESSIONS) % 2 == 1 => {
                 let Some((_, session)) = self.session(id) else {
@@ -383,8 +388,7 @@ impl Panel for Mixer {
             return false;
         }
         if let Some(ticket) = self.readback.start() {
-            let switchable = self.switchable;
-            cx.lanes.mixer(move |lane| Reply::Mixer(ticket, lane.read(switchable)));
+            cx.lanes.mixer(move |lane| Reply::Mixer(ticket, lane.read()));
         }
         let previous = self.volume;
         if std::mem::take(&mut self.volume_dirty) && let Some(a) = cx.lanes.audio.as_mut() {

@@ -1,4 +1,5 @@
 //! Bar subscriptions and their deadlines. Providers start only for visible modules.
+use super::live;
 use super::readings::{Past, Readings, Sources};
 use crate::integrations::media::BarMedia as Media;
 use glaze_bars::{
@@ -181,6 +182,11 @@ pub struct Services {
     custom_due: Option<Instant>,
     windows_due: Option<Instant>,
     seconds: bool,
+    /// A bar shows the live pill.
+    live: bool,
+    /// The song's picture, and whether it is still to be decoded.
+    artwork: Option<String>,
+    cover_due: bool,
 }
 
 pub struct Changes {
@@ -255,6 +261,9 @@ impl Services {
             net_speed_due: None,
             notifications_due: None,
             custom_due: None,
+            live: false,
+            artwork: None,
+            cover_due: false,
             windows_due: None,
             seconds: false,
         })
@@ -275,6 +284,7 @@ impl Services {
     ) {
         let now = Instant::now();
         self.sources.subscribe(&topics, configs, now, &mut self.model.more);
+        self.live = configs.iter().any(|c| glaze_bars::actions::shows(c, glaze_bars::config::Module::Live));
         let on = |t| topics.contains(&t);
         if topics != self.topics {
             self.model.battery = on(Topic::Battery).then(system::battery).flatten();
@@ -366,6 +376,7 @@ impl Services {
             self.notifications_due,
             self.custom_due,
             self.windows_due,
+            self.model.more.heard,
             self.sources.deadline(),
         ]
         .into_iter()
@@ -387,6 +398,12 @@ impl Services {
                     apps = true;
                 }
                 Msg::Media(info) => {
+                    let artwork = self.live.then(|| self.media.artwork()).flatten();
+                    if self.artwork != artwork {
+                        self.artwork = artwork;
+                        self.cover_due = true;
+                        topics.insert(Topic::Media);
+                    }
                     if self.model.media != info {
                         self.model.media = info;
                         topics.insert(Topic::Media);
@@ -422,7 +439,14 @@ impl Services {
                 _ => {}
             }
         }
+        let known = self.model.volume.is_some();
         if self.audio.as_ref().is_some_and(|a| a.update(volume, &mut self.model.volume)) {
+            topics.insert(Topic::Volume);
+            if self.live && known {
+                self.hear();
+            }
+        }
+        if take_due(&mut self.model.more.heard, now) {
             topics.insert(Topic::Volume);
         }
         if self.sources.microphone.as_ref().is_some_and(|a| a.update(mic, &mut self.model.more.microphone)) {
@@ -513,6 +537,19 @@ impl Services {
             moved: bits & hooks::MOVED != 0,
             windows: bits & (hooks::WINDOWS | hooks::FOREGROUND) != 0,
             taskbar: bits & hooks::TASKBAR_SHOWN != 0,
+        }
+    }
+
+    /// Shows the volume in the live pill, also when a key could not change it any further.
+    pub fn hear(&mut self) {
+        self.model.more.heard = Some(Instant::now() + live::HEARD);
+    }
+
+    /// Decodes a new song's picture for the live pill.
+    pub fn read_cover(&mut self, ui: &glaze_ui::Ui) {
+        if std::mem::take(&mut self.cover_due) {
+            let decode = |uri: &String| crate::flyouts::data_image(ui, uri, live::COVER);
+            self.model.more.cover = self.artwork.as_ref().and_then(decode);
         }
     }
 

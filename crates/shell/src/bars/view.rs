@@ -8,6 +8,7 @@
 //! and tint. The shell supplies the rim there, while engine glass has its own optics.
 //! Items sit on whole device pixels, so text, icons and tray bitmaps stay crisp at every DPI.
 use super::{
+    live::{Live, Pill, still},
     look::Tokens,
     modules::{self as readouts, Drawing, Facts},
     services::Model,
@@ -66,6 +67,18 @@ pub struct Frame {
     /// Where a click means a dock icon although it isn't on it: its half of the gap to its
     /// neighbour, the plate above and below it, and the space down to the screen's edge.
     pub slots: Vec<(Rect, u32)>,
+    /// A split dock's islands in their order.
+    pub islands: Vec<Island>,
+}
+
+/// Where one island of a split dock rests: from and to along the dock, from the dock's middle,
+/// without what magnification or a glide does to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Island {
+    /// Which it is, whatever it holds right now.
+    pub key: String,
+    pub from: f32,
+    pub to: f32,
 }
 
 impl Frame {
@@ -184,6 +197,7 @@ struct Out {
     targets: Vec<Target>,
     shapes: Vec<(Rect, f32)>,
     slots: Vec<(Rect, u32)>,
+    islands: Vec<Island>,
 }
 
 impl Out {
@@ -201,6 +215,7 @@ impl Out {
             size,
             rest: vec![],
             slots: self.slots,
+            islands: self.islands,
         }
     }
 }
@@ -444,15 +459,32 @@ struct Content {
     font: TextStyle,
     /// The current desktop's workspace dot, or the app in front among the running ones.
     current: bool,
-    /// A picture of the module's measure, between the glyph and the text.
+    /// A picture of the module's measure: around the glyph, or beside the text.
     graph: Option<Drawing>,
+    /// The live pill, which draws itself.
+    live: Option<Pill>,
 }
 
 impl Content {
+    /// The glyph stands inside the graph's ring.
+    fn ringed(&self) -> bool {
+        !matches!(self.glyph, Glyph::None) && self.graph.as_ref().is_some_and(|g| g.kind == Graph::Ring)
+    }
+
+    /// The graph comes after the text.
+    fn trails(&self) -> bool {
+        !self.text.is_empty() && self.graph.as_ref().is_some_and(Drawing::trails)
+    }
+
+    /// The room a graph takes after the text, `gap` before it.
+    fn trail(&self, gap: f32) -> f32 {
+        self.graph.as_ref().filter(|_| self.trails()).map_or(0.0, |g| g.width + gap)
+    }
+
     /// The room the glyph and the graph take ahead of the text, `gap` after each.
     fn lead(&self, gap: f32) -> f32 {
-        let glyph = if matches!(self.glyph, Glyph::None) { 0.0 } else { self.icon };
-        let graph = self.graph.as_ref().map_or(0.0, |g| g.width);
+        let glyph = if matches!(self.glyph, Glyph::None) || self.ringed() { 0.0 } else { self.icon };
+        let graph = self.graph.as_ref().filter(|_| !self.trails()).map_or(0.0, |g| g.width);
         let mut lead = glyph + graph;
         if glyph > 0.0 && graph > 0.0 {
             lead += gap;
@@ -475,10 +507,10 @@ fn present(
     model: &Model,
     theme: &glaze_ui::Theme,
     color: Rgba,
+    height: f32,
     scale: f32,
 ) {
     let about = about(module);
-    let icon = c.icon;
     let plain = options.style.color.is_some();
     // A text only where the user asks for one: its first value.
     let first = about.fields.first().map(|(name, _)| format!("{{{name}}}"));
@@ -504,11 +536,18 @@ fn present(
         c.spans.clear();
     }
     if let (Some(graph), Some(level)) = (options.graph, facts.level) {
-        // A ring takes the icon's place, as round as it.
+        // A ring goes around the icon; in a bar too low for both it takes the icon's place.
+        let mut ring = (height * 0.64).min(28.0 * scale).round();
         if graph == Graph::Ring {
-            c.glyph = Glyph::None;
+            if ring < 20.0 * scale {
+                (ring, c.glyph) = (c.icon, Glyph::None);
+            } else {
+                c.icon = (ring * 0.5).round();
+            }
         }
-        c.graph = Some(Drawing::new(module, graph, model, level, icon, scale));
+        let mut drawing = Drawing::new(module, graph, model, level, ring, scale);
+        drawing.ink = (!plain).then_some(theme.color.accent);
+        c.graph = Some(drawing);
     }
     if let Some(tooltip) = &options.tooltip {
         c.tooltip = Some(facts.say(tooltip));
@@ -528,10 +567,15 @@ fn template_spans(format: &str, facts: &Facts, theme: &glaze_ui::Theme, color: R
         .collect()
 }
 
-/// Paints an item in the color of its limit, keeping its quiet parts quiet.
+/// Paints an item in the color of its limit, keeping its quiet parts quiet. With a graph, that
+/// and the icon say it, and the text stays calm.
 fn tint(c: &mut Content, from: Rgba, to: Rgba) {
-    c.color = to;
     c.glyph_color = Some(to);
+    if let Some(graph) = &mut c.graph {
+        graph.ink = Some(to);
+        return;
+    }
+    c.color = to;
     for span in &mut c.spans {
         if span.color == from {
             span.color = to;
@@ -707,6 +751,10 @@ fn contents(
         .and_then(|o| o.style.color.as_ref())
         .map_or(theme.color.label, |c| tokens.color(c));
     let icon_px = px(icon_size(module, config, kind, theme)) as u32;
+    let height = match kind {
+        BarKind::Top => px(config.top.height as f32),
+        BarKind::Dock => dock_pads(config, scale).thickness(config, scale),
+    };
     // One horizontal inner padding for icons and text alike so visual gaps between any pair of
     // neighbouring modules match at every bar height and DPI.
     let item_pad = px(options.and_then(|o| o.style.padding).unwrap_or(6.0));
@@ -726,16 +774,24 @@ fn contents(
     let mut output = Vec::new();
     let gap = px(theme.metrics.item);
     let widest = options.and_then(|o| o.max).unwrap_or(240.0);
+    // Numbers that run keep their width, or the bar would move with every digit.
+    let runs = matches!(module, ModuleRef::Builtin(m) if *m == Module::Clock || about(*m).level.is_some());
+    let steady = |text: &str| match text {
+        _ if !runs => text.to_owned(),
+        text if text.len() == 2 && text.ends_with('%') => "00%".into(),
+        text => still(text),
+    };
     // As wide as what it shows, its text up to `widest`.
     let fitted = |c: &Content, widest: f32, ui: &mut Ui| {
         let text = if c.text.is_empty() {
             0.0
         } else if c.spans.is_empty() {
-            ui.text.measure(&c.text, &c.font).0
+            ui.text.measure(&steady(&c.text), &c.font).0
         } else {
-            measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale).0
+            let spans: Vec<_> = c.spans.iter().map(|span| Span { text: steady(&span.text), ..span.clone() }).collect();
+            measure_spans(&mut ui.text, &spans, &c.font, c.icon, scale).0
         };
-        (text.min(px(widest)).ceil() + c.lead(gap) + 2.0 * item_pad).max(min_hit)
+        (text.min(px(widest)).ceil() + c.lead(gap) + c.trail(gap) + 2.0 * item_pad).max(min_hit)
     };
     // An item's glyph from the module's own `icon` option, else `glyph`.
     let mut add = |text: String, glyph: Glyph, target: Target, ui: &mut Ui, images: &mut Images| {
@@ -759,6 +815,7 @@ fn contents(
             font: font.clone(),
             current: false,
             graph: None,
+            live: None,
         };
         item.width = if fluent_search {
             px(if kind == BarKind::Top { 116.0 } else { 160.0 })
@@ -1221,6 +1278,16 @@ fn contents(
         }
         // `fold` turns the arrow to where the hidden items are.
         Module::Fold => add(String::new(), Glyph::Icon(Icon::ChevronLeft), target, ui, images),
+        Module::Live => {
+            let Some(live) = Live::now(model) else { return output };
+            let pill = Pill { live, height };
+            add(String::new(), Glyph::None, target, ui, images);
+            if let Some(c) = output.last_mut() {
+                c.width = pill.width(&mut ui.text, &c.font, scale);
+                c.min_width = c.width;
+                c.live = Some(pill);
+            }
+        }
         Module::Visualizer => {
             add(String::new(), Glyph::None, target, ui, images);
             if let Some(c) = output.last_mut() {
@@ -1272,7 +1339,7 @@ fn contents(
     let own = options.zip(facts.as_ref()).filter(|_| single);
     for c in &mut output {
         if let Some((options, facts)) = own {
-            present(c, *builtin, facts, options, model, theme, color, scale);
+            present(c, *builtin, facts, options, model, theme, color, height, scale);
         }
         // Battery and Stats color their own parts, each by its own limit.
         if let Some(facts) = &facts
@@ -1286,7 +1353,7 @@ fn contents(
         }
         // Re-measure multi-span items accurately so bold weights, inline icons, and pills
         // keep exact symmetric padding at every DPI.
-        if (!c.spans.is_empty() || own.is_some()) && !fluent_search {
+        if (!c.spans.is_empty() || own.is_some()) && !fluent_search && c.live.is_none() {
             let widest = match (builtin, options.and_then(|o| o.max)) {
                 (Module::Media, None) => 220.0,
                 _ => widest,
@@ -1553,7 +1620,7 @@ fn svg(source: &str) -> bool {
 // A hit position is visual. In a right-to-left run it can point near the END of
 // the string even when there is almost no room. Fit logical grapheme prefixes by
 // measuring their actual shaped width, including the ellipsis.
-fn bar_label(text: &mut glaze_ui::Text, value: &str, style: &TextStyle, room: f32) -> Arc<str> {
+pub(super) fn bar_label(text: &mut glaze_ui::Text, value: &str, style: &TextStyle, room: f32) -> Arc<str> {
     use unicode_segmentation::UnicodeSegmentation;
     if room <= 0.0 {
         return "".into();
@@ -1679,6 +1746,7 @@ fn item(
         format!("Desktop {}", i + 1)
     } else if content.text.is_empty() {
         match &content.target {
+            Target::Module(ModuleRef::Builtin(Module::Live)) => content.live.as_ref().map_or_else(String::new, |pill| pill.live.says()),
             Target::Module(ModuleRef::Builtin(m)) => about(*m).name.to_owned(),
             Target::Dock(app) => app.name.clone(),
             Target::Tray(id) => id.clone(),
@@ -1739,15 +1807,23 @@ fn item(
         f.hit(id, rect, Role::Button, hint, true, None);
         return;
     }
+    if let Some(pill) = &content.live {
+        pill.draw(f, rect, &content.font, content.color);
+        f.focus_ring(id, ring_rect, ring_radius);
+        f.hit(id, rect, Role::Button, content.tooltip.as_deref().unwrap_or(&label), true, None);
+        return;
+    }
     // Glyph and text as one centred line.
     let icon_px = content.icon;
-    let lead = content.lead(f.px(theme.metrics.item));
+    let gap = f.px(theme.metrics.item);
+    let lead = content.lead(gap);
+    let trail = content.trail(gap);
     let inset = if content.flexible {
         f.px(options.and_then(|o| o.style.padding).unwrap_or(6.0))
     } else {
         0.0
     };
-    let text_budget = (rect.width() - lead - 2.0 * inset).max(0.0);
+    let text_budget = (rect.width() - lead - trail - 2.0 * inset).max(0.0);
     let mut plain: Arc<str> = "".into();
     let (text_w, text_h) = if content.text.is_empty() {
         (0.0, 0.0)
@@ -1760,13 +1836,18 @@ fn item(
     };
     let line = rect
         .place(
-            (lead + text_w.ceil()).min(rect.width()),
+            (lead + text_w.ceil() + trail).min(rect.width()),
             rect.height(),
             if search { Align::Start } else { Align::Center },
             Align::Start,
         )
         .offset(if search { f.px(12.0) } else { 0.0 }, 0.0);
-    let glyph_rect = line.place(icon_px, icon_px, Align::Start, Align::Center);
+    let glyph_rect = match &content.graph {
+        Some(ring) if content.ringed() => line
+            .place(ring.width, ring.width, Align::Start, Align::Center)
+            .place(icon_px, icon_px, Align::Center, Align::Center),
+        _ => line.place(icon_px, icon_px, Align::Start, Align::Center),
+    };
     let glyph_ink = content.glyph_color.unwrap_or(content.color);
     let drop = f.px(1.0).max(1.0);
     let shadow_ink = c.shadow;
@@ -1809,8 +1890,9 @@ fn item(
     }
     if let Some(graph) = &content.graph {
         let after = match content.glyph {
-            Glyph::None => 0.0,
-            _ => icon_px + f.px(theme.metrics.item),
+            _ if content.trails() => line.width() - graph.width,
+            Glyph::Icon(_) | Glyph::Image(_) | Glyph::Emoji(_) if !content.ringed() => icon_px + gap,
+            _ => 0.0,
         };
         let slot = Rect::new(line.left + after, rect.top, graph.width, rect.height());
         // As tall as the icon, a little less for a line so it keeps off the text's baseline.
@@ -1836,7 +1918,7 @@ fn item(
         let clip = Rect::new(
             x.round(),
             rect.top,
-            (rect.right - inset - x.round()).max(0.0),
+            (rect.right - inset - trail - x.round()).max(0.0),
             rect.height(),
         );
         f.push(Op::Clip { rect: clip });
@@ -2295,6 +2377,46 @@ pub struct DockDrag {
     pub unpin: bool,
 }
 
+/// Which of the groups between the `|` of `list` holds `content`.
+fn place(list: &[ModuleRef], content: &Content) -> usize {
+    let module = match &content.target {
+        Target::Module(module) => module.clone(),
+        Target::Tray(_) => ModuleRef::Builtin(Module::Tray),
+        Target::Workspace(_) => ModuleRef::Builtin(Module::Workspaces),
+        _ => ModuleRef::Builtin(Module::Windows),
+    };
+    list.iter().take_while(|m| **m != module).filter(|m| **m == ModuleRef::Break).count()
+}
+
+/// A dock's paddings, device px: at the icons' sides, and towards the screen's middle and edge.
+struct DockPads {
+    pad: f32,
+    side: f32,
+    inner: f32,
+    edge: f32,
+}
+
+impl DockPads {
+    /// The plate's, or the taskbar's.
+    fn thickness(&self, config: &BarsConfig, scale: f32) -> f32 {
+        (config.dock.size() as f32 * scale).round() + self.inner + self.edge
+    }
+}
+
+/// Floating docks get Tahoe-proportioned side padding and dedicated edge room so running
+/// indicator dots sit comfortably inside the plate instead of clipping its bottom rim.
+fn dock_pads(config: &BarsConfig, scale: f32) -> DockPads {
+    let d = &config.dock;
+    let px = |v: f32| (v * scale).round();
+    let pad = px(d.padding.unwrap_or(5.0) as f32);
+    if d.style == DockStyle::Taskbar {
+        return DockPads { pad, side: pad, inner: pad, edge: pad };
+    }
+    let inner = pad.max(px(6.0));
+    let marked = !matches!(d.indicator, IndicatorStyle::None | IndicatorStyle::Tile);
+    DockPads { pad, side: pad.max(px(8.0)), inner, edge: if marked { pad.max(px(10.0)) } else { inner } }
+}
+
 /// The macOS Dock, or a taskbar. A stable cropped envelope: magnification changes content and
 /// plates, never monitor-sized buffers.
 #[allow(clippy::too_many_arguments)]
@@ -2340,20 +2462,10 @@ pub(super) fn dock_with_drag(
     let titled = taskbar && d.titles && horizontal;
     let px = |v: f32| (v * scale).round();
     let size = px(d.size() as f32);
-    let pad = px(d.padding.unwrap_or(5.0) as f32);
-    // Floating docks get Tahoe-proportioned side padding and dedicated edge room so running
-    // indicator dots sit comfortably inside the plate instead of clipping its bottom rim.
-    let side_pad = if taskbar { pad } else { pad.max(px(8.0)) };
-    let inner_pad = if taskbar { pad } else { pad.max(px(6.0)) };
-    let edge_pad = if taskbar {
-        pad
-    } else if !matches!(d.indicator, IndicatorStyle::None | IndicatorStyle::Tile) {
-        pad.max(px(10.0))
-    } else {
-        inner_pad
-    };
+    let DockPads { pad, side: side_pad, inner: inner_pad, edge: edge_pad } = dock_pads(config, scale);
     let gap = px(d.spacing.unwrap_or(6.0) as f32);
-    // Islands: one plate per group (pinned, running, extras), apart by a gap of wallpaper.
+    // Islands: one plate per group (the modules between two `|`, pinned, running, extras), apart
+    // by a gap of wallpaper.
     let islands = d.islands && !taskbar && !tokens.bare;
     // macOS's dividers: between the kept apps and the others, and before the trash. A divider
     // takes one more gap and its hairline; between islands, both plates' padding and a gap.
@@ -2367,7 +2479,9 @@ pub(super) fn dock_with_drag(
         .flatten()
         .filter(|&i| i > 0);
     let extras_divider = !taskbar && !apps.is_empty() && !d.extras.is_empty();
-    let dividers = split.map_or(0.0, |_| divider) + if extras_divider { divider } else { 0.0 };
+    // Between two runs of icons, on top of the gap every icon has after it.
+    let run_divider = if islands { divider - gap } else { divider };
+    let dividers = split.map_or(0.0, |_| run_divider) + if extras_divider { run_divider } else { 0.0 };
     let module_lists = [config.dock.left.as_slice(), &config.dock.right];
     let mut groups = zones(
         &module_lists,
@@ -2380,21 +2494,13 @@ pub(super) fn dock_with_drag(
         scale,
     );
     fold(&mut groups, tokens.unfolded);
-    let side_width = |i: usize| {
-        groups[i]
-            .iter()
-            .flatten()
-            .map(|c| c.width + gap)
-            .sum::<f32>()
-    };
-    let module_widths = [side_width(0), side_width(1)];
-    // A module group beside a split dock owns a separate padded body and gap.
-    let sides = module_widths.map(|width| {
-        if islands && width > 0.0 {
-            width - gap + divider
-        } else {
-            width
-        }
+    for zone in &mut groups {
+        zone.retain(|group| !group.is_empty());
+    }
+    let group_width = |group: &[Content]| group.iter().map(|c| c.width + gap).sum::<f32>();
+    let sides = [0, 1].map(|i: usize| {
+        let own = if islands { divider - gap } else { 0.0 };
+        groups[i].iter().map(|group| group_width(group) + own).sum::<f32>()
     });
     let along = if horizontal { extent.0 } else { extent.1 } as f32;
     // Keep all apps and extras on a narrow display. On a floating dock the
@@ -2406,6 +2512,7 @@ pub(super) fn dock_with_drag(
     } else {
         size
     };
+    let plate_thickness = size + inner_pad + edge_pad;
     let plate_radius = if taskbar
         && d.margin.unwrap_or_default() == 0.0
         && !tokens.explicit_radius
@@ -2420,7 +2527,8 @@ pub(super) fn dock_with_drag(
         px(tokens.radius)
     } else {
         px(tokens.radius).max((size * 0.225 + side_pad).round().min(px(20.0)))
-    };
+    }
+    .min(plate_thickness / 2.0);
     let length = if taskbar {
         px(if titled {
             d.button.unwrap_or(168.0)
@@ -2456,13 +2564,14 @@ pub(super) fn dock_with_drag(
     } else {
         size * (magnified - 1.0) * d.magnify.range as f32 * 2.0
     };
+    // Islands still on their way can reach past where they will rest.
+    let slack = tokens.glide.values().map(|(from, to)| from.abs().max(to.abs())).fold(0.0, f32::max);
     let envelope = if taskbar {
         along
     } else {
-        (base + sides[0] + sides[1] + extra + px(24.0)).min(along)
+        (base + sides[0] + sides[1] + extra + px(24.0) + 2.0 * slack.ceil()).min(along)
     }
     .max(1.0);
-    let plate_thickness = size + inner_pad + edge_pad;
     let across = if taskbar {
         size + 2.0 * pad
     } else {
@@ -2509,10 +2618,10 @@ pub(super) fn dock_with_drag(
             + side_pad
             + i as f32 * (length + gap)
             + shift
-            + split.filter(|&s| i >= s).map_or(0.0, |_| divider)
+            + split.filter(|&s| i >= s).map_or(0.0, |_| run_divider)
     };
     let count = apps.len();
-    let first_extra = along_at(count, 0.0) - gap + if extras_divider { divider } else { 0.0 } + gap;
+    let first_extra = along_at(count, 0.0) + if extras_divider { run_divider } else { 0.0 };
     // The magnifiable slots' resting centres: the apps, then the extras. `zoom` gives each its
     // scale and the shift of its centre, so a magnified icon pushes its neighbours (and the
     // dividers between them) along instead of growing over them.
@@ -2530,9 +2639,16 @@ pub(super) fn dock_with_drag(
         .map(|&(s, x)| x.abs() + (s - 1.0) * size * 0.5)
         .fold(0.0_f32, f32::max);
     let strength = if growth > room { room / growth } else { 1.0 };
+    // The runs of apps and extras that are islands of their own, and each one's glide.
+    let runs = [(0..split.unwrap_or(count), "pinned"), (split.unwrap_or(count)..count, "running"), (count..rest.len(), "extras")];
+    let glide = |key: &str| tokens.glide.get(key).copied().filter(|_| islands).unwrap_or_default();
+    let drift = |k: usize| {
+        let (from, to) = runs.iter().find(|(run, _)| run.contains(&k)).map_or((0.0, 0.0), |(_, key)| glide(key));
+        (from + to) / 2.0
+    };
     let zoomed = |k: usize| {
         let (s, x) = zoom.get(k).copied().unwrap_or((1.0, 0.0));
-        (1.0 + (s - 1.0) * strength, x * strength)
+        (1.0 + (s - 1.0) * strength, x * strength + drift(k))
     };
     // Where slot `k`'s icon spans along the dock, magnified and pushed.
     let span = |k: usize| {
@@ -2541,6 +2657,11 @@ pub(super) fn dock_with_drag(
         let half = size * factor / 2.0;
         (centre - half, centre + half)
     };
+    // How far the magnified icons push what stands before and after them.
+    let push = rest.first().zip(rest.last()).map_or((0.0, 0.0), |(first, last)| {
+        let end = rest.len() - 1;
+        (span(0).0 - drift(0) - (first - size / 2.0), span(end).1 - drift(end) - (last + size / 2.0))
+    });
     // Icons come in size buckets from resting to fully magnified, all built while the dock rests
     // (so a magnification sweep never decodes or rasterizes one); a frame draws each icon from the
     // smallest bucket at or above its size, so the renderer scales it by at most one step.
@@ -2586,34 +2707,23 @@ pub(super) fn dock_with_drag(
     } else if rest.is_empty() {
         (start - sides[0], base + sides[0] + sides[1])
     } else {
-        let from = span(0).0 - side_pad;
-        (
-            from - sides[0],
-            span(rest.len() - 1).1 + side_pad - from + sides[0] + sides[1],
-        )
+        let from = rest[0] - size / 2.0 + push.0 - side_pad - sides[0];
+        let to = rest[rest.len() - 1] + size / 2.0 + push.1 + side_pad + sides[1];
+        (from, to - from)
     };
     let plate = |a: f32, length: f32| convert(a, plate_top, length, plate_thickness);
+    let middle = envelope / 2.0;
     if islands {
         // Pinned apps, the other running apps, the extras: each its own plate.
-        let s = split.unwrap_or(count);
-        let mut runs = Vec::new();
-        if s > 0 {
-            runs.push((span(0).0, span(s - 1).1));
-        }
-        if s < count {
-            runs.push((span(s).0, span(count - 1).1));
-        }
-        if !d.extras.is_empty() {
-            runs.push((span(count).0, span(rest.len() - 1).1));
-        }
-        for (from, to) in runs {
-            panel(
-                &mut f,
-                &mut out,
-                plate(from - side_pad, to - from + 2.0 * side_pad),
-                plate_radius,
-                tokens,
-            );
+        for (run, key) in runs.iter().filter(|(run, _)| !run.is_empty()) {
+            let (first, last) = (run.start, run.end - 1);
+            let half = size / 2.0 + side_pad;
+            let (from, to) = (rest[first] - half, rest[last] + half);
+            out.islands.push(Island { key: (*key).into(), from: from - middle, to: to - middle });
+            // The ends of the run, whose icons went half of the island's own growth along.
+            let grown = (glide(key).1 - glide(key).0) / 2.0;
+            let (from, to) = (span(first).0 - side_pad - grown, span(last).1 + side_pad + grown);
+            panel(&mut f, &mut out, plate(from, to - from), plate_radius.min((to - from) / 2.0), tokens);
         }
     } else if !tokens.bare {
         panel(
@@ -2626,6 +2736,8 @@ pub(super) fn dock_with_drag(
     } else {
         f.fill(plate(panel_start, panel_length), plate_radius, Rgba::HIT);
     }
+    // The live pill comes and goes. Its island is the last one, so the others keep their windows.
+    let mut pill = None;
     if taskbar || sides[0] > 0.0 || sides[1] > 0.0 {
         for (i, zone) in groups.iter().enumerate().take(2) {
             let mut a = if i == 0 {
@@ -2639,29 +2751,53 @@ pub(super) fn dock_with_drag(
             } else if taskbar {
                 envelope - sides[1] - end_pad
             } else if islands {
-                panel_start + panel_length - module_widths[1] + gap - side_pad
+                panel_start + panel_length - side_pad - sides[1] + divider
             } else {
                 panel_start + panel_length - sides[1] - side_pad
             };
-            if islands && sides[i] > 0.0 {
-                panel(
-                    &mut f,
-                    &mut out,
-                    plate(a - side_pad, module_widths[i] - gap + 2.0 * side_pad),
-                    plate_radius,
-                    tokens,
-                );
-            }
-            for content in zone.iter().flatten() {
-                let rect = if taskbar {
-                    convert(a, 0.0, content.width, across)
-                } else {
-                    convert(a, plate_top, content.width, plate_thickness)
-                };
-                item(&mut f, &mut out, content, rect, config, tokens, tokens.bare);
-                a += content.width + gap;
+            for group in zone {
+                let mut drift = 0.0;
+                let mut cut = false;
+                if islands {
+                    let key = format!("{i}-{}", place(module_lists[i], &group[0]));
+                    let (from, to) = (a - side_pad, a - side_pad + group_width(group) - gap + 2.0 * side_pad);
+                    let (late_from, late_to) = glide(&key);
+                    let pushed = if i == 0 { push.0 } else { push.1 } + middle;
+                    out.islands.push(Island { key, from: from - pushed, to: to - pushed });
+                    let body = plate(from + late_from, (to + late_to - from - late_from).max(1.0));
+                    let along = if horizontal { body.width() } else { body.height() };
+                    panel(&mut f, &mut out, body, plate_radius.min(along / 2.0), tokens);
+                    if group.iter().any(|c| c.live.is_some()) {
+                        pill = Some(out.shapes.len() - 1);
+                    }
+                    drift = ((late_from + late_to) / 2.0).round();
+                    // One that is still growing shows no more than it has room for.
+                    cut = late_to - late_from < -1.0;
+                    if cut {
+                        f.push(Op::Clip { rect: body });
+                    }
+                }
+                for content in group {
+                    let rect = if taskbar {
+                        convert(a, 0.0, content.width, across)
+                    } else {
+                        convert(a + drift, plate_top, content.width, plate_thickness)
+                    };
+                    item(&mut f, &mut out, content, rect, config, tokens, tokens.bare);
+                    a += content.width + gap;
+                }
+                if cut {
+                    f.push(Op::Unclip);
+                }
+                if islands {
+                    a += divider - gap;
+                }
             }
         }
+    }
+    if let Some(i) = pill {
+        let shape = out.shapes.remove(i);
+        out.shapes.push(shape);
     }
     // Layered windows pass clicks through completely transparent pixels. Keep a
     // continuous hit area above the plate as the pointer crosses icon cutouts

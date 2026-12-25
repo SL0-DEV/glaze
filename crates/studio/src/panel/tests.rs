@@ -126,7 +126,6 @@ fn render_panel_pages() {
             (Page::Panels, "panels"),
             (Page::BarPanel, "start-menu"),
             (Page::BarPanel, "calendar-panel"),
-            (Page::BarPanel, "sound-panel"),
             (Page::BarPanel, "tray-panel"),
             (Page::BarPanel, "notifications-panel"),
         ] {
@@ -418,7 +417,6 @@ fn render_panel_pages() {
                 }
                 "start-menu" => app.nav.panel = Some(crate::actions::Panel::Start),
                 "calendar-panel" => app.nav.panel = Some(crate::actions::Panel::Calendar),
-                "sound-panel" => app.nav.panel = Some(crate::actions::Panel::Sound),
                 "tray-panel" => app.nav.panel = Some(crate::actions::Panel::Tray),
                 "notifications-panel" => app.nav.panel = Some(crate::actions::Panel::Notifications),
                 _ => {}

@@ -16,7 +16,6 @@ glaze-tweaks.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-windows-collections = "0.3"
 
 [dependencies.windows]
 workspace = true
@@ -38,7 +37,6 @@ features = [
     "Win32_Media_Audio",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
-    "Win32_NetworkManagement_Rras",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",

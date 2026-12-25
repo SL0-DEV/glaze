@@ -4,9 +4,14 @@ use crate::{
     pages::Page,
     ui,
 };
-use anyhow::{Context, Error, Result, bail};
+use anyhow::{Context, Error, Result, bail, ensure};
 use glaze_app::{Handle, glaze_ui::icons::Icon, kit::AlertDialog};
-use glaze_bars::flyouts::{controls, quick::{QuickLane, RadioKind}};
+use glaze_bars::flyouts::{
+    bluetooth::{self as devices, Device, PROTOCOLS},
+    controls,
+    quick::{QuickLane, RadioKind},
+};
+use serde_json::{Value, json};
 use std::{
     sync::{
         Arc,
@@ -17,24 +22,12 @@ use std::{
 };
 use windows::{
     Devices::Enumeration::*,
-    Foundation::{IPropertyValue, TypedEventHandler},
-    core::{HSTRING, Interface},
+    Foundation::TypedEventHandler,
+    core::HSTRING,
 };
 
-/// Classic Bluetooth and Low Energy, by the names Windows gives the two protocols.
-const PROTOCOLS: [&str; 2] = ["{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}", "{bb7bb05e-5972-42b5-94fc-76eaa7084d49}"];
-const CONNECTED: &str = "System.Devices.Aep.IsConnected";
-const CATEGORY: &str = "System.Devices.Aep.Category";
 /// How long a look around lasts, as Windows' own does.
 const LOOK: Duration = Duration::from_secs(30);
-
-#[derive(Clone)]
-pub struct Device {
-    id: String,
-    name: String,
-    connected: bool,
-    glyph: Icon,
-}
 
 /// A code to compare or type, and where the answer goes.
 pub struct Code {
@@ -52,87 +45,56 @@ pub struct State {
     /// Set to end the look around.
     looking: Option<Arc<AtomicBool>>,
     pairing: Option<String>,
+    /// The device that is connecting or going.
+    changing: Option<String>,
     pub code: Option<Code>,
 }
 
-fn glyph(category: &str) -> Icon {
-    let has = |words: &[&str]| words.iter().any(|word| category.contains(word));
-    if has(&["Headset", "Headphone", "Audio.Head"]) {
-        Icon::Headphones
-    } else if has(&["Audio", "Speaker"]) {
-        Icon::Speaker
-    } else if has(&["Keyboard"]) {
-        Icon::Keyboard
-    } else if has(&["Mouse", "Pointer"]) {
-        Icon::Pointer
-    } else if has(&["Computer"]) {
-        Icon::Desktop
-    } else if has(&["Imaging", "Camera"]) {
-        Icon::Camera
-    } else {
-        Icon::Bluetooth
-    }
-}
-
-fn device(info: &DeviceInformation) -> Option<Device> {
-    let name = info.Name().ok()?.to_string();
-    let property = |name: &str| info.Properties().ok()?.Lookup(&HSTRING::from(name)).ok()?.cast::<IPropertyValue>().ok();
-    let category = property(CATEGORY)
-        .and_then(|value| {
-            let mut names = windows::core::Array::new();
-            value.GetStringArray(&mut names).ok()?;
-            Some(names.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "))
-        })
-        .unwrap_or_default();
-    (!name.is_empty()).then(|| Device {
-        id: info.Id().map(|id| id.to_string()).unwrap_or_default(),
-        connected: property(CONNECTED).and_then(|value| value.GetBoolean().ok()).unwrap_or(false),
-        glyph: glyph(&category),
-        name,
-    })
-}
-
-/// What Windows is asked for: devices of either kind, paired or not.
-fn query(paired: bool) -> HSTRING {
+/// What Windows is asked for: devices of either kind that aren't paired.
+fn query() -> HSTRING {
     let kinds = PROTOCOLS.map(|id| format!("System.Devices.Aep.ProtocolId:=\"{id}\"")).join(" OR ");
-    let flag = |name: &str, on: bool| format!("System.Devices.Aep.{name}:=System.StructuredQueryType.Boolean#{on}");
-    // Known devices need no search with the radio, which takes half a minute.
-    let which = if paired {
-        format!("({} OR {})", flag("IsPaired", true), flag("Bluetooth.IssueInquiry", false))
-    } else {
-        flag("IsPaired", false)
-    };
-    HSTRING::from(format!("({kinds}) AND {which}"))
-}
-
-fn properties() -> windows_collections::IIterable<HSTRING> {
-    windows_collections::IIterable::from([CONNECTED, CATEGORY].map(HSTRING::from).to_vec())
+    HSTRING::from(format!("({kinds}) AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#False"))
 }
 
 fn paired() -> Vec<Device> {
-    let all = || {
-        DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-            &query(true),
-            &properties(),
-            DeviceInformationKind::AssociationEndpoint,
-        )?
-        .join()
+    devices::paired().inspect_err(|e| log::warn!("listing Bluetooth devices: {e}")).unwrap_or_default()
+}
+
+/// The paired devices as the person's own agents see them, or with `change` (an id and whether
+/// to connect) what became of one.
+pub fn agent(change: Option<(&str, bool)>) -> Result<Value> {
+    let all = devices::paired()?;
+    let Some((id, on)) = change else {
+        let settings: Vec<_> = all
+            .iter()
+            .map(|own| {
+                json!({"id":format!("bluetooth/{}", own.id), "name":own.name, "page":"Bluetooth", "value":own.connected,
+                    "battery":own.battery, "choices":if own.sound { vec![true, false] } else { vec![] }})
+            })
+            .collect();
+        return Ok(json!(settings));
     };
-    let mut found: Vec<_> = match all() {
-        Ok(found) => found
-            .into_iter()
-            .filter(|info| info.Pairing().and_then(|pairing| pairing.IsPaired()).unwrap_or(false))
-            .filter_map(|info| device(&info))
-            .collect(),
-        Err(error) => {
-            log::warn!("listing Bluetooth devices: {error}");
-            Vec::new()
+    let own = all.iter().find(|own| id.strip_prefix("bluetooth/") == Some(&own.id)).context("Refresh the Bluetooth devices first.")?;
+    ensure!(own.sound, "This device connects by itself when it is switched on.");
+    if own.connected != on {
+        devices::connect_and_wait(own, on).map_err(Error::msg)?;
+    }
+    Ok(json!({"id":id, "before":own.connected, "value":on}))
+}
+
+fn connect(app: &mut App, device: &Device) {
+    let (device, on) = (device.clone(), !device.connected);
+    app.state.bluetooth.changing = Some(device.id.clone());
+    app.notice = None;
+    app.slow("bluetooth-connect", move || devices::connect_and_wait(&device, on), |app, done| {
+        app.state.bluetooth.changing = None;
+        if let Err(error) = done {
+            app.fail(&Error::msg(error));
         }
-    };
-    found.sort_by_key(|device| (!device.connected, device.name.to_lowercase()));
-    // A device of both kinds answers twice.
-    found.dedup_by(|a, b| a.name == b.name);
-    found
+        if app.page == Page::Bluetooth {
+            app.load();
+        }
+    });
 }
 
 pub fn load(app: &mut App) {
@@ -143,13 +105,13 @@ pub fn load(app: &mut App) {
 /// Watches for devices that want to pair, and shows each as it answers.
 fn look(handle: &Handle<Message>, stop: &AtomicBool) -> Result<()> {
     let watcher = DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(
-        &query(false),
-        &properties(),
+        &query(),
+        &devices::properties(),
         DeviceInformationKind::AssociationEndpoint,
     )?;
     let tell = handle.clone();
     watcher.Added(&TypedEventHandler::new(move |_, info: windows::core::Ref<DeviceInformation>| {
-        if let Some(new) = info.as_ref().and_then(device) {
+        if let Some(new) = info.as_ref().and_then(devices::device) {
             tell.send(Box::new(move |app| {
                 let near = &mut app.state.bluetooth.near;
                 if !near.iter().any(|own| own.id == new.id || own.name == new.name) {
@@ -303,18 +265,32 @@ pub fn view(app: &App) -> Vec<ui::V> {
     parts.extend(ui::group(
         "Your devices",
         state.paired.iter().flatten().map(|own| {
-            let (id, name) = (own.id.clone(), own.name.clone());
+            let (id, name, device) = (own.id.clone(), own.name.clone(), own.clone());
+            let changing = state.changing.as_ref() == Some(&own.id);
+            let detail = match own.battery {
+                _ if changing && own.connected => "Disconnecting…".into(),
+                _ if changing => "Connecting…".into(),
+                Some(battery) => format!("Connected · {battery}% battery"),
+                None if own.connected => "Connected".into(),
+                None => "Not connected".to_owned(),
+            };
+            let remove = ui::button("Remove", move |app| {
+                let id = id.clone();
+                app.confirm(&format!("Remove {name}?"), "Using it again needs pairing it again.", "Remove", move |app| {
+                    let id = id.clone();
+                    app.change("unpair", move || unpair(&id));
+                });
+            })
+            .key(format!("remove/{}", own.id));
+            let connect = (own.sound && !changing).then(|| {
+                ui::button(if own.connected { "Disconnect" } else { "Connect" }, move |app| connect(app, &device))
+                    .key(format!("connect/{}", own.id))
+            });
             ui::Row::new(own.name.clone())
                 .key(format!("paired/{}", own.id))
-                .detail(if own.connected { "Connected" } else { "Not connected" })
-                .icon(own.glyph.clone())
-                .button(app, "Remove", move |app| {
-                    let id = id.clone();
-                    app.confirm(&format!("Remove {name}?"), "Using it again needs pairing it again.", "Remove", move |app| {
-                        let id = id.clone();
-                        app.change("unpair", move || unpair(&id));
-                    });
-                })
+                .detail(detail)
+                .icon(own.icon.clone())
+                .end(app, ui::buttons(connect.into_iter().chain([remove])))
         }),
     ));
     let looking = state.looking.is_some();
@@ -324,7 +300,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
     let add = if looking { add.button(app, "Stop", stop) } else { add.button(app, "Look for devices", start_looking) };
     let mut new = vec![add];
     new.extend(state.near.iter().map(|own| {
-        let row = ui::Row::new(own.name.clone()).key(format!("near/{}", own.id)).icon(own.glyph.clone());
+        let row = ui::Row::new(own.name.clone()).key(format!("near/{}", own.id)).icon(own.icon.clone());
         if state.pairing.as_ref() == Some(&own.id) {
             return row.fact(app, "Pairing…");
         }
@@ -343,33 +319,4 @@ pub fn view(app: &App) -> Vec<ui::V> {
         ui::windows(app, "Printers, cameras and other devices", "", "connecteddevices"),
     ]));
     parts
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_device_shows_as_what_it_is() {
-        assert_eq!(glyph("Audio.Headset Audio"), Icon::Headphones);
-        assert_eq!(glyph("Input.Keyboard"), Icon::Keyboard);
-        assert_eq!(glyph(""), Icon::Bluetooth);
-    }
-
-    #[test]
-    fn paired_devices_are_listed_at_once() {
-        // SAFETY: a plain call. The app's worker lives as long as the program does; this thread
-        // doesn't, and Windows still works on the query after it has answered.
-        unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }.unwrap();
-        let start = std::time::Instant::now();
-        DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-            &query(true),
-            &properties(),
-            DeviceInformationKind::AssociationEndpoint,
-        )
-        .unwrap()
-        .join()
-        .unwrap();
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
-    }
 }
