@@ -224,7 +224,7 @@ fn driver(all: &IMMDeviceEnumerator, endpoint: &IMMDevice) -> Option<(GUID, IKsC
 }
 
 /// What each connected device's driver last heard of its battery.
-fn batteries() -> HashMap<GUID, u8> {
+pub fn batteries() -> HashMap<GUID, u8> {
     [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDEVICE"), w!("BTHHFENUM")]
         .into_iter()
         .flat_map(nodes)

@@ -727,6 +727,8 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **The volume keys** show a small panel over the dock while `replace.volume` is on. With **Ctrl** held
   they are for the program in front, in steps of 5 %: all it plays on the default output together, what
   a browser inside it plays (Teams, Steam) included.
+- **Batteries.** Connected Bluetooth devices are looked at every ten minutes and said once below 20 % and
+  once below 10 %, in the live pill or as a card (`flyouts/batteries.rs`); without Explorer the PC's own too.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
   Win+M, Win+Home, Win+Space, Win+X and Win+Pause.
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while

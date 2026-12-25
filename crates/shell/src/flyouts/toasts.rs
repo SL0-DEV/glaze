@@ -30,6 +30,8 @@ const PLAN: u32 = u32::MAX;
 const LIMIT: u32 = u32::MAX - 1;
 /// Counts along while several clips are pasted in order.
 const PASTE: u32 = u32::MAX - 2;
+const DEVICE: u32 = u32::MAX - 3;
+const BATTERY: u32 = u32::MAX - 4;
 
 /// What a click on one of Glaze's own notifications opens, and its icon.
 pub(crate) fn own(id: u32) -> Option<(super::Kind, Icon)> {
@@ -37,6 +39,8 @@ pub(crate) fn own(id: u32) -> Option<(super::Kind, Icon)> {
         PLAN => Some((super::Kind::Calendar, Icon::Calendar)),
         LIMIT => Some((super::Kind::Limits, Icon::Sparkles)),
         PASTE => Some((super::Kind::Launcher, Icon::Clipboard)),
+        DEVICE => Some((super::Kind::Bluetooth, Icon::BatteryWarning)),
+        BATTERY => Some((super::Kind::Energy, Icon::BatteryWarning)),
         _ => None,
     }
 }
@@ -49,6 +53,14 @@ fn note(id: u32, app: &str, title: String, body: String) -> Notification {
 /// An AI subscription that is nearly used up.
 pub(crate) fn short(name: &str, what: String) -> Notification {
     note(LIMIT, "AI limits", format!("{name} is running low"), what)
+}
+/// A device or the PC with little battery left.
+pub(crate) fn low(low: super::batteries::Low) -> Notification {
+    let left = format!("{} % left", low.percent);
+    match low.name {
+        Some(name) => note(DEVICE, "Bluetooth", format!("{name} is running low"), left),
+        None => note(BATTERY, "Battery", "The battery is running low".into(), left),
+    }
 }
 /// After the pointer left it.
 const LINGERS: Duration = Duration::from_secs(2);
@@ -315,6 +327,7 @@ pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, Displa
     [
         ("toast", note("Lunch on Friday?", "The new place by the river has a table for four at one. Shall I take it?"), &hover),
         ("toast-short", note("Backup finished", ""), &Interaction::default()),
+        ("toast-battery", low(super::batteries::Low { name: Some("WH-1000XM5".into()), percent: 15 }), &Interaction::default()),
     ]
     .into_iter()
     .map(|(name, note, input)| {

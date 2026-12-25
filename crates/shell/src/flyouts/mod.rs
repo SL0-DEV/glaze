@@ -17,6 +17,7 @@
 
 mod arranging;
 mod ask;
+mod batteries;
 mod bluetooth;
 pub(crate) mod calendar;
 mod dismiss;
@@ -233,6 +234,8 @@ pub enum Reply {
     /// What is in a folder; `None`: the same as before.
     Folder(PathBuf, Result<Option<folder::Found>, String>),
     FolderPicture(PathBuf, Option<Arc<Image>>),
+    /// Batteries that run low, each said once.
+    Low(Vec<batteries::Low>),
     NotificationIcons(Vec<(String, Option<String>)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
@@ -813,6 +816,7 @@ pub struct Flyouts {
     toasts: toasts::Toasts,
     /// Without Explorer, nobody else shows them.
     alone: bool,
+    batteries: batteries::Batteries,
     plans: crate::agenda::Follow,
     /// The plan last told of, and whether that was at its time.
     told: Option<(u64, bool)>,
@@ -925,6 +929,7 @@ impl Flyouts {
             arranging: Default::default(),
             toasts: toasts::Toasts::default(),
             alone: false,
+            batteries: batteries::Batteries::new(),
             plans: Default::default(),
             told: None,
             foreground: HWND::default(),
@@ -960,6 +965,7 @@ impl Flyouts {
             self.arranging.due(),
             self.toasts.due(),
             self.plans.due(),
+            Some(self.batteries.due()),
             self.open
                 .as_ref()
                 .and_then(|o| o.held.as_ref().map(|h| h.deadline())),
@@ -1128,6 +1134,12 @@ impl Flyouts {
                     self.release_due = Some(Instant::now() + LINGER);
                 }
             }
+            if let Reply::Low(low) = reply {
+                for low in low {
+                    self.tell(ui, bars, toasts::low(low));
+                }
+                continue;
+            }
             self.with_panel(ui, bars, |panel, cx| {
                 if panel.reply(&reply, cx) {
                     Effect::Redraw
@@ -1149,6 +1161,7 @@ impl Flyouts {
         self.toasts.tick(&self.look, now);
         self.remind(ui, bars, now);
         self.warn(ui, bars);
+        self.batteries.tick(now, self.alone, &self.lanes.replies, &self.lanes.waker);
         if self.index_due.is_some_and(|at| at <= now) {
             self.index_due = None;
             self.lanes.apps(|builder| Reply::Apps(builder.build()));
@@ -1477,9 +1490,14 @@ impl Flyouts {
 
     /// An AI subscription got short: said once, in the live pill or as a card.
     fn warn(&mut self, ui: &mut Ui, bars: &mut Bars) {
-        let Some((name, what)) = bars.take_short() else { return };
+        if let Some((name, what)) = bars.take_short() {
+            self.tell(ui, bars, toasts::short(&name, what));
+        }
+    }
+
+    /// One of Glaze's own notes, in the live pill or as a card.
+    fn tell(&mut self, ui: &mut Ui, bars: &mut Bars, note: Notification) {
         let Some(monitor) = monitor_at(None) else { return };
-        let note = toasts::short(&name, what);
         if bars.has_live(&monitor) {
             bars.tell(note, None);
         } else {
