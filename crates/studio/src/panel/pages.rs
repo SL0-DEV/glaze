@@ -1168,6 +1168,7 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
     });
     group(b, c, "Windows", |b, c| {
         setting(app, b, c, "power_mode", "Power mode", "");
+        setting(app, b, c, "foreground_first", "Front app first", "");
         setting(app, b, c, "game_mode", "Game Mode", "");
     });
 }

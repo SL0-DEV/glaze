@@ -45,15 +45,17 @@ struct Shared<T> {
     completed: AtomicU64,
 }
 
-/// Also used by the isolated timing fixture, with fake registry/windows/receivers.
+/// Named after its thread. Also used by the isolated timing fixture, with fake registry/windows/receivers.
 pub struct Worker<T> {
     shared: Arc<Shared<T>>,
     thread: Option<JoinHandle<()>>,
+    name: &'static str,
 }
 
 impl<T: Send + 'static> Worker<T> {
     /// Initializes the controller on the worker, before accepting any requests.
     pub fn start<F: FnMut(T) + 'static>(
+        name: &'static str,
         init: impl FnOnce() -> Result<F> + Send + 'static,
     ) -> Result<Self> {
         // SAFETY: unnamed auto-reset event, owned by Shared.
@@ -70,7 +72,7 @@ impl<T: Send + 'static> Worker<T> {
         let worker = shared.clone();
         let (ready, receive) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
-            .name("windows-style".into())
+            .name(name.into())
             .spawn(move || {
                 let mut apply = match init() {
                     Ok(apply) => {
@@ -79,7 +81,7 @@ impl<T: Send + 'static> Worker<T> {
                     }
                     Err(error) => {
                         if let Err(unheard) = ready.send(Err(error)) && let Err(error) = unheard.0 {
-                            log::warn!("no Windows styling: {error:#}");
+                            log::warn!("no {name}: {error:#}");
                         }
                         return;
                     }
@@ -105,7 +107,7 @@ impl<T: Send + 'static> Worker<T> {
                         )
                     };
                     if wait == WAIT_FAILED {
-                        log::error!("Windows styling worker wait failed");
+                        log::error!("{name}: wait failed");
                         break;
                     }
                     let mut message = MSG::default();
@@ -140,17 +142,18 @@ impl<T: Send + 'static> Worker<T> {
                 }
                 // `apply` owns the controller: dropping it restores before this thread exits.
             })
-            .context("starting Windows styling worker")?;
+            .with_context(|| format!("starting {name}"))?;
         // Construct the owner before waiting, so a timeout also signals the worker to stop.
         let owner = Self {
             shared,
             thread: Some(thread),
+            name,
         };
         // A busy PC (signing in) may need longer. The worker goes on by itself, and applies the
         // latest request once it is ready: giving up here would leave a whole session unstyled.
         match receive.recv_timeout(Duration::from_secs(1)) {
             Ok(started) => started?,
-            Err(_) => log::info!("Windows styling is still starting"),
+            Err(_) => log::info!("{name} is still starting"),
         }
         Ok(owner)
     }
@@ -182,7 +185,8 @@ impl<T> Drop for Worker<T> {
             // process exit if a hung broadcast prevents timely restoration.
             if unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 1200) } != WAIT_OBJECT_0
             {
-                log::warn!("Windows styling restore still pending at shutdown");
+                let name = self.name;
+                log::warn!("{name}: still putting things back at shutdown");
             }
         }
     }
@@ -196,7 +200,7 @@ mod tests {
     fn a_slow_start_still_applies_what_was_asked_meanwhile() {
         let (seen, receive) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();
-        let worker = Worker::start(move || {
+        let worker = Worker::start("test", move || {
             gate.recv().unwrap();
             Ok(move |value| seen.send(value).unwrap())
         })
@@ -211,7 +215,7 @@ mod tests {
     fn latest_request_replaces_changes_arriving_during_a_slow_receiver() {
         let (seen, receive) = mpsc::channel();
         let (release, gate) = mpsc::channel();
-        let worker = Worker::start(move || {
+        let worker = Worker::start("test", move || {
             Ok(move |value| {
                 seen.send(value).unwrap();
                 if value == 0 {

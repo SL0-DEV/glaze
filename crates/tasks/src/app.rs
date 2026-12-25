@@ -695,6 +695,32 @@ impl App {
         let t = r.task(&self.sample);
         self.work(move || Ok(Effect::Note(action::perform(&t, action)?)));
     }
+    /// Whether `program` keeps its full speed behind a busy app in front (docs/system.md,
+    /// "Foreground first"). `None` while nothing is made to wait.
+    pub fn never_waits(&self, program: &str) -> Option<bool> {
+        if self.fixture {
+            return Some(false);
+        }
+        let system = glaze_config::Config::load().ok()?.system;
+        system.foreground_first.unwrap_or(true).then(|| system.never_waits(program))
+    }
+    pub fn toggle_never_waits(&mut self) {
+        let Some(row) = self.table.selected() else {
+            return;
+        };
+        let name = row.task(&self.sample).info.name.clone();
+        self.work(move || {
+            let mut config = glaze_config::Config::load()?;
+            let never = !config.system.never_waits(&name);
+            config.system.set_never_waits(&name, never);
+            config.save()?;
+            Ok(Effect::Note(if never {
+                format!("{name} never waits for the app in front")
+            } else {
+                format!("{name} waits when the PC is full")
+            }))
+        });
+    }
     pub fn ending(&self) -> bool {
         self.table
             .selected()

@@ -3,6 +3,7 @@
 
 use crate::desktop_extras::DesktopExtras;
 use glaze_config::Config;
+use glaze_tweaks::foreground_first::Governor;
 use glaze_tweaks::game_activity::GameWatcher;
 use glaze_tweaks::system::SystemTweaks;
 use std::sync::mpsc;
@@ -11,6 +12,7 @@ pub struct SystemSettings {
     preferences: Option<mpsc::Sender<Config>>,
     worker: Option<std::thread::JoinHandle<()>>,
     game: Option<GameWatcher>,
+    first: Governor,
 }
 
 impl SystemSettings {
@@ -41,6 +43,7 @@ impl SystemSettings {
             preferences: Some(send),
             worker: Some(worker),
             game: None,
+            first: Governor::default(),
         };
         settings.apply(config);
         settings
@@ -61,11 +64,20 @@ impl SystemSettings {
         } else {
             self.game = None;
         }
+        let system = &config.system;
+        self.first.set(
+            system
+                .foreground_first
+                .unwrap_or(true)
+                .then(|| system.foreground_first_exempt.clone()),
+        );
     }
 
     /// Called on normal quit and panic; drops cover error exits as well.
     pub fn stop(&mut self) {
         self.game = None;
+        // Everything it lowered goes back to normal.
+        self.first.set(None);
         self.preferences = None;
         if let Some(worker) = self.worker.take() {
             crate::finish_worker(worker, std::time::Duration::from_millis(1500));

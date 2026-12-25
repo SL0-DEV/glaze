@@ -48,6 +48,7 @@ history_days	Desktop history	Backup	history undo restore earlier keep clear
 themes	Themes	Themes	theme look color scheme palette skin catppuccin nord dracula gruvbox tokyo night rose pine everforest kanagawa solarized one dark flexoki oxocarbon github dark light
 presets	Complete setups	Themes	preset starter template theme setup desktop
 power_mode	Power mode	Performance	windows battery efficiency balanced
+foreground_first	Front app first	Performance	smooth lag stutter slow priority processor cpu load busy build compile background governor
 game_mode	Game Mode	Performance	windows gaming
 idle_fps	After 1 minute idle	Performance	wallpaper frame rate cap limit inactive
 gpu	Graphics card	Performance	gpu integrated discrete nvidia amd intel high performance

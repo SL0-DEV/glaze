@@ -4,8 +4,8 @@ use anyhow::{Result, bail};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW,
-    RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
+    KEY_ENUMERATE_SUB_KEYS, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -80,6 +80,34 @@ fn check(status: WIN32_ERROR) -> Result<()> {
 }
 
 impl Registry {
+    /// The names of the keys inside `key`; none if it isn't there.
+    pub fn subkeys(&self, key: &str) -> Vec<String> {
+        let Ok(Some(key)) = Key::open(key, KEY_ENUMERATE_SUB_KEYS) else {
+            return Vec::new();
+        };
+        (0..)
+            .map_while(|index| {
+                // Windows' own limit for a key's name is 255 characters.
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                // SAFETY: an open key and a writable buffer of `len` units.
+                let status = unsafe {
+                    RegEnumKeyExW(
+                        key.0,
+                        index,
+                        Some(windows::core::PWSTR(name.as_mut_ptr())),
+                        &mut len,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                status.is_ok().then(|| String::from_utf16_lossy(&name[..len as usize]))
+            })
+            .collect()
+    }
+
     /// The untouched type and bytes, for settings whose undo must be byte-for-byte exact.
     pub fn read_exact(&self, key: &str, name: &str) -> Result<Option<Value>> {
         Ok(self.read_bytes(key, name)?.map(|(kind, bytes)| Value::Raw {

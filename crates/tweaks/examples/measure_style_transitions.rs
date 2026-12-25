@@ -167,7 +167,7 @@ fn run(
         let mut session = session;
         (
             None,
-            Some(Worker::start(move || {
+            Some(Worker::start("windows-style", move || {
                 Ok(move |next| session.apply(next, false))
             })?),
         )

@@ -28,6 +28,7 @@ pub mod cursors;
 pub mod dwm;
 pub mod app_routing;
 pub mod folder_routing;
+pub mod foreground_first;
 pub mod game_activity;
 pub mod palette;
 pub mod plan;
@@ -100,7 +101,7 @@ impl Tweaks {
     pub fn new() -> Result<Self> {
         let unmanaged_dark = Arc::new(AtomicBool::new(false));
         let scheme = unmanaged_dark.clone();
-        let worker = worker::Worker::start(move || {
+        let worker = worker::Worker::start("windows-style", move || {
             let mut controller = Controller::new()?;
             scheme.store(controller.unmanaged_dark_mode(), Ordering::Release);
             Ok(move |request: Option<Applied>| {

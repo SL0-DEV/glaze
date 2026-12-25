@@ -490,7 +490,7 @@ const ANTI_CHEAT: &[&str] = &[
 
 /// Is `image` an anti-cheat process, or a game build launched under one (`*_EAC.exe`,
 /// `*_BE.exe`, the names Easy Anti-Cheat and BattlEye give protected binaries)?
-fn anti_cheat(image: &Path) -> bool {
+pub(crate) fn anti_cheat(image: &Path) -> bool {
     let Some(name) = image.file_name().and_then(|n| n.to_str()) else {
         return false;
     };

@@ -12,7 +12,8 @@ Unknown fields/choices fail config validation. Studio controls are a follow-up; 
     "show_hidden": false,
     "separate_process": true,
     "power_mode": "balanced",
-    "game_activity": true
+    "game_activity": true,
+    "foreground_first": true
   }
 }
 ```
@@ -20,7 +21,7 @@ Unknown fields/choices fail config validation. Studio controls are a follow-up; 
 These are preferences, with no preset or universal speed/FPS claim. None needs elevation under
 normal user permissions; device policy or unsupported Windows APIs can reject a change. All are
 unmanaged by default. The read-only game observer is enabled by default; `game_activity: false`
-removes it. The example above is illustrative; it is not installed on the machine.
+removes it. [Foreground first](#foreground-first) is on by default too. The example above is illustrative; it is not installed on the machine.
 
 ## Settings and evidence
 
@@ -34,6 +35,7 @@ Registry paths below are under `HKEY_CURRENT_USER`.
 | `separate_process` | Boolean; same key, `SeparateProcess`, DWORD 0/1 | Folder-window process isolation (`SSF_SEPPROCESS` / `fSepProcess`), not one process per tab and not a measured speed optimization. New folder windows use the preference; existing Explorer processes are never restarted. [Documented flag](https://learn.microsoft.com/en-us/windows/win32/shell/ssf-constants), [documented behavior](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-shellstatea). |
 | `power_mode` | `"efficiency"`, `"balanced"`, `"performance"`; Windows 11 `PowerGet/SetUserConfiguredACPowerMode` and DC counterparts | Windows' own power-mode vote for AC and battery, saving/restoring the two originals independently. No power plan is imported or replaced. [Getter](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powergetuserconfiguredacpowermode), [setter and mode GUIDs](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powersetuserconfiguredacpowermode), [DC setter](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powersetuserconfigureddcpowermode). Windows may override the effective mode; an accepted user vote is not a performance guarantee. DLL exports are looked up only on use; missing APIs produce an error and roll back the transaction. |
 | `game_activity` | Boolean; default on, explicit false disables | Observes/publishes the background-pause hint below. It changes no Windows preference. |
+| `foreground_first`, `foreground_first_exempt` | Boolean, default on; list of program names | The app in front goes first while the processor is full. See [below](#foreground-first). |
 
 The Explorer flag semantics are public API contracts. Their registry backing is validated by
 `SHGetSetSettings(..., false)` readback on this machine; it is not presented as a permanent registry
@@ -63,6 +65,84 @@ next start, after the existing single-instance check. A second core cannot undo 
 The API restores preferences when Glaze exits. A power preference is not intentionally retained
 after exit. A user editing an actively managed preference should first remove that field from
 `system`, so Glaze relinquishes it before the manual edit.
+
+## Foreground first
+
+```json
+{ "system": { "foreground_first": false, "foreground_first_exempt": ["handbrake.exe"] } }
+```
+
+When the processor is full, the app you are using should not wait behind other work. On by default
+(`foreground_first` absent or true); false changes no program's priority and has no timer or hook.
+Studio: Settings › Performance › **Front app first**. Task Manager: right-click a program ›
+**Never make it wait**.
+
+It only uses Windows' own priority classes, set from outside (`SetPriorityClass`, what Task Manager's
+"Set priority" does). Work that waits still gets every core nothing else wants, so a build in the
+background loses next to nothing.
+
+### The rules (`crates/tweaks/src/foreground_first`)
+
+- **Full** means 70 % of all processors busy over the last second (`GetSystemTimes`). Below that
+  there is an idle processor for every thread that wants one, so nothing is looked at or changed.
+- **Families.** A process and everything it started, cut at launchers (Explorer, svchost, Glaze's
+  own programs...), so two apps started from the dock are separate.
+- **The background goes to idle priority.** A family that used half a core or more in that busy
+  time is lowered as a whole; its later processes inherit it from Windows.
+- **The app in front keeps its place**, with everything it started. Glaze's own panels and the
+  desktop don't count as "in front": the app they open over stays first. Only the console programs
+  the front app runs (compilers, `node`, scripts) go one step down, to below normal, when they are
+  what fills the processor. A build then doesn't slow the editor or terminal it was started from,
+  and still goes ahead of the background. Shells, terminal editors and coding agents themselves
+  stay level with their window.
+- **Sound goes on.** Whatever plays or records sound right now, with its own other processes (a
+  browser's pages), is left alone. Checked at most every 3 s, and only while something would wait.
+- **Never touched:** games (in a store's folder, or on Windows' own list of games it has seen,
+  `System\GameConfigStore`), anti-cheat programs, Windows' own programs, services, recorders,
+  remote desktops and headsets with everything they start (OBS, ShareX, Sunshine, SteamVR...),
+  your own list, and anything that chose another priority itself. A program's path is read first,
+  with a handle that can only look; a game never sees one that could change it.
+- **Back at once** when a lowered app comes to the front, and after 30 s without a full processor.
+
+### Undo and recovery
+
+Every process is written to `%LOCALAPPDATA%\glaze\foreground-first-<session>.json` **before** it is
+lowered, by PID and creation time. If that fails, nothing is lowered. Turning it off, quitting,
+the panic hotkey and a crash's next start put everything back, including children that inherited
+the priority. An app that changed its own priority meanwhile keeps its choice. A child that was
+idle before its parent was lowered (Chromium idles hidden pages itself) is never claimed. A session
+mutex owns the file, so two governors never work against each other.
+
+### Cost
+
+A thread of its own, ahead of normal ones, so that it acts exactly when nothing else gets a turn. At
+rest it wakes once a second, together with other timers, for one `GetSystemTimes` call. While the
+processor is full it lists all processes once a second (`NtQuerySystemInformation`, no process
+opened), and opens the ones it changes. The first look decides 0.25 s after the processor is found
+full.
+
+### Evidence
+
+2026-11-07, Ryzen 7 7800X3D: 60 Hz frames of a fixed 4 ms of work against a 16-thread busy loop,
+8 s each (480 frames), rounds off and on in turn.
+
+| | Missed frames | Work p99 |
+|---|---:|---:|
+| No load | 0 | 4.8 ms |
+| Load, off | 167 / 164 / 151 | 33 / 32 / 46 ms |
+| Load, on | **0 / 23 / 15** | **4.9 / 12.8 / 10.9 ms** |
+
+Below normal alone was not enough against background work (110 missed), which is why the background
+goes to idle. Windows' "efficiency mode" (EcoQoS) made the same work cost about 16 % more energy on
+this desktop processor, so it isn't used.
+
+### Limits
+
+- An app in front that waits for another program in the background (a browser on a server started
+  in another terminal) can wait longer while the processor is full. Put that program on the list.
+- Services aren't lowered, however busy: Task Manager's **What's slow** names them.
+- Live check: `cargo run -p glaze-tweaks --example live_foreground_first -- <seconds> [exempt.exe,...] [only.exe,...]`.
+  On a PC with other work, give the third list, so only the test's own programs can be lowered.
 
 ## Settings shortcuts and deliberate omissions
 

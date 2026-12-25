@@ -22,9 +22,29 @@ pub struct SystemConfig {
     /// the watcher; absent/null inherits the default without managing any Windows preference.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_activity: Option<bool>,
+    /// While the processor is full, the app in front goes first (default on). False changes no
+    /// program's priority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground_first: Option<bool>,
+    /// Program names (`handbrake.exe`) that never wait for the app in front, with everything
+    /// they start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub foreground_first_exempt: Vec<String>,
 }
 
 impl SystemConfig {
+    /// Is `program` on the list of those that never wait?
+    pub fn never_waits(&self, program: &str) -> bool {
+        self.foreground_first_exempt.iter().any(|name| name.eq_ignore_ascii_case(program))
+    }
+
+    pub fn set_never_waits(&mut self, program: &str, never: bool) {
+        self.foreground_first_exempt.retain(|name| !name.eq_ignore_ascii_case(program));
+        if never {
+            self.foreground_first_exempt.push(program.to_lowercase());
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }
@@ -51,11 +71,17 @@ mod tests {
                 .unwrap()
                 .contains("\"system\"")
         );
-        let config = Config::parse(r#"{"system":{"game_mode":false,"show_hidden":true,"power_mode":"efficiency","game_activity":true}}"#).unwrap();
+        let config = Config::parse(r#"{"system":{"game_mode":false,"show_hidden":true,"power_mode":"efficiency","game_activity":true,"foreground_first":false,"foreground_first_exempt":["a.exe"]}}"#).unwrap();
         assert_eq!(
             Config::parse(&serde_json::to_string(&config).unwrap()).unwrap(),
             config
         );
+        let mut system = config.system.clone();
+        system.set_never_waits("B.exe", true);
+        system.set_never_waits("b.exe", true);
+        system.set_never_waits("A.EXE", false);
+        assert_eq!(system.foreground_first_exempt, ["b.exe"]);
+        assert!(system.never_waits("B.EXE") && !system.never_waits("a.exe"));
         assert!(Config::parse(r#"{"system":{"game_mdoe":true}}"#).is_err());
         assert!(Config::parse(r#"{"system":{"power_mode":"ultimate"}}"#).is_err());
         assert!(Config::parse(r#"{"system":{"background_capture":false}}"#).is_err());

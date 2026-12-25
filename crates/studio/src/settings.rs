@@ -531,6 +531,8 @@ pub static SETTINGS: &[Setting] = &[
         &[("null", "Leave Windows alone"), (r#""efficiency""#, "Efficient"),
           (r#""balanced""#, "Balanced"), (r#""performance""#, "Performance")], "null", PERF)
         .words("windows battery efficiency balanced"),
+    sw("foreground_first", "Front app first", "Busy background programs wait while the PC is full. Never games.", C, "/system/foreground_first", true, PERF)
+        .words("smooth lag stutter slow priority processor cpu load busy build compile background governor"),
     sel("game_mode", "Game Mode", "", C, "/system/game_mode", WINDOWS_SWITCH, "null", PERF)
         .words("windows gaming"),
     sel("idle_fps", "After 1 minute idle", "", C, "/engine/idle_fps",

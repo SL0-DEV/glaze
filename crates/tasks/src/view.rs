@@ -1319,7 +1319,16 @@ fn menu(m: &App, r: &Row) -> Menu<App> {
                         MenuItem::new("Set priority…")
                             .on_press(|m: &mut App| m.prompt = Some(Prompt::Priority)),
                     )
-                    .item(MenuItem::new("Set affinity…").on_press(App::affinity))
+                    .item(MenuItem::new("Set affinity…").on_press(App::affinity));
+                // Only while the desktop makes busy programs wait at all.
+                if let Some(never) = m.never_waits(&task.info.name) {
+                    menu = menu.item(
+                        MenuItem::new("Never make it wait")
+                            .checked(never)
+                            .on_press(App::toggle_never_waits),
+                    );
+                }
+                menu = menu
                     .item(MenuItem::new("Save diagnostic dump…").on_press(App::dump));
             }
             let no_path = task.info.path.is_empty();
