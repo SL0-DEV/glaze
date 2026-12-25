@@ -221,7 +221,11 @@ fn fetch_weather(
     let params = Value::Object(params);
     let current = service.call("current", &params).map_err(|e| e.message)?;
     let forecast = service.call("forecast", &params).map_err(|e| e.message)?;
-    Ok(json!({"current":current,"forecast":forecast}))
+    Ok(json!({"for": weather_for(settings), "at": super::time::epoch_ms(), "current":current,"forecast":forecast}))
+}
+/// The place and units a forecast was asked for: a kept one is only shown for the same.
+pub fn weather_for(settings: &Map<String, Value>) -> Value {
+    json!([settings.get("city"), string(settings, "units", "metric")])
 }
 fn fetch_crypto(http: &Http, settings: &Map<String, Value>) -> Result<Value, String> {
     let ids: Vec<_> = settings

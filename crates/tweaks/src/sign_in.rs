@@ -30,12 +30,25 @@ const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
 pub const SESSION: PCWSTR = w!("Local\\glaze-logon");
 
 /// What the next sign-in and core need to know about this one: no file when all is well, else
-/// Glaze's version and either how many starts in a row did not last, the running one included,
-/// or that the PC went back to Explorer because of them.
+/// Glaze's version and either how many starts in a row did not last or that the PC went back to
+/// Explorer because of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    Tried(u32),
+    Tried {
+        /// Starts in a row that didn't last, the running one included.
+        ends: u32,
+        /// How sure it is that the desktop itself is to blame: a session cut off early (a power
+        /// cut, a reset) counts one, a desktop that was seen to end counts [`SURE`].
+        marks: u32,
+    },
     WentBack,
+}
+
+/// From so many marks on, what was left out stays out until the next version.
+pub const SURE: u32 = 2;
+
+impl State {
+    pub const FINE: Self = Self::Tried { ends: 0, marks: 0 };
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -48,8 +61,11 @@ fn folder() -> Result<PathBuf> {
 fn parse(text: &str) -> State {
     match text.trim().split_once(' ') {
         Some((VERSION, "explorer")) => State::WentBack,
-        Some((VERSION, tries)) => State::Tried(tries.parse().unwrap_or(0)),
-        _ => State::Tried(0),
+        Some((VERSION, tried)) => {
+            let mut numbers = tried.split(' ').map(|n| n.parse().unwrap_or(0));
+            State::Tried { ends: numbers.next().unwrap_or(0), marks: numbers.next().unwrap_or(0) }
+        }
+        _ => State::FINE,
     }
 }
 
@@ -63,9 +79,9 @@ pub fn note(state: State) {
         let folder = folder()?;
         let file = folder.join("state");
         let text = match state {
-            State::Tried(0) if !file.exists() => return Ok(()),
-            State::Tried(0) => return Ok(std::fs::remove_file(file)?),
-            State::Tried(n) => format!("{VERSION} {n}"),
+            State::FINE if !file.exists() => return Ok(()),
+            State::FINE => return Ok(std::fs::remove_file(file)?),
+            State::Tried { ends, marks } => format!("{VERSION} {ends} {marks}"),
             State::WentBack => format!("{VERSION} explorer"),
         };
         std::fs::create_dir_all(&folder)?;
@@ -210,10 +226,11 @@ mod tests {
 
     #[test]
     fn only_this_versions_note_counts() {
-        assert_eq!(parse(&format!("{VERSION} 2\r\n")), State::Tried(2));
+        assert_eq!(parse(&format!("{VERSION} 2 1\r\n")), State::Tried { ends: 2, marks: 1 });
+        assert_eq!(parse(&format!("{VERSION} 2\r\n")), State::Tried { ends: 2, marks: 0 });
         assert_eq!(parse(&format!("{VERSION} explorer")), State::WentBack);
-        assert_eq!(parse("0.0.1 explorer"), State::Tried(0));
-        assert_eq!(parse(""), State::Tried(0));
+        assert_eq!(parse("0.0.1 explorer"), State::FINE);
+        assert_eq!(parse(""), State::FINE);
     }
 
     #[test]

@@ -44,11 +44,32 @@ enum Next {
 struct Ends {
     /// Starts in a row that didn't last.
     early: u32,
+    /// How sure it is that the desktop is to blame (`sign_in::State`).
+    marks: u32,
     /// When the others ended, within the last hour.
     late: Vec<Duration>,
 }
 
 impl Ends {
+    /// From the note of the sign-ins before.
+    fn from(state: State) -> Self {
+        let State::Tried { ends, marks } = state else { return Self::default() };
+        // Nobody was left to clear the note: that session was cut off, for whatever reason.
+        Self { early: ends, marks: marks + u32::from(ends > 0), ..Self::default() }
+    }
+
+    /// The note while a start runs that may take the whole session with it.
+    fn trying(&self) -> State {
+        State::Tried { ends: self.early + 1, marks: self.marks }
+    }
+
+    /// The note once a start has lasted. What was left out for a mere guess is tried again at the
+    /// next sign-in.
+    fn lasted(&self) -> State {
+        let ends = if self.marks >= sign_in::SURE { self.early } else { 0 };
+        State::Tried { ends, marks: self.marks }
+    }
+
     fn next(&self) -> Next {
         match self.early {
             0 => Next::Everything,
@@ -61,6 +82,7 @@ impl Ends {
     fn ended(&mut self, now: Duration, run: Duration) {
         if run < LASTS {
             self.early += 1;
+            self.marks += sign_in::SURE;
             return;
         }
         self.late.retain(|at| now - *at < HOUR);
@@ -120,10 +142,7 @@ pub fn run(core: &Path) -> Result<()> {
         }
     });
     let begin = Instant::now();
-    let mut ends = Ends::default();
-    if let State::Tried(n) = sign_in::state() {
-        ends.early = n;
-    }
+    let mut ends = Ends::from(sign_in::state());
     let mut programs_started = false;
     loop {
         let store_apps = match ends.next() {
@@ -134,7 +153,7 @@ pub fn run(core: &Path) -> Result<()> {
             }
             next => next == Next::Everything,
         };
-        sign_in::note(State::Tried(ends.early + 1));
+        sign_in::note(ends.trying());
         let start = Instant::now();
         let mut desktop = desktop_process(store_apps)?;
         let process = HANDLE(desktop.as_raw_handle());
@@ -154,8 +173,7 @@ pub fn run(core: &Path) -> Result<()> {
             }
             event = wait(&[process, back.0], Some(LASTS));
             if event.is_none() {
-                // Without Store apps it stays that way until the next version.
-                sign_in::note(State::Tried(ends.early));
+                sign_in::note(ends.lasted());
                 event = wait(&[process, back.0], None);
             }
         }
@@ -167,7 +185,7 @@ pub fn run(core: &Path) -> Result<()> {
         let code = desktop.wait().ok().and_then(|s| s.code());
         if event == Some(1) {
             log::info!("asked to go back to Explorer");
-            sign_in::note(State::Tried(0));
+            sign_in::note(State::FINE);
             return explorer(true);
         }
         log::error!("the desktop ended after {} s ({:#x})", start.elapsed().as_secs(), code.unwrap_or(0));
@@ -194,8 +212,8 @@ fn shift_is_held() -> bool {
 
 /// Signing out soon after signing in is no failed start.
 pub fn signing_out() {
-    if let State::Tried(n) = sign_in::state() {
-        sign_in::note(State::Tried(n.saturating_sub(1)));
+    if let State::Tried { ends, marks } = sign_in::state() {
+        sign_in::note(State::Tried { ends: ends.saturating_sub(1), marks });
     }
 }
 
@@ -310,6 +328,29 @@ mod tests {
         assert_eq!(ends.next(), Next::WithoutStoreApps);
         ends.ended(s(70), s(4));
         assert_eq!(ends.next(), Next::Explorer);
+    }
+
+    #[test]
+    fn one_power_cut_does_not_leave_store_apps_out_for_good() {
+        // Cut off in the first minutes: the next session goes without, the one after tries again.
+        let cut = Ends::from(Ends::default().trying());
+        assert_eq!(cut.next(), Next::WithoutStoreApps);
+        let again = Ends::from(cut.lasted());
+        assert_eq!(again.next(), Next::Everything);
+        // A second time is a pattern: without, and it stays that way.
+        let twice = Ends::from(again.trying());
+        assert_eq!(twice.next(), Next::WithoutStoreApps);
+        assert_eq!(Ends::from(twice.lasted()).next(), Next::WithoutStoreApps);
+    }
+
+    #[test]
+    fn a_desktop_seen_to_end_stays_without_what_ended_it() {
+        let mut ends = Ends::default();
+        ends.ended(s(20), s(20));
+        assert_eq!(ends.next(), Next::WithoutStoreApps);
+        assert_eq!(Ends::from(ends.lasted()).next(), Next::WithoutStoreApps);
+        // Cut off as well while it was reduced: Explorer.
+        assert_eq!(Ends::from(ends.trying()).next(), Next::Explorer);
     }
 
     #[test]

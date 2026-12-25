@@ -353,6 +353,8 @@ struct BarAppearance<'a> {
     system: &'a providers::accent::System,
     text: &'a glaze_ui::Text,
     battery: bool,
+    /// Whether Glaze's wallpaper runs, which draws the bars' glass where Windows can't.
+    wallpaper: bool,
 }
 
 impl BarAppearance<'_> {
@@ -407,7 +409,8 @@ impl BarAppearance<'_> {
             tokens.blend = spread.then_some(fill);
             tokens.text_shadow &= !spread;
         }
-        if performance || blends || filled == Some(Filled::Solid) {
+        let glassless = !self.wallpaper && !glaze_ui::glass::synchronous();
+        if performance || blends || glassless || filled == Some(Filled::Solid) {
             tokens.material = None;
             tokens.theme.glass = None;
         }
@@ -894,7 +897,8 @@ impl Bars {
         if changed.is_empty() {
             return;
         }
-        let desktop = Config::load().unwrap_or_default().look;
+        let shared = Config::load().unwrap_or_default();
+        let desktop = shared.look;
         let context = BarAppearance {
             base: &self.appearance,
             glass: self.theme_glass,
@@ -902,6 +906,7 @@ impl Bars {
             system: &self.system,
             text: &ui.text,
             battery: glaze_desktop::on_battery(),
+            wallpaper: shared.wallpaper_enabled,
         };
         for bar in self.bars.iter_mut().filter(|b| b.blends() && changed.contains(&b.monitor.device)) {
             let window = reader.color(&bar.monitor.device);
@@ -1457,7 +1462,8 @@ impl Bars {
                 .unwrap_or_else(|| self.appearance.clone());
             let theme_glass = self.studio_theme.as_ref().map(|theme| theme.as_ref()
                 .and_then(|t| t.theme.bars.as_ref()).and_then(|s| s.glass)).unwrap_or(self.theme_glass);
-            let desktop = self.studio_look.clone().unwrap_or_else(|| Config::load().unwrap_or_default().look);
+            let shared = Config::load().unwrap_or_default();
+            let desktop = self.studio_look.clone().unwrap_or(shared.look);
             let context = BarAppearance {
                 base: &appearance,
                 glass: theme_glass,
@@ -1465,6 +1471,7 @@ impl Bars {
                 system: &self.system,
                 text: &ui.text,
                 battery: glaze_desktop::on_battery(),
+                wallpaper: shared.wallpaper_enabled,
             };
             let transient = self.studio_config.is_some();
             for monitor in &self.monitors {
@@ -3131,7 +3138,8 @@ impl Bars {
         }
         self.monitors = monitors.clone();
         let mut wanted = Vec::new();
-        let desktop = Config::load().unwrap_or_default().look;
+        let shared = Config::load().unwrap_or_default();
+        let desktop = shared.look;
         let context = BarAppearance {
             base: &self.appearance,
             glass: self.theme_glass,
@@ -3139,6 +3147,7 @@ impl Bars {
             system: &self.system,
             text: &ui.text,
             battery: glaze_desktop::on_battery(),
+            wallpaper: shared.wallpaper_enabled,
         };
         for monitor in monitors {
             let config = self.on_monitor(&self.config, &monitor)?;

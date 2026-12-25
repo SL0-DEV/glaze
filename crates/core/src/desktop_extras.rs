@@ -53,7 +53,7 @@ impl DesktopExtras {
         };
         let went_back = sign_in::state() == sign_in::State::WentBack;
         if went_back {
-            sign_in::note(sign_in::State::Tried(0));
+            sign_in::note(sign_in::State::FINE);
             let off = Config::load().and_then(|mut config| {
                 config.experimental.without_explorer = false;
                 config.save()
@@ -120,6 +120,24 @@ pub fn route_app(app: Program, offered: bool) -> anyhow::Result<bool> {
 }
 
 /// Tells the user the classic menu change needs an Explorer restart.
+/// Says so when this session started without the part of Windows that Store apps need, instead of
+/// leaving the person to find out from a Settings that doesn't open.
+pub fn tell_without_store_apps() {
+    let sign_in::State::Tried { ends: 2.., marks } = sign_in::state() else { return };
+    notify(if marks < sign_in::SURE {
+        "Settings and other Store apps can't open this time.\n\n\
+         The last sign-in was cut off soon after it began, so Glaze started without the part of \
+         Windows they need. The next sign-in has it again."
+            .into()
+    } else {
+        "Settings and other Store apps can't open: the part of Windows they need keeps ending on \
+         this PC when Explorer isn't there.\n\n\
+         To have them back, turn off Sign in without Explorer in Studio, Settings, In place of \
+         Windows. The next version of Glaze tries again."
+            .into()
+    });
+}
+
 fn notify_restart_explorer(classic: bool) {
     let state = if classic { "on" } else { "off" };
     notify(format!(

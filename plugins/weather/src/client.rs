@@ -68,7 +68,7 @@ impl OpenMeteo {
             .query("language", "en")
             .query("format", "json")
             .json()
-            .map_err(|e| RpcError::internal(format!("unexpected geocoding response: {e}")))?;
+            .map_err(RpcError::internal)?;
         let hits = rank_places(raw, query);
         if cache.len() >= 128 {
             cache.clear();
@@ -117,7 +117,7 @@ impl Source for OpenMeteo {
             .query("wind_speed_unit", wind)
             .query("precipitation_unit", precipitation)
             .json()
-            .map_err(|e| RpcError::internal(format!("unexpected forecast response: {e}")))?;
+            .map_err(RpcError::internal)?;
         map_forecast(place, units, raw)
     }
 }

@@ -174,6 +174,7 @@ fn run() -> Result<()> {
     if glaze_tweaks::sign_in::running() {
         let core = exe.clone();
         std::thread::spawn(move || glaze_tweaks::sign_in::keep(&core));
+        desktop_extras::tell_without_store_apps();
     }
 
     // Failing to show a tray icon must not stop the wallpaper.

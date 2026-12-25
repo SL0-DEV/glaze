@@ -51,7 +51,9 @@ and one-time setup steps that an installer leaves for an administrator (`HKLM\â€
   Glaze or **Ctrl+Alt+Shift+Backspace** brings Explorer at any time.
 - **For good:** turn the switch off, or run `glaze-core --restore`. Removing Glaze does it too.
 - **By itself:** a desktop that ends within two minutes is started again without Store apps, and
-  after a second time Explorer takes over, from then on. A new version of Glaze starts over.
+  after a second time Explorer takes over, from then on. A new version of Glaze starts over. A session
+  that was only cut off that early (a power cut, a reset) goes without Store apps once; the sign-in
+  after it has them again, unless that is cut off too. A session without them says so.
 - Each of them also puts the taskbar back as it was before Glaze hid it.
 - **When a program ends another:** if `glaze-logon` is ended, core starts it again within a second. If core
   and the shell are gone, `glaze-guard` brings Explorer. If Glaze is no longer on the disk,

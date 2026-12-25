@@ -135,6 +135,13 @@ impl Look {
             look.glass = None;
             look.resolved.glass = None;
         }
+        // With neither Windows' blur nor Glaze's wallpaper, a panel has to cover what is behind it.
+        let wallpaper = Config::load().is_ok_and(|c| c.wallpaper_enabled);
+        if !wallpaper && !glaze_ui::glass::synchronous() {
+            look.glass = None;
+            look.resolved.glass = None;
+            look.resolved.color.surface.a = 1.0;
+        }
         look.patch_colors(&colors);
         look.win_key = bars.launcher.win_key;
         look.first_day = bars.calendar.first_day.map(|d| match d {

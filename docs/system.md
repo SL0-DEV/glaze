@@ -132,6 +132,19 @@ full.
 | Load, off | 167 / 164 / 151 | 33 / 32 / 46 ms |
 | Load, on | **0 / 23 / 15** | **4.9 / 12.8 / 10.9 ms** |
 
+2026-12-25, a small Windows PC in a virtual machine (4 processors, no graphics card), 16 busy
+threads in the background, three to five tries each:
+
+| | Idle | Load, off | Load, on |
+|---|---:|---:|---:|
+| Glaze Files, start to window | 94 ms | 1361–2012 ms | **78–139 ms** |
+| A Windows tool (`charmap`), start to window | 268 ms | 1112–1331 ms | **283–300 ms** |
+| Start menu, key to picture | 94 ms | 176–190 ms | **78–103 ms** |
+| Windows' Alt+Tab, key to picture | 169 ms | 286–405 ms | **141–186 ms** |
+
+So with every processor busy, programs open as fast as on an idle PC. A window that is already in
+front and draws little missed no frames there either way: Windows' own boost is enough for that.
+
 Below normal alone was not enough against background work (110 missed), which is why the background
 goes to idle. Windows' "efficiency mode" (EcoQoS) made the same work cost about 16 % more energy on
 this desktop processor, so it isn't used.

@@ -134,6 +134,10 @@ impl Entry {
 const DISPLAY_GRACE: Duration = Duration::from_secs(1);
 /// How often a visible Quick toggles looks for switches changed outside Glaze.
 const SWITCHES: Duration = Duration::from_secs(60);
+/// Seconds until a widget asks the web again after this many failures in a row.
+fn retry_after(failures: u32) -> f64 {
+    [5.0, 10.0, 20.0, 40.0].get(failures.saturating_sub(1) as usize).copied().unwrap_or(60.0)
+}
 /// A repair of the widgets' place among the windows waits this long, and twice as long each time
 /// another was needed within [`ORDER_FIGHT`].
 const ORDER_WAIT: Duration = Duration::from_millis(50);
@@ -1896,17 +1900,19 @@ impl Widgets {
                 }
                 let delay = if result.is_ok() {
                     m.error = None;
+                    m.failures = 0;
                     match m.kind {
                         Widget::Weather => 600.0,
                         Widget::Rss => m.num("refreshMinutes", 20.0).clamp(15.0, 120.0) * 60.0,
                         _ => m.num("refreshMinutes", 5.0).clamp(2.0, 30.0) * 60.0,
                     }
                 } else {
-                    60.0
+                    m.failures += 1;
+                    retry_after(m.failures)
                 };
                 match result {
                     Ok(value) => {
-                        if matches!(m.kind, Widget::Crypto | Widget::Rss)
+                        if matches!(m.kind, Widget::Weather | Widget::Crypto | Widget::Rss)
                             && let Err(e) =
                                 self.storage.set(&instance, "cache", Some(value.clone()))
                         {
@@ -1914,7 +1920,11 @@ impl Widgets {
                         }
                         m.data = value;
                     }
-                    Err(error) => m.error = Some(error),
+                    // Signing in is quicker than the network: only a lasting outage is worth a word.
+                    Err(error) => {
+                        let early = m.failures < 3 && error == glaze_plugin_weather::http::OFFLINE;
+                        m.error = (!early).then_some(error);
+                    }
                 }
                 m.fetch_at = (!self.held).then_some(instant + Duration::from_secs_f64(delay));
                 m.dirty = true;

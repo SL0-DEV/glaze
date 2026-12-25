@@ -668,6 +668,20 @@ fn long_content_scrolls_to_the_last_item_without_hits_outside_the_viewport() {
         );
     }
 }
+/// After signing in the last forecast is there before the network is, but never one for another
+/// place, or one so old that its "now" is wrong.
+#[test]
+fn a_recent_forecast_stands_in_until_the_first_answer() {
+    let place = |city: &str| serde_json::Map::from_iter([("city".to_owned(), json!(city))]);
+    let kept = json!({"for": data::weather_for(&place("Oslo")), "at": now().ms, "current": {"temperature": 21}});
+    let shown = |city, minutes: i64| {
+        !model::kept_forecast(kept.clone(), &place(city), now().ms + minutes * 60_000).is_null()
+    };
+    assert!(shown("Oslo", 1));
+    assert!(!shown("Bergen", 1));
+    assert!(!shown("Oslo", 9 * 60));
+}
+
 fn temp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("glaze-n4-{name}-{}", std::process::id()))
 }

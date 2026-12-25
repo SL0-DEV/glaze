@@ -30,9 +30,12 @@ pub fn wait_for_shell() {
     }
     let started = Instant::now();
     log::info!("waiting for Explorer's desktop");
-    while !up() && started.elapsed() < SHELL_WAIT {
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    // Waiting for the desktop is not being stuck.
+    glaze_desktop::health::wait(|| {
+        while !up() && started.elapsed() < SHELL_WAIT {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
     log::info!(
         "Explorer's desktop {} after {:.1?}",
         if up() { "is up" } else { "is still missing" },

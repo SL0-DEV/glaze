@@ -10,6 +10,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The last forecast, which stands in until the first answer after signing in: only for the same
+/// place and units, and while its "now" is still about right.
+pub fn kept_forecast(kept: Value, settings: &Map<String, Value>, now: i64) -> Value {
+    let age = now - kept["at"].as_i64().unwrap_or(0);
+    let fits = kept["for"] == super::data::weather_for(settings);
+    if fits && (0..3 * 60 * 60 * 1000).contains(&age) { kept } else { Value::Null }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Widget {
     Clock,
@@ -329,6 +337,8 @@ pub struct Model {
     pub kind: Widget,
     pub data: Value,
     pub error: Option<String>,
+    /// Failed fetches in a row: the first are tried again soon, the network may just be coming up.
+    pub failures: u32,
     pub note: String,
     pub tasks: Vec<Task>,
     pub timer: Timer,
@@ -423,6 +433,8 @@ impl Model {
         }
         let mut data = if matches!(kind, Widget::Rss | Widget::Crypto) {
             storage.get(id, "cache")?
+        } else if kind == Widget::Weather {
+            kept_forecast(storage.get(id, "cache")?, &placed.settings, now.ms)
         } else {
             Value::Null
         };
@@ -455,6 +467,7 @@ impl Model {
             kind,
             data,
             error: None,
+            failures: 0,
             note,
             tasks,
             timer,

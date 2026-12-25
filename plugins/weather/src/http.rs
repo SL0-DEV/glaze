@@ -7,12 +7,30 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 const MAX_RESPONSE: usize = 4 << 20;
+/// What a request says while the PC is offline, or the network isn't up yet after signing in.
+pub const OFFLINE: &str = "No connection";
+
+/// WinHTTP's errors have no text of their own: a widget would show `0x80072EE2`.
+fn plain(error: windows::core::Error) -> String {
+    let code = error.code().0 as u32;
+    let offline = [
+        ERROR_WINHTTP_TIMEOUT,
+        ERROR_WINHTTP_NAME_NOT_RESOLVED,
+        ERROR_WINHTTP_CANNOT_CONNECT,
+        ERROR_WINHTTP_CONNECTION_ERROR,
+    ];
+    if code >> 16 == 0x8007 && offline.contains(&(code & 0xffff)) {
+        OFFLINE.into()
+    } else {
+        error.to_string()
+    }
+}
 
 struct Handle(*mut c_void);
 impl Handle {
     fn new(raw: *mut c_void) -> Result<Self, String> {
         if raw.is_null() {
-            Err(windows::core::Error::from_thread().to_string())
+            Err(plain(windows::core::Error::from_thread()))
         } else {
             Ok(Self(raw))
         }
@@ -58,7 +76,7 @@ impl Request {
         self
     }
     pub fn json<T: DeserializeOwned>(self) -> Result<T, String> {
-        serde_json::from_slice(&self.bytes()?).map_err(|e| e.to_string())
+        serde_json::from_slice(&self.bytes()?).map_err(|e| format!("unexpected answer: {e}"))
     }
     pub fn bytes(self) -> Result<Vec<u8>, String> {
         let (secure, rest) = if let Some(rest) = self.url.strip_prefix("https://") {
@@ -99,7 +117,7 @@ impl Request {
                 self.timeout,
                 self.timeout,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(plain)?;
             let connection = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
             let request = Handle::new(WinHttpOpenRequest(
                 connection.0,
@@ -114,8 +132,8 @@ impl Request {
                     WINHTTP_OPEN_REQUEST_FLAGS(0)
                 },
             ))?;
-            WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| e.to_string())?;
-            WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| e.to_string())?;
+            WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(plain)?;
+            WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(plain)?;
             let mut status = 0u32;
             let mut length = 4;
             WinHttpQueryHeaders(
@@ -126,7 +144,7 @@ impl Request {
                 &mut length,
                 std::ptr::null_mut(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(plain)?;
             if !(200..300).contains(&status) {
                 return Err(format!("HTTP {status}"));
             }
@@ -140,7 +158,7 @@ impl Request {
                     chunk.len() as u32,
                     &mut count,
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(plain)?;
                 if count == 0 {
                     break;
                 }
@@ -169,6 +187,14 @@ pub fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_offline_pc_is_named_in_words() {
+        let error = |code: u32| super::plain(windows::core::HRESULT((0x8007_0000 | code) as i32).into());
+        assert_eq!(error(12002), super::OFFLINE);
+        assert_eq!(error(12007), super::OFFLINE);
+        assert_ne!(error(5), super::OFFLINE);
+    }
+
     #[test]
     fn utf8_query_is_encoded_bytewise() {
         assert_eq!(super::encode("a & 東京"), "a%20%26%20%E6%9D%B1%E4%BA%AC");
