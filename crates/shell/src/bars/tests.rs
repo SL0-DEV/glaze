@@ -544,6 +544,18 @@ fn bars_match_goldens_in_each_style_and_keep_glass_bodies_hit_testable() {
 }
 
 #[test]
+fn a_bar_without_a_background_still_catches_the_mouse_between_its_items() {
+    let mut ui = Ui::new().unwrap();
+    let mut config = BarsConfig::parse(r#"{"top":{"layout":"strip","look":{"transparent":true},"left":["start"],"center":[],"right":["clock"]}}"#).unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &providers::accent::read());
+    assert!(tokens.bare);
+    let bar = view::top(1280, &config, &model(), &tokens, 1.0, &mut ui, &mut view::Images::default(), None);
+    let image = render(&mut ui, &bar.list, bar.size.0, bar.size.1).unwrap();
+    assert!(image.pixel(640, 10)[3] > 0);
+}
+
+#[test]
 fn islands_leave_the_gaps_click_through_and_minute_clock_damages_only_its_module() {
     let mut ui = Ui::new().unwrap();
     let mut model = model();

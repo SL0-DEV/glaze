@@ -190,8 +190,12 @@ pub fn run_as_admin(path: &str) {
 
 /// Opens the folder `path` is in with it selected.
 pub fn show_in_folder(path: &str) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        if let Err(error) = glaze_desktop::opening::show_in_folder(Path::new(&path)) {
+            log::warn!("showing something in its folder: {error}");
+        }
+    });
 }
 
 /// Ends the process of `window`, asked for and confirmed by the person.

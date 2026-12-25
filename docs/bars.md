@@ -497,6 +497,7 @@ stays where the config lists it. What a drop does depends on what is under it:
 |---|---|
 | the dock, for a program or its shortcut | keeps it in the dock |
 | an app in the dock | the app opens the files; staying on it for half a second brings its window forward, to drop into that |
+| File Explorer or Glaze Files in the dock | shows the file in the folder it is in |
 | a folder in the dock | moves the files there, or copies them from another drive |
 | the Recycle Bin | recycles them |
 | anywhere else | the shelf |

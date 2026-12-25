@@ -6,6 +6,7 @@ mod batch_rename;
 mod columns;
 mod copy;
 mod document;
+mod listed;
 mod model;
 mod native;
 mod order;
@@ -247,6 +248,10 @@ fn run() -> anyhow::Result<()> {
         }
     })));
     let mut announced = carried.is_none();
+    // Only as the person's own file manager: otherwise "show in folder" stays Explorer's.
+    let mut listed = (dialog.is_none() && glaze_config::Config::load().is_ok_and(|c| c.experimental.files_default))
+        .then(|| listed::Listed::new(HWND(hwnd as _), state.borrow().0.backend.shows()))
+        .and_then(|listed| listed.map_err(|error| log::warn!("the list of shell windows: {error:#}")).ok());
     let mut message = MSG::default();
     while !state.borrow().0.closing {
         let mut redraw = false;
@@ -326,6 +331,11 @@ fn run() -> anyhow::Result<()> {
             redraw = true;
         }
         redraw |= app.replies()?;
+        if let Some(listed) = &mut listed
+            && let Some(location) = app.location.as_ref().filter(|_| app.carried_from.is_none())
+        {
+            listed.follow(&location.path);
+        }
         let (moving, mut next) = app.tick();
         redraw |= moving;
         if let Some(target) = dialog {
@@ -382,6 +392,7 @@ fn run() -> anyhow::Result<()> {
     transfer::flush();
     native::set_geometry_hook(None);
     drop(watches);
+    drop(listed);
     drop(state);
     // SAFETY: all OLE windows and data objects have been released before balancing initialization.
     unsafe {

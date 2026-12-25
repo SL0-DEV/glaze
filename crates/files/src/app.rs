@@ -187,6 +187,11 @@ pub struct App {
     pub palette: Option<crate::palette::Palette>,
     pub split: Option<crate::pane::Split>,
     pub columns: crate::columns::ColumnTrail,
+    /// What is to be selected in this folder once it is listed.
+    asked: Vec<crate::listed::Asked>,
+    /// The focused item was chosen without the person looking at it: the next frame brings it
+    /// into view, once it knows where the rows are.
+    pub bring_focus: bool,
     pub quick_look: bool,
     pub preview_content: Option<crate::preview::Content>,
     pub preview_path: String,
@@ -354,6 +359,8 @@ impl App {
             palette: None,
             split: None,
             columns: Default::default(),
+            asked: Vec::new(),
+            bring_focus: false,
             quick_look: false,
             preview_content: None,
             preview_path: String::new(),
@@ -1157,6 +1164,23 @@ impl App {
     }
 
     /// Scrolls an item of the list into view.
+    /// Selects what was asked for. False when some of it isn't listed.
+    fn show_asked(&mut self) -> bool {
+        let mut left = std::mem::take(&mut self.asked);
+        left.retain(|(path, add)| {
+            let Some(index) = self.shown.iter().position(|e| e.path.eq_ignore_ascii_case(path)) else { return true };
+            if *add {
+                self.selection.items.insert(index);
+            } else {
+                self.selection.choose(index, false, false);
+                self.bring_focus = true;
+            }
+            false
+        });
+        self.asked = left;
+        self.asked.is_empty()
+    }
+
     fn reveal(&mut self, index: usize) {
         let (top, bottom) = self.geometry.list.reveal(index);
         self.scroll.reveal(top, bottom, Instant::now());
@@ -3693,15 +3717,13 @@ impl App {
                         if self.query_text.is_empty() {
                             self.query = self.backend.cancel_query();
                             self.replace_shown(entries)?;
-                            if (complete || self.picker.is_none())
-                                && let Some(want) = self.columns.pending_select.take()
-                                && let Some(idx) = self
-                                    .shown
-                                    .iter()
-                                    .position(|e| e.path.eq_ignore_ascii_case(&want))
-                            {
-                                self.selection.choose(idx, false, false);
-                                self.reveal(idx);
+                            if complete || self.picker.is_none() {
+                                let want = self.columns.pending_select.take();
+                                self.asked.extend(want.map(|path| (path, false)));
+                                self.show_asked();
+                            }
+                            if complete {
+                                self.asked.clear();
                             }
                             self.sync_columns();
                         } else {
@@ -3824,6 +3846,17 @@ impl App {
                         self.refresh()?;
                     }
                     self.status = "Pasted as a new file. F2 renames it".into();
+                }
+                Reply::Show(asked) => {
+                    changed = true;
+                    self.asked.push(asked);
+                    if !self.query_text.is_empty() {
+                        self.navigate(self.tabs[self.active_tab].path.clone(), false)?;
+                    }
+                    // Perhaps so new that it isn't listed yet.
+                    if !self.loading && !self.show_asked() {
+                        self.refresh()?;
+                    }
                 }
                 Reply::ShellMenu(done) => {
                     changed = true;

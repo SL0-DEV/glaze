@@ -201,6 +201,10 @@ pub fn show() {
     unsafe {
         let desktop = GetShellWindow();
         let _ = ShowWindow(desktop, SW_SHOWNOACTIVATE);
+        // What Explorer's taskbar tells it at sign-in: show the wallpaper (1) and the icons (2).
+        // Only then does it take what is dropped on it. The number is the same in Windows 11
+        // builds 26100 and 26300; elsewhere nothing happens.
+        SendMessageTimeoutW(desktop, WM_USER + 0x5C, WPARAM(3), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None);
         // The message Explorer's wallpaper fade uses: it puts the wallpaper in a window of its own.
         SendMessageTimeoutW(desktop, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_ABORTIFHUNG, 3000, None);
         match FindWindowExW(Some(desktop), None, w!("SHELLDLL_DefView"), PCWSTR::null()) {

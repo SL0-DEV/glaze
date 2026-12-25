@@ -49,6 +49,10 @@ The desktop is entered in Windows' list of shell windows, as Explorer does it. T
 Sort, New and Paste reach the icons through that entry, and so do installers that start a program
 without their own admin rights at the end.
 
+"Show in folder" of a browser or any other program opens Glaze Files with the file selected, while Files
+is the chosen file manager: each of its windows is in that list, too. A program that starts
+`explorer.exe /select` itself still gets Windows' own window, without the desktop and taskbar.
+
 ## The ways back
 
 - **This time only:** hold **Shift** while signing in, for the first seconds after the password. Quitting

@@ -2207,7 +2207,10 @@ pub fn top(
     if let Some(window) = tokens.blend {
         f.fill(Rect::new(0.0, 0.0, width as f32, h + 2.0 * m), 0.0, window);
     }
-    if !islands && !minimal {
+    if !islands && minimal {
+        // Nothing to see, but one bar for the mouse: its menu and what is dropped on it.
+        f.fill(Rect::new(left, m, w, h), 0.0, Rgba::HIT);
+    } else if !islands {
         let r = if t.layout == TopLayout::Strip && !tokens.explicit_radius {
             0.0
         } else {

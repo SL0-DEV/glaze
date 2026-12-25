@@ -584,31 +584,26 @@ pub fn open(path: &str) -> Result<()> {
 }
 
 /// Use Explorer itself for the current folder, bypassing any configured Folder\open
-/// handler. For a selected item the shell takes a full PIDL and reveals it in its parent.
+/// handler. A selected item is shown in the folder it is in.
 pub fn explorer(path: &str, select: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    let mut buffer = [0u16; 260];
+    // SAFETY: this writable buffer is held for the duration of the query.
+    let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    ensure!(
+        len > 0 && len < buffer.len(),
+        "Windows directory unavailable"
+    );
+    let windows = String::from_utf16(&buffer[..len])?;
+    let mut explorer = std::process::Command::new(Path::new(&windows).join("explorer.exe"));
     if select {
-        let mut id = std::ptr::null_mut();
-        // SAFETY: the absolute PIDL lives through the shell call and is freed on both outcomes.
-        unsafe {
-            SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
-            let result = SHOpenFolderAndSelectItems(id, None, 0);
-            CoTaskMemFree(Some(id.cast()));
-            result?;
-        }
+        // It wants its own quotes, around the path only.
+        explorer.raw_arg(format!("/select,\"{path}\""));
     } else {
-        use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
-        let mut buffer = [0u16; 260];
-        // SAFETY: this writable buffer is held for the duration of the query.
-        let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
-        ensure!(
-            len > 0 && len < buffer.len(),
-            "Windows directory unavailable"
-        );
-        let windows = String::from_utf16(&buffer[..len])?;
-        std::process::Command::new(Path::new(&windows).join("explorer.exe"))
-            .arg(path)
-            .spawn()?;
+        explorer.arg(path);
     }
+    explorer.spawn()?;
     Ok(())
 }
 

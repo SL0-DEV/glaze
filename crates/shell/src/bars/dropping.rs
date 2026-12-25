@@ -25,6 +25,8 @@ enum Zone {
     /// An app's icon, but nothing it could open.
     Nothing,
     Open(Item),
+    /// The file manager's icon: the folder the file is in, with the file selected.
+    Show(String),
     Into(PathBuf),
     Pin,
     Bin,
@@ -41,6 +43,8 @@ enum Forward {
 pub(super) struct Dragged {
     /// The bar and what in it the pointer is over.
     over: Option<(usize, Option<u32>)>,
+    /// The window and the place on the screen that was last said.
+    at: (isize, (i32, i32)),
     zone: Zone,
     /// The window that comes forward when the pointer stays.
     forward: Option<(Instant, Forward)>,
@@ -61,6 +65,15 @@ fn is_program(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
 }
 
+/// Explorer or Glaze Files, which open folders and not files.
+fn manages_files(app: &Item) -> bool {
+    let program = Path::new(app.exe.as_ref().unwrap_or(&app.path));
+    let name = program.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    // Windows' own shortcut, which says nothing else as long as Explorer has no window.
+    let shortcut = app.aumid.as_ref().is_some_and(|id| id.eq_ignore_ascii_case("Microsoft.Windows.Explorer"));
+    shortcut || name == "explorer.exe" || name == "glaze-files.exe"
+}
+
 fn zone(kind: BarKind, target: Option<&Target>, files: &[PathBuf]) -> Zone {
     let programs = !files.is_empty() && files.iter().all(|path| is_program(path));
     match target {
@@ -71,6 +84,8 @@ fn zone(kind: BarKind, target: Option<&Target>, files: &[PathBuf]) -> Zone {
             let path = Path::new(&item.path);
             if path.is_absolute() && !is_program(path) && path.is_dir() {
                 Zone::Into(path.to_owned())
+            } else if manages_files(item) {
+                Zone::Show(item.name.clone())
             } else {
                 Zone::Open(item.clone())
             }
@@ -86,6 +101,7 @@ impl Zone {
         let (sign, words, place) = match self {
             Self::Nothing => return None,
             Self::Open(item) => (Sign::Link, "Open with %1", item.name.clone()),
+            Self::Show(name) => (Sign::Link, "Show in %1", name.clone()),
             Self::Into(folder) => {
                 let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
                 if files.iter().all(|path| file_work::moves(path, folder)) {
@@ -133,7 +149,8 @@ impl Bars {
     fn drag_over(&mut self, ui: &mut Ui, window: isize, at: (i32, i32)) {
         let now = Instant::now();
         let hwnd = system::hwnd(window);
-        let drag = self.drag.get_or_insert(Dragged { over: None, zone: Zone::Nothing, forward: None });
+        let drag = self.drag.get_or_insert(Dragged { over: None, at: (window, at), zone: Zone::Nothing, forward: None });
+        drag.at = (window, at);
         if let Some(preview) = self.preview.as_mut().filter(|p| p.surface.hwnd() == hwnd) {
             self.preview_close = None;
             let origin = preview.origin();
@@ -197,6 +214,17 @@ impl Bars {
 
     /// The pointer stayed: the app's window comes forward, or its previews when it has several.
     pub(super) fn drag_tick(&mut self, ui: &mut Ui, now: Instant) {
+        // The icons of a magnifying dock move under a pointer that rests.
+        if let Some(drag) = &self.drag
+            && let Some((bar, was)) = drag.over
+            && let Some(b) = self.bars.get(bar)
+        {
+            let ((window, at), origin) = (drag.at, b.origin());
+            let hit = b.frame.target(Point::new((at.0 - origin.0) as f32, (at.1 - origin.1) as f32)).map(|(hit, _)| hit);
+            if hit != was {
+                self.drag_over(ui, window, at);
+            }
+        }
         let Some((_, forward)) = self.drag.as_mut().and_then(|drag| drag.forward.take_if(|(at, _)| *at <= now)) else { return };
         match forward {
             Forward::Window(window) => {
@@ -223,6 +251,7 @@ impl Bars {
                 }
                 system::open_with(item.path, item.aumid, files);
             }
+            Zone::Show(_) => aside(move || Ok(files.first().map_or(Ok(()), |file| glaze_desktop::opening::show_in_folder(file))?)),
             Zone::Into(folder) => aside(move || file_work::put(&files, &folder)),
             Zone::Bin => aside(move || file_work::recycle(Default::default(), &files).map(drop)),
             Zone::Pin => {
@@ -295,6 +324,7 @@ mod tests {
         assert_eq!(on(dock, Some(&paint), &pictures), Some("Open with %1"));
         assert_eq!(on(dock, Some(&paint), &programs), Some("Keep in the %1"));
         assert_eq!(on(dock, Some(&paint), &nothing), None);
+        assert_eq!(on(dock, Some(&app(r"C:\Windows\explorer.exe")), &pictures), Some("Show in %1"));
         assert_eq!(on(dock, None, &programs), Some("Keep in the %1"));
         assert_eq!(on(top, None, &programs), Some("Keep on the %1"));
         assert_eq!(on(dock, None, &nothing), Some("Keep on the %1"));
@@ -310,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_window_comes_forward_only_when_the_pointer_stays_on_its_icon() {
-        let mut drag = Dragged { over: None, zone: Zone::Nothing, forward: None };
+        let mut drag = Dragged { over: None, at: (0, (0, 0)), zone: Zone::Nothing, forward: None };
         let start = Instant::now();
         let forward = |key: &str| Some(Forward::App(0, key.into()));
         drag.wait_for(forward("a"), start);

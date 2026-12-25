@@ -51,6 +51,8 @@ pub enum Reply {
     Places(Vec<crate::places::Place>),
     /// Windows' own menu is closed, and what it did is done.
     ShellMenu(Result<(), String>),
+    /// Another program wants an item of this folder shown.
+    Show(crate::listed::Asked),
     /// Something asked of Windows' shell went wrong.
     Failed(String),
     Folder {
@@ -716,6 +718,12 @@ impl Backend {
                 send(&out, hwnd, reply);
             }
         });
+    }
+
+    /// Passes on what another program wants shown here.
+    pub fn shows(&self) -> impl Fn(crate::listed::Asked) + Send + 'static {
+        let (out, hwnd) = (self.sender.clone(), self.hwnd);
+        move |asked| send(&out, hwnd, Reply::Show(asked))
     }
 
     pub fn operation(&self, operation: Operation) -> anyhow::Result<()> {

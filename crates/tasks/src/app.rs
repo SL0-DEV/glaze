@@ -272,7 +272,7 @@ impl App {
     pub fn storage(&mut self, path: String) {
         self.work(move || {
             std::process::Command::new(std::env::current_exe()?.with_file_name("glaze-files.exe"))
-                .args(["--storage", &path])
+                .arg(format!("storage:{path}"))
                 .spawn()?;
             Ok(Effect::Refresh)
         });

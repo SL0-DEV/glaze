@@ -782,6 +782,9 @@ pub(crate) fn compose_scaled(
     }
     let indexed = app.indexed && !app.query_text.is_empty();
     let bin = app.in_bin();
+    // Not before there are rows: a folder that is still being read keeps it for later.
+    let bring_focus = app.bring_focus && !app.shown.is_empty();
+    app.bring_focus &= !bring_focus;
     let rubber = if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
         // It starts at a place in the list, which may have scrolled since.
         let start = app.from_list(*start);
@@ -811,6 +814,7 @@ pub(crate) fn compose_scaled(
                     shown: &app.shown,
                     selection: &app.selection,
                     scroll: &mut app.scroll,
+                    bring_focus,
                     sizes: &app.sizes,
                     sidebar: &app.sidebar,
                     preview_content: app.preview_content.as_ref(),
@@ -890,6 +894,7 @@ pub(crate) fn compose_scaled(
                     selection: &app.selection,
                     scroll: &mut app.scroll,
                     carrying: app.carrying,
+                    bring_focus,
                     indexed,
                     bin,
                     picking,
@@ -930,6 +935,7 @@ pub(crate) fn compose_scaled(
                         selection: &other.selection,
                         scroll: &mut other.scroll,
                         carrying: false,
+                        bring_focus: false,
                         indexed: other_indexed,
                         bin: trash::is(&other.path),
                         picking,
@@ -975,6 +981,7 @@ pub(crate) fn compose_scaled(
                     selection: &app.selection,
                     scroll: &mut app.scroll,
                     carrying: app.carrying,
+                    bring_focus,
                     indexed,
                     bin,
                     picking,
@@ -1543,6 +1550,8 @@ struct PaneInput<'a> {
     sizes: &'a std::collections::HashMap<String, model::Size>,
     selection: &'a model::Selection,
     scroll: &'a mut Scroll,
+    /// The focused item was chosen elsewhere: it comes into view at once.
+    bring_focus: bool,
     /// The selected items are being dragged: they stay as faint placeholders.
     carrying: bool,
     indexed: bool,
@@ -1573,6 +1582,14 @@ struct PaneOutput {
     rows: Vec<(usize, Rect)>,
     list: Rows,
     size_tooltip: Option<Rect>,
+}
+
+/// Has a row outside the view jump to its middle.
+pub fn bring(scroll: &mut Scroll, (top, bottom): (f32, f32), height: f32, now: Instant) {
+    let at = scroll.offset(now);
+    if top < at || bottom > at + height {
+        scroll.scroll_by((top + bottom - height) / 2.0 - at, false, now);
+    }
 }
 
 /// Shared file-list renderer used once in single-pane mode and twice in split-pane mode.
@@ -1702,6 +1719,11 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         let (top, _) = list.reveal(anchor);
         p.scroll.reset();
         p.scroll.scroll_by(top, false, p.now);
+    }
+    if p.bring_focus
+        && let Some(index) = p.selection.focus
+    {
+        bring(p.scroll, list.reveal(index), content.height(), p.now);
     }
     let offset = p.scroll.offset(p.now);
     let detail_icon_dip = if p.density == model::Density::Compact {

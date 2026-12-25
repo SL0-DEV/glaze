@@ -619,11 +619,14 @@ pub fn open_windows_apps() {
     }
 }
 
-/// Shows a file or folder selected in Explorer.
+/// Shows a file or folder selected in its folder.
 pub fn reveal(path: &Path) {
-    let _ = Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        if let Err(error) = glaze_desktop::opening::show_in_folder(&path) {
+            log::warn!("showing something in its folder: {error}");
+        }
+    });
 }
 
 pub fn open_logs() {

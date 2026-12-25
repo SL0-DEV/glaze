@@ -1,7 +1,12 @@
 //! Opening things through Windows' shell.
 
+use std::path::Path;
+
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, HSTRING, PCWSTR};
 
@@ -31,4 +36,19 @@ pub fn open(verb: &str, file: &str, args: Option<&str>, folder: Option<&HSTRING>
     };
     // SAFETY: a struct of the size it says; its strings outlive the call, which waits.
     unsafe { ShellExecuteExW(&mut info) }
+}
+
+/// Shows a file or folder selected in the folder it is in: in the window that has the folder open
+/// already, or in a new one of the person's file manager. Returns once that window is there: not
+/// on a thread that draws.
+pub fn show_in_folder(path: &Path) -> Result<(), Error> {
+    let _com = Apartment::enter();
+    let mut id = std::ptr::null_mut();
+    // SAFETY: the item list lives through the call and is freed once, whatever it returned.
+    unsafe {
+        SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
+        let shown = SHOpenFolderAndSelectItems(id, None, 0);
+        CoTaskMemFree(Some(id.cast()));
+        shown
+    }
 }

@@ -163,6 +163,7 @@ pub struct ColumnDrawInput<'a> {
     pub shown: &'a [Entry],
     pub selection: &'a model::Selection,
     pub scroll: &'a mut Scroll,
+    pub bring_focus: bool,
     pub sizes: &'a HashMap<String, model::Size>,
     pub sidebar: &'a [(String, String, Icon)],
     pub preview_content: Option<&'a Content>,
@@ -290,6 +291,12 @@ pub fn draw(
     let mut rows = Vec::new();
     let count = p.shown.len();
     p.scroll.set_extent(count as f32 * row_h, viewport.height());
+    if p.bring_focus
+        && let Some(index) = p.selection.focus
+    {
+        let top = index as f32 * row_h;
+        crate::view::bring(p.scroll, (top, top + row_h), viewport.height(), now);
+    }
     let offset = p.scroll.offset(now);
     if p.shown.is_empty() {
         let center = viewport.place(viewport.width(), px(96.0), Align::Center, Align::Center);

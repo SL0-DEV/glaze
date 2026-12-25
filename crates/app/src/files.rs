@@ -9,7 +9,7 @@ use windows::{
         System::Com::{CoTaskMemFree, CreateBindCtx, IBindCtx},
         UI::Shell::*,
     },
-    core::{GUID, HSTRING, implement},
+    core::{GUID, implement},
 };
 
 /// A folder Windows knows by what it is for, wherever the person moved it, if it is there.
@@ -67,17 +67,9 @@ impl IFileSystemBindData_Impl for Known_Impl {
 /// ([`aside`](crate::aside)).
 pub use glaze_desktop::file_work::recycle;
 
-/// Opens the file's folder with the file selected. Waits for Explorer: see [`aside`](crate::aside).
+/// Opens the file's folder with the file selected. Waits for its window: see [`aside`](crate::aside).
 pub fn reveal(path: &Path) -> Result<()> {
-    let mut id = std::ptr::null_mut();
-    // SAFETY: the item list lives through the call and is freed once, whatever it returned.
-    unsafe {
-        SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
-        let shown = SHOpenFolderAndSelectItems(id, None, 0);
-        CoTaskMemFree(Some(id.cast()));
-        shown?;
-    }
-    Ok(())
+    Ok(glaze_desktop::opening::show_in_folder(path)?)
 }
 
 /// A name nothing has yet: `folder/stem.ending`, then `stem 2`, `stem 3`…

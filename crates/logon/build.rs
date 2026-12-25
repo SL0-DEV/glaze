@@ -1,7 +1,8 @@
 include!("../apps/resource.rs");
 
 fn main() {
-    describe("glaze-logon", "Glaze Sign-in");
+    // Windows' own dialogs of the desktop, such as a copy's progress, carry this name.
+    describe("glaze-logon", "Glaze Desktop");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("glaze-logon.manifest");
     println!("cargo:rerun-if-changed={}", manifest.display());
