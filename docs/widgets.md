@@ -280,7 +280,7 @@ and refuses conflicting destination data instead of replacing it. A failed copy/
 newly created duplicate data. Storage writes likewise refuse malformed existing JSON.
 
 `widget-data/<instance>.json` stays a JSON object (1 MB limit), with the existing keys: notes `text`,
-todo `items`, timer `state`, calendar `events`, and feed/crypto/weather caches. Shared activity lives
+todo `items`, timer `state`, and feed/crypto/weather caches. Shared activity lives
 under `widget-data/_shared/`. Unknown settings keys and unrecognized widget instances survive layout writes; unknown structural
 fields are rejected by the existing layout validator. Picked local URLs
 and existing crypto cache shapes are read without rewriting the user's data. Notes/todo changes
@@ -345,12 +345,15 @@ writes. Empty file selections are retained, and private image URLs keep their ex
 | `rss` | `feeds` (list), `variant` (select), `maxItems` (number), `showSource` (boolean), `showTime` (boolean), `refreshMinutes` (number) | [schema](../crates/widgets/src/catalog/rss.json) |
 | `system-monitor` | `variant` (select), `cpu` (boolean), `ram` (boolean), `gpu` (boolean), `net` (boolean), `disk` (boolean), `battery` (boolean), `drives` (string), `interval` (select), `vary` (boolean) | [schema](../crates/widgets/src/catalog/system-monitor.json) |
 | `timer` | `focusMinutes` (number), `shortMinutes` (number), `longMinutes` (number), `customMinutes` (number), `sessionsBeforeLong` (number), `autoAdvance` (boolean) | [schema](../crates/widgets/src/catalog/timer.json) |
-| `todo` | `title` (string), `addPosition` (select), `hideDone` (boolean) | [schema](../crates/widgets/src/catalog/todo.json) |
+| `todo` | `title` (string), `addPosition` (select), `list` (select), `hideDone` (boolean) | [schema](../crates/widgets/src/catalog/todo.json) |
 | `weather` | `variant` (select), `city` (place), `units` (select), `animate` (boolean) | [schema](../crates/widgets/src/catalog/weather.json) |
 
 Per-instance files remain JSON objects at `widget-data/<instance>.json`. Notes store `text`; tasks
-store `items: [{ text, done }]` (300 maximum); calendars store `events: [{ id, date, title, time,
-color }]` (500 maximum, `YYYY-MM-DD`, optional `HH:MM`, color index 0–5). Timer `state` retains
+store `items: [{ text, done }]` (300 maximum), unless their `list` is `shared`. Calendars and shared
+to-dos live in `agenda.json` (`glaze_config::agenda`: events `{ id, title, date, time, color }` with
+`YYYY-MM-DD`, optional `HH:MM` and a color index 0–5), which the launcher, the home panel and agents
+use too. `events` in a calendar's file is what it kept for itself up to 0.6.15: it is taken over
+once and stays there for an older Glaze. Timer `state` retains
 `mode`, `total`, `remaining`, `endsAt`, `finishedAt`, `sessions` in milliseconds. Exiting a long break
 resets its session cycle; delayed focus completion credits its actual local finish date. Session task
 credits move with list insertions/deletions so unchecking reverses the right day's completion.

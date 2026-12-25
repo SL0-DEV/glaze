@@ -9,7 +9,6 @@ use glaze_bars::clock;
 use glaze_bars::config::ClockConfig;
 use glaze_bars::system;
 use glaze_config::time::{Hijri, TimeConfig};
-use glaze_integrations::{Data, Lease, Provider};
 use glaze_ui::calendar::Date;
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
@@ -18,6 +17,7 @@ use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use super::kit::{Kit, footer, header_button, link, row_separator};
+use super::plans::{self, Plans};
 use super::{Cx, Effect, Panel};
 
 const PREVIOUS: HitId = 1;
@@ -27,7 +27,9 @@ const SETTINGS: HitId = 4;
 const OUTLOOK: HitId = 5;
 const EARLIER: HitId = 6;
 const LATER: HitId = 7;
+/// Plans listed at a time, and the height of one.
 const PAGE: usize = 3;
+const LINE: f32 = 24.0;
 /// Day cells use the one-based day in the displayed calendar.
 const DAYS: HitId = 100;
 
@@ -39,10 +41,7 @@ pub struct Calendar {
     selected: Option<Date>,
     first_day: Option<u32>,
     prefs: TimeConfig,
-    lease: Option<Lease>,
-    generation: Option<u64>,
-    revision: Option<u64>,
-    events: Vec<serde_json::Value>,
+    plans: Plans,
     event_page: usize,
     zones: Vec<glaze_bars::config::Zone>,
     utc_ms: i64,
@@ -65,10 +64,7 @@ impl Calendar {
             selected: None,
             first_day,
             prefs: clock::preferences(),
-            lease: None,
-            generation: None,
-            revision: None,
-            events: vec![],
+            plans: Plans::default(),
             event_page: 0,
             zones: vec![],
             utc_ms: glaze_bars::flyouts::index::epoch_ms() as i64,
@@ -83,79 +79,34 @@ impl Calendar {
         calendar
     }
 
-    /// Only subscribe while a day is selected. Provider wakes drive subsequent updates.
+    /// A connected calendar is only asked while a day is selected.
     pub fn refresh_calendar(&mut self, first_day: Option<u32>) -> bool {
         let prefs = clock::preferences();
         let mut changed = prefs != self.prefs || first_day != self.first_day;
         self.prefs = prefs;
         self.first_day = first_day;
-        if self.selected.is_none() {
-            self.lease = None;
-            self.generation = None;
-            self.revision = None;
-            self.events.clear();
-            return changed;
-        }
-        let generation = crate::integrations::generation();
-        if self.generation != Some(generation) {
-            self.generation = Some(generation);
-            self.lease = crate::integrations::config()
-                .calendar
-                .enabled
-                .then(|| crate::integrations::acquire(Provider::Calendar).ok())
-                .flatten();
-            self.revision = None;
-            self.events.clear();
-            changed = true;
-        }
-        if let Some(lease) = &self.lease
-            && let Some(snapshot) =
-                lease.with_snapshot(|s| (Some(s.revision) != self.revision).then(|| s.clone()))
-        {
-            self.revision = Some(snapshot.revision);
-            self.events = match snapshot.data {
-                Some(Data::Calendar(data)) => glaze_integrations::calendar::view_events(&data),
-                _ => Vec::new(),
-            };
-            self.event_page = 0;
-            changed = true;
-        }
+        changed |= self.plans.sync(self.selected.is_some());
         changed
     }
 
     pub fn band_height(&self) -> f32 {
         let dual = self.prefs.hijri != Hijri::Off;
-        let mut height = if dual { 342.0 } else { 276.0 };
-        if self.selected.is_some() {
-            height += 36.0 + if self.lease.is_some() { 72.0 } else { 0.0 };
-        }
-        height
+        let month = if dual { 342.0 } else { 276.0 };
+        if self.selected.is_some() { month + 36.0 + LINE * PAGE as f32 } else { month }
     }
 
+    /// `date` and its plans. As tall with none as with a page of them.
     fn agenda(&self, f: &mut Frame, area: Rect, date: Date) -> f32 {
         let c = f.theme.color;
         let key = date.key();
-        let entries: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| e["date"].as_str() == Some(&key))
-            .collect();
+        let plans = self.plans.on(date);
+        let first = self.event_page.min(plans.len().saturating_sub(1) / PAGE) * PAGE;
         let mut rows = Stack::column(area, 0.0);
         let mut title = rows.next(f.px(32.0));
-        if entries.len() > PAGE {
+        if plans.len() > PAGE {
             for (id, icon, label, enabled) in [
-                (
-                    LATER,
-                    Icon::ChevronRight,
-                    "Later events",
-                    (self.event_page + 1) * PAGE < entries.len(),
-                ),
-                (
-                    EARLIER,
-                    Icon::ChevronLeft,
-                    "Earlier events",
-                    self.event_page > 0,
-                ),
+                (LATER, Icon::ChevronRight, "Later plans", first + PAGE < plans.len()),
+                (EARLIER, Icon::ChevronLeft, "Earlier plans", first > 0),
             ] {
                 let (button, rest) = title.take_right(f.px(26.0), f.px(2.0));
                 header_button(f, id, button, icon, 24.0, label, false, enabled);
@@ -173,33 +124,12 @@ impl Calendar {
             label = format!("{key} · {}/{}/{}", h.day, h.month, h.year);
         }
         f.text_in(title, &label, TextRole::Subheadline, c.label, Align::Start);
-        if let Some(lease) = &self.lease
-            && entries.is_empty()
-        {
-            let status = lease.with_snapshot(|s| match s.availability {
-                glaze_integrations::Availability::Connecting => "Loading events…",
-                glaze_integrations::Availability::Unavailable(_) => "Calendar unavailable",
-                _ => "No events",
-            });
-            f.text_in(
-                rows.next(f.px(24.0)),
-                status,
-                TextRole::Callout,
-                c.secondary,
-                Align::Start,
-            );
+        let mut lines = Stack::column(rows.next(f.px(LINE) * PAGE as f32), 0.0);
+        if plans.is_empty() {
+            f.text_in(lines.next(f.px(LINE)), self.plans.none(), TextRole::Callout, c.secondary, Align::Start);
         }
-        for e in entries.iter().skip(self.event_page * PAGE).take(PAGE) {
-            let row = rows.next(f.px(24.0));
-            let when = e["time"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|stored| time::display_event_time_with(&self.prefs, stored))
-                .unwrap_or_else(|| "All day".into());
-            let width = f.text.measure(&when, &f.font(TextRole::Footnote)).0.ceil();
-            let (at, rest) = row.take_left(width, f.px(10.0));
-            f.text_in(at, &when, TextRole::Footnote, c.secondary, Align::Start);
-            crate::integrations::calendar::event_title(f, rest, e);
+        for plan in plans.iter().skip(first).take(PAGE) {
+            plans::line(f, lines.next(f.px(LINE)), plan, &self.prefs, true);
         }
         area.top + rows.used()
     }
@@ -382,6 +312,15 @@ impl Calendar {
             } else {
                 f.text_in(pill, &day.to_string(), role, ink, Align::Center);
             }
+            let mut plans = self.plans.on(*date);
+            let under = if other.is_some() {
+                // The other calendar's number is there: one dot beside the day.
+                plans.truncate(1);
+                Rect::new(pill.right - f.px(9.0), pill.top + f.px(5.0), f.px(5.0), f.px(5.0))
+            } else {
+                Rect { top: pill.bottom - f.px(7.0), bottom: pill.bottom - f.px(2.0), ..pill }
+            };
+            plans::dots(f, under, &plans, is_today.then_some(c.on_accent));
             f.focus_ring(id, pill, radius);
             f.hit(
                 id,
@@ -712,17 +651,17 @@ mod tests {
                     "2026-02-19"
                 }
             );
-            panel.events =
-                vec![serde_json::json!({"date": key, "title": "Design review", "time": "14:30"})];
+            let mut events = vec![serde_json::json!({"date": key, "title": "Design review", "time": "14:30"})];
             if mode == Hijri::Primary {
                 for (title, time) in [
                     ("Afternoon walk", "16:00"),
                     ("Dinner with friends at the restaurant by the museum", "18:30"),
                     ("Call home", "21:00"),
                 ] {
-                    panel.events.push(serde_json::json!({"date": key, "title": title, "time": time}));
+                    events.push(serde_json::json!({"date": key, "title": title, "time": time}));
                 }
             }
+            panel.plans = Plans::connected(events);
             for (scheme, suffix) in [(Scheme::Dark, "dark"), (Scheme::Light, "light")] {
                 let look = Look::resolve(
                     &glaze_bars::style::Look {

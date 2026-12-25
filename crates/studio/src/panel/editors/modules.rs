@@ -214,9 +214,10 @@ const TRIGGERS: [(&str, &str); 6] = [
 ];
 
 /// Built-in actions, as people know them.
-pub const ACTIONS: [(BuiltinAction, &str); 28] = [
+pub const ACTIONS: [(BuiltinAction, &str); 29] = [
     (BuiltinAction::Start, "Launcher"),
     (BuiltinAction::Search, "Windows Search"),
+    (BuiltinAction::Home, "Today"),
     (BuiltinAction::Calendar, "Calendar"),
     (BuiltinAction::Notifications, "Notifications"),
     (BuiltinAction::QuickSettings, "Control Center"),

@@ -77,7 +77,8 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Desktop => "Show desktop",
                 Module::Windows => "Switch to the app",
                 Module::Fold => "Show or hide items",
-                Module::Visualizer | Module::Live => "Play or pause",
+                Module::Visualizer => "Play or pause",
+                Module::Live => "Today",
                 Module::App | Module::Window | Module::Keys => "No action",
             }
             .into(),

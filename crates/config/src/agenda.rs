@@ -83,14 +83,41 @@ impl Agenda {
 
     /// `date` and `time` as [`Event`] keeps them.
     pub fn add_event(&mut self, title: &str, date: &str, time: &str) -> Result<u64> {
-        let title = worded(title)?;
-        ensure!(is_date(date), "A date looks like 2026-12-25.");
-        ensure!(time.is_empty() || is_time(time), "A time looks like 13:00.");
-        ensure!(self.events.len() < MOST, "The calendar is full.");
-        let id = self.next_id();
-        self.events.push(Event { id, title, date: date.into(), time: time.into(), color: 0 });
+        self.put(Event { title: title.into(), date: date.into(), time: time.into(), ..Event::default() })
+    }
+
+    /// Puts `event` in place of the one with its id; without one there it is new. Its id.
+    pub fn put(&mut self, mut event: Event) -> Result<u64> {
+        event.title = worded(&event.title)?;
+        ensure!(is_date(&event.date), "A date looks like 2026-12-25.");
+        ensure!(event.time.is_empty() || is_time(&event.time), "A time looks like 13:00.");
+        let id = event.id;
+        let id = match self.events.iter_mut().find(|e| e.id == id) {
+            Some(old) => {
+                *old = event;
+                id
+            }
+            None => {
+                ensure!(self.events.len() < MOST, "The calendar is full.");
+                event.id = self.next_id();
+                self.events.push(event);
+                self.last_id
+            }
+        };
         self.events.sort_by(|a, b| (&a.date, &a.time).cmp(&(&b.date, &b.time)));
         Ok(id)
+    }
+
+    /// The to-dos as another list has them now, each with whether it is done. One keeps its id by
+    /// its text.
+    pub fn set_todos(&mut self, list: impl IntoIterator<Item = (String, bool)>, today: &str) {
+        let mut old = std::mem::take(&mut self.todos);
+        for (text, done) in list.into_iter().take(MOST) {
+            let kept = old.iter().position(|t| t.text == text).map(|at| old.remove(at));
+            let mut todo = kept.unwrap_or_else(|| Todo { id: self.next_id(), text, done: None });
+            todo.done = done.then(|| todo.done.unwrap_or_else(|| today.into()));
+            self.todos.push(todo);
+        }
     }
 
     pub fn add_todo(&mut self, text: &str) -> Result<u64> {
@@ -177,6 +204,23 @@ mod tests {
         agenda.tick(b, "2026-12-26").unwrap();
         assert_eq!(agenda.todos[0].done, None);
         assert!(agenda.tick(a, "2026-12-26").is_err());
+    }
+
+    #[test]
+    fn a_list_elsewhere_changes_only_what_it_changed() {
+        let mut agenda = Agenda::default();
+        let (milk, bread) = (agenda.add_todo("Milk").unwrap(), agenda.add_todo("Bread").unwrap());
+        agenda.tick(milk, "2026-12-25").unwrap();
+        let list = [("Eggs", false), ("Bread", true), ("Milk", true)].map(|(text, done)| (text.to_owned(), done));
+        agenda.set_todos(list, "2026-12-26");
+        let is = agenda.todos.iter().map(|t| (t.id, t.done.as_deref())).collect::<Vec<_>>();
+        assert_eq!(is, [(3, None), (bread, Some("2026-12-26")), (milk, Some("2026-12-25"))]);
+        // An event is written again in its place in time.
+        let lunch = agenda.add_event("Lunch", "2026-12-25", "13:00").unwrap();
+        let dinner = agenda.add_event("Dinner", "2026-12-25", "19:00").unwrap();
+        let later = Event { id: lunch, title: "Late lunch".into(), date: "2026-12-26".into(), ..Event::default() };
+        assert_eq!(agenda.put(later).unwrap(), lunch);
+        assert_eq!(agenda.events.iter().map(|e| e.id).collect::<Vec<_>>(), [dinner, lunch]);
     }
 
     #[test]

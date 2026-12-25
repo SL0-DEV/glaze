@@ -13,6 +13,7 @@ mod plugin_faces;
 mod plugin_options;
 pub(crate) mod plugin_events;
 mod plugin_notifications;
+mod shared;
 mod switches;
 mod discord_migration;
 #[cfg(test)]
@@ -1217,6 +1218,7 @@ impl Widgets {
                 let (rect, scale) = (entry.rect, entry.dpi_scale * entry.tokens.scale);
                 let m = &mut entry.model;
                 crate::integrations::widgets::sync(m, m.visible && !self.held, rect, scale);
+                shared::follow(m, &mut self.storage);
                 if m.option_feedback.is_some_and(|(_, until)| until <= instant) {
                     m.option_feedback = None;
                     m.dirty = true;
@@ -2693,8 +2695,8 @@ impl Widgets {
                 } else if hit >= view::DELETE_TASK {
                     let index = (hit - view::DELETE_TASK) as usize;
                     if index < m.events.len() {
-                        m.events.remove(index);
-                        m.save_at = Some(Instant::now());
+                        m.notice = shared::put(m, Some(index), None).err();
+                        shared::follow(m, &mut self.storage);
                     }
                 } else if hit == view::TODAY {
                     m.selected = now.date;
@@ -2986,12 +2988,12 @@ impl Widgets {
             return drop_field(entry);
         }
         if hit == view::EVENT_DELETE {
-            if let Some(index) = m.task_edit.take().filter(|i| *i < m.events.len()) {
-                m.events.remove(index);
-                m.save_at = Some(Instant::now());
-            }
             m.event_draft = None;
-            m.notice = None;
+            m.notice = match m.task_edit.take().filter(|i| *i < m.events.len()) {
+                Some(index) => shared::put(m, Some(index), None).err(),
+                None => None,
+            };
+            shared::follow(m, &mut self.storage);
             return drop_field(entry);
         }
         let Some(draft) = &mut m.event_draft else {
@@ -3007,22 +3009,15 @@ impl Widgets {
         m.notice = None;
         match hit {
             view::PRIMARY => match draft.event() {
-                Ok(mut event) => {
-                    if let Some(index) = m.task_edit.take() {
-                        if let Some(existing) = m.events.get_mut(index) {
-                            event["id"] = existing["id"].clone();
-                            *existing = event;
-                        }
-                    } else if m.events.len() < 500 {
-                        m.events.push(event);
-                    } else {
-                        m.notice = Some("The calendar holds up to 500 events".into());
+                Ok(event) => {
+                    let date = draft.date;
+                    if let Err(error) = shared::put(m, m.task_edit, Some(&event)) {
+                        m.notice = Some(error);
                         return;
                     }
-                    m.selected = draft.date;
-                    m.month = draft.date;
-                    m.event_draft = None;
-                    m.save_at = Some(Instant::now());
+                    (m.selected, m.month) = (date, date);
+                    (m.task_edit, m.event_draft) = (None, None);
+                    shared::follow(m, &mut self.storage);
                     return drop_field(entry);
                 }
                 Err(error) => {

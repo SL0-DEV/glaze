@@ -13,7 +13,7 @@
 //! Add a widget: a file with `pub fn draw(c: &mut Ctx, body: Rect)` and one line in
 //! [`content`]'s match.
 
-mod calendar;
+pub(crate) mod calendar;
 mod clock;
 mod countdown;
 mod crypto;

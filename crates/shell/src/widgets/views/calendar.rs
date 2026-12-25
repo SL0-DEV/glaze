@@ -20,7 +20,7 @@ pub fn event_color(index: usize) -> Rgba {
 }
 
 /// Imported calendars keep their provider colour; local events use the picker palette.
-fn source_color(event: &Value) -> Rgba {
+pub fn source_color(event: &Value) -> Rgba {
     if let Some(rgb) = event["calendarColor"].as_array().filter(|v| v.len() == 3)
         && let (Some(r), Some(g), Some(b)) = (rgb[0].as_u64(), rgb[1].as_u64(), rgb[2].as_u64()) {
         return Rgba::rgb8([r.min(255) as u8, g.min(255) as u8, b.min(255) as u8], 1.0);

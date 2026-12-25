@@ -129,7 +129,7 @@ impl Timer {
     }
 
     /// When its text changes next.
-    fn next(&self, now: Instant) -> Option<Instant> {
+    pub fn next(&self, now: Instant) -> Option<Instant> {
         let Countdown::Until(end) = self.state else { return None };
         let left = end.saturating_duration_since(now);
         Some(now + Duration::from_nanos(u64::from(left.subsec_nanos())).max(Duration::from_millis(5)))

@@ -17,7 +17,7 @@ mod currency;
 mod details;
 mod emoji;
 mod item;
-mod plan;
+pub(crate) mod plan;
 mod rank;
 mod view;
 pub(crate) mod when;
@@ -53,7 +53,6 @@ use self::rank::Memory;
 use self::view::{Cells, List, Step};
 use super::ask::{self, Asked};
 use super::{Cx, Effect, LIST, Panel, Reply};
-use crate::agenda;
 use crate::widgets::time::Stamp;
 
 /// How long after an answer from an index that is still filling it is asked again.
@@ -831,30 +830,12 @@ impl Launcher {
 
     /// Keeps what a sentence asked for, says so, and is ready for the next one.
     fn keep(&mut self, plan: &Plan, cx: &mut Cx) -> Effect {
-        let today = Stamp::now().date;
-        let said = match plan {
-            Plan::Event { title, date, time } => {
-                let clock = time.map_or_else(String::new, |(hour, minute)| format!("{hour:02}:{minute:02}"));
-                agenda::change(|a| a.add_event(title, &date.key(), &clock)).map(|_| format!("{title}: {}", plan::at(*date, *time, today)))
-            }
-            Plan::Todo(text) => agenda::change(|a| a.add_todo(text)).map(|_| format!("To do: {text}")),
-            Plan::Note(text) => match item::launch("ctl", &["notes_write", plan::QUICK, "--text", text, "--how", "add", "--as", "The launcher"]) {
-                true => Ok(format!("Kept in “{}”", plan::QUICK)),
-                false => Err("Glaze Notes isn’t installed".into()),
-            },
-            Plan::Timer { name, length } => {
-                // Beside one that runs already, and without a place on the bar, it is Clock's.
-                if !cx.bars.start_timer(name, *length) && !item::launch("clock", &[&format!("timer {name} {}s", length.as_secs())]) {
-                    return Effect::None;
-                }
-                return Effect::Close;
-            }
-        };
-        match said {
+        match plan::keep(plan, cx) {
+            Ok(None) => return Effect::Close,
             Ok(said) => {
                 self.write("");
                 self.update(cx);
-                self.notice = Some(said);
+                self.notice = said;
             }
             Err(why) => self.notice = Some(why),
         }
@@ -869,6 +850,7 @@ impl Launcher {
     fn carry_out(&mut self, command: Command, sure: bool, cx: &mut Cx) -> Effect {
         match command.run(self.before, sure, cx) {
             Done::Close => Effect::Close,
+            Done::Open(kind) => Effect::Switch(kind),
             Done::Say(text) => {
                 self.notice = Some(text);
                 Effect::Redraw

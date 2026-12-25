@@ -989,6 +989,8 @@ pub enum BuiltinAction {
     /// The quick settings flyout.
     QuickSettings,
     Calendar,
+    /// The day at a glance: what plays, plans, to-dos and messages.
+    Home,
     Network,
     /// The volume mixer flyout.
     Mixer,

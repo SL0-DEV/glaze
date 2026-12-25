@@ -32,6 +32,11 @@
     "format": "ddd d  HH:mm"
   },
   "modules": {
+    "clock": {
+      "click": {
+        "left": "home"
+      }
+    },
     "cpu": {
       "graph": "line"
     },

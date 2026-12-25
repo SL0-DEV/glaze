@@ -469,11 +469,11 @@ pub fn tooltip(module: Module, model: &Model, facts: &Facts) -> Option<String> {
             let live = Live::now(model)?;
             let click = match live {
                 Live::Level { .. } => "click for each app",
-                Live::Song { playing: true, .. } => "click to pause, scroll for the volume",
-                Live::Song { .. } => "click to play, scroll for the volume",
+                Live::Song { playing: true, .. } => "click for your day, its picture to pause",
+                Live::Song { .. } => "click for your day, its picture to play",
                 Live::Timer { over: true, .. } => "click to stop",
-                Live::Timer { .. } => "click to pause",
-                Live::Event { .. } => "click for the calendar",
+                Live::Timer { .. } => "click for your day, its ring to pause",
+                Live::Event { .. } => "click for your day",
                 Live::Message { code: Some(_), .. } => "click to copy the code",
                 Live::Message { .. } => "click to open, right click to dismiss",
             };

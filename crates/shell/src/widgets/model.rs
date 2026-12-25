@@ -333,6 +333,8 @@ pub struct Model {
     pub tasks: Vec<Task>,
     pub timer: Timer,
     pub events: Vec<Value>,
+    /// The shared list's revision these events or tasks are from (`super::shared`).
+    pub agenda: Option<u64>,
     pub event_draft: Option<EventDraft>,
     pub month: Date,
     pub selected: Date,
@@ -404,15 +406,7 @@ impl Model {
             String::new()
         };
         let tasks = if kind == Widget::Todo {
-            storage
-                .get(id, "items")?
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| serde_json::from_value::<Task>(v.clone()).ok())
-                .filter(|t| !t.text.trim().is_empty())
-                .take(300)
-                .collect()
+            super::shared::own_tasks(id, storage)?
         } else {
             Vec::new()
         };
@@ -424,15 +418,9 @@ impl Model {
             None
         }
         .unwrap_or_else(|| Timer::idle(&placed.settings, "focus", 0));
-        let events = if kind == Widget::Calendar {
-            storage
-                .get(id, "events")?
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        if kind == Widget::Calendar {
+            super::shared::take_over(id, storage)?;
+        }
         let mut data = if matches!(kind, Widget::Rss | Widget::Crypto) {
             storage.get(id, "cache")?
         } else {
@@ -470,7 +458,8 @@ impl Model {
             note,
             tasks,
             timer,
-            events,
+            events: Vec::new(),
+            agenda: None,
             event_draft: None,
             month: now.date,
             selected: now.date,
@@ -681,15 +670,11 @@ impl Model {
     pub fn persist(&self, storage: &mut Storage) -> anyhow::Result<()> {
         match self.kind {
             Widget::Notes => storage.set(&self.placed.instance, "text", Some(json!(self.note))),
+            Widget::Todo if super::shared::shares(self) => super::shared::keep_tasks(self),
             Widget::Todo => storage.set(
                 &self.placed.instance,
                 "items",
                 Some(serde_json::to_value(&self.tasks)?),
-            ),
-            Widget::Calendar => storage.set(
-                &self.placed.instance,
-                "events",
-                Some(serde_json::to_value(&self.events)?),
             ),
             Widget::Timer => storage.set(
                 &self.placed.instance,

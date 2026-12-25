@@ -9,11 +9,13 @@ use windows::Win32::Foundation::{HWND, RECT};
 use super::Scope;
 use super::item::{companion, launch};
 use glaze_bars::flyouts::toggles::{Toggle, dnd, night_light};
-use crate::flyouts::{Cx, Reply};
+use crate::flyouts::{Cx, Kind, Reply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Show(Scope),
+    /// Another panel instead of the launcher.
+    Open(Kind),
     Power(PowerAction),
     Mute,
     Volume(u8),
@@ -45,6 +47,7 @@ pub enum Done {
     /// Stays open and says this.
     Say(String),
     Show(Scope),
+    Open(Kind),
     /// Ask first: the question and what goes wrong otherwise.
     Confirm(&'static str, &'static str),
     /// The launcher itself has to do it.
@@ -55,6 +58,7 @@ use Command::*;
 
 #[rustfmt::skip]
 pub const TABLE: &[(Command, &str, &str, &str, Icon)] = &[
+    (Open(Kind::Home), "today", "Today", "home agenda plans calendar events to do reminders", Icon::Home),
     (Show(Scope::Clipboard), "clipboard", "Clipboard history", "paste copied clips", Icon::Clipboard),
     (Show(Scope::Emoji), "emoji", "Emoji and symbols", "smiley emoticon face", Icon::Heart),
     (Show(Scope::Windows), "windows", "Switch between windows", "open running alt tab", Icon::Window),
@@ -125,7 +129,7 @@ impl Command {
 
     pub fn verb(self) -> &'static str {
         match self {
-            Show(_) => "Show",
+            Show(_) | Open(_) => "Show",
             Place(_) | NextDisplay => "Move window",
             _ => "Run",
         }
@@ -147,6 +151,7 @@ impl Command {
     pub fn run(self, window: isize, sure: bool, cx: &mut Cx) -> Done {
         match self {
             Show(scope) => return Done::Show(scope),
+            Open(kind) => return Done::Open(kind),
             Power(action) => {
                 if !sure && crate::flyouts::power::Power::confirms(action) {
                     return Done::Confirm(

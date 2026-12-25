@@ -21,6 +21,7 @@ pub(crate) mod calendar;
 mod dismiss;
 mod energy;
 mod filter;
+mod home;
 #[cfg(test)]
 mod glass_live;
 pub(crate) mod kit;
@@ -31,6 +32,7 @@ pub mod look;
 mod menu_hold;
 mod mixer;
 pub(crate) mod notifications;
+mod plans;
 mod player;
 mod plugin_panel;
 mod power;
@@ -88,6 +90,8 @@ pub enum Kind {
     Integration(glaze_integrations::Provider),
     AppActions,
     Calendar,
+    /// The day at a glance, out of the live pill.
+    Home,
     Quick,
     Wifi,
     Bluetooth,
@@ -181,6 +185,8 @@ pub enum PanelCommand {
     WifiSettings,
     MuteNotificationApp(String),
     UnmuteNotificationApp(String),
+    /// A plan or a to-do of the shared list.
+    Forget(u64),
 }
 
 /// A provider's answer, from a lane.
@@ -971,7 +977,10 @@ impl Flyouts {
     /// moves it. Call after each pass over the input.
     pub fn process(&mut self, ui: &mut Ui, bars: &mut Bars) {
         let requests = REQUESTS.with_borrow_mut(std::mem::take);
-        for request in requests {
+        for mut request in requests {
+            if let Some(launcher::Command::Open(kind)) = request.command {
+                (request.kind, request.command) = (kind, None);
+            }
             if let Some(command) = request.command
                 && self.run(ui, bars, &request, command)
             {
@@ -1415,6 +1424,7 @@ impl Flyouts {
             Kind::Integration(provider) => crate::integrations::panel(provider),
             Kind::AppActions => crate::integrations::app_panel(),
             Kind::Calendar => Box::new(calendar::Calendar::new(cx)),
+            Kind::Home => Box::new(home::Home::new(cx)),
             Kind::Quick => Box::new(quick::Quick::new(cx)),
             Kind::Wifi => Box::new(wifi::Wifi::new(cx)),
             Kind::Bluetooth => Box::new(bluetooth::Bluetooth::new(cx)),
@@ -2417,10 +2427,10 @@ pub fn build(
 fn retained_height(kind: Kind, glass: bool, previous: u32) -> f32 {
     // A search, dismissed group or disappearing media card can shrink the body.
     // Other glass flyouts keep their footprint through transient data updates.
-    // So do the pages that unfold a list or ask for a password.
+    // So do the pages that unfold a list or ask for a password, and the home panel's day.
     let steady = !matches!(
         kind,
-        Kind::Notifications | Kind::Launcher | Kind::Quick | Kind::Wifi | Kind::Bluetooth | Kind::Mixer | Kind::Energy
+        Kind::Notifications | Kind::Launcher | Kind::Quick | Kind::Wifi | Kind::Bluetooth | Kind::Mixer | Kind::Energy | Kind::Home
     );
     if glass && steady {
         previous as f32

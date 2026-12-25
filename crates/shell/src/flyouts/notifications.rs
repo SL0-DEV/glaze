@@ -306,7 +306,7 @@ impl Center {
     }
 }
 
-fn card(card: glaze_integrations::notifications::Card) -> Notification {
+pub(super) fn card(card: glaze_integrations::notifications::Card) -> Notification {
     Notification {
         id: card.id,
         app: card.app,

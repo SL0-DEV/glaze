@@ -50,7 +50,8 @@ use glaze_ui::{
     Button, Entry, Event, Image, Menu, Outcome, Point, Rect, Screen, SurfaceId, Ticker, Ui, screen_at,
 };
 pub use modules::NAMED as BUTTON_ICONS;
-pub(crate) use readings::ring;
+pub(crate) use modules::left as time_left;
+pub(crate) use readings::{Timer, ring};
 pub use services::OpenWindow;
 use live::Live;
 use glaze_bars::flyouts::notifications::Notification;
@@ -161,9 +162,9 @@ enum Command {
     Setting(&'static str),
 }
 
-/// What the timer's menu does.
+/// What the timer's menu and the home panel's buttons do; the numbers are minutes.
 #[derive(Clone, Copy)]
-enum TimerDo {
+pub enum TimerDo {
     Start(u64),
     Add(u64),
     Pause,
@@ -685,6 +686,9 @@ impl Bars {
         let until = Instant::now() + if code.is_some() { live::CODED } else { live::SAID };
         self.services.model.more.message = Some(readings::Message { note, icon, code, copied: false, until });
         self.dirty();
+    }
+    pub fn timer(&self) -> Option<&Timer> {
+        self.services.model.more.timer.as_ref()
     }
     /// Starts the bar's timer, where one can be seen and none runs. Whether it did.
     pub fn start_timer(&mut self, name: &str, length: Duration) -> bool {
@@ -2362,7 +2366,6 @@ impl Bars {
                 let camera = model.in_use.iter().any(|u| u.camera);
                 system::open(if camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }.into());
             }
-            (Module::Live, _) => return self.live_click(ui, index, input, point),
             (Module::Visualizer, Trigger::Left) => self.services.media.control(MediaAction::Toggle),
             (Module::Visualizer, _) if step != 0 => {
                 self.services.media.control(if step > 0 { MediaAction::Previous } else { MediaAction::Next });
@@ -2377,15 +2380,30 @@ impl Bars {
         true
     }
 
-    /// The live pill answers for what it shows: the volume's own click opens the mixer. The wheel
-    /// always changes the volume.
-    fn live_click(&mut self, ui: &mut Ui, index: usize, input: Trigger, point: (i32, i32)) -> bool {
+    /// The live pill answers for what it shows: a song and a timer pause at their picture, and the
+    /// rest of the pill (`place`, on its screen) opens the home panel. The volume's own click opens
+    /// the mixer. The wheel always changes the volume.
+    fn live_click(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        input: Trigger,
+        point: (i32, i32),
+        (place, monitor): (Rect, &Monitor),
+    ) -> bool {
         let shown = Live::now(&self.services.model);
+        let on_picture = (point.0 as f32) < place.left + place.height();
         match (shown, input) {
-            (Some(Live::Timer { .. }), Trigger::Left | Trigger::Right) => {
+            (Some(Live::Timer { over, .. }), Trigger::Left) if over || on_picture => {
                 return self.module_click(ui, index, Module::Timer, input, point);
             }
-            (Some(Live::Song { .. }), Trigger::Left) => self.services.media.control(MediaAction::Toggle),
+            (Some(Live::Timer { .. }), Trigger::Right) => {
+                return self.module_click(ui, index, Module::Timer, input, point);
+            }
+            (Some(Live::Song { .. }), Trigger::Left) if on_picture => self.services.media.control(MediaAction::Toggle),
+            (Some(Live::Song { .. } | Live::Timer { .. } | Live::Event { .. }), Trigger::Left) => {
+                flyouts::open(flyouts::Kind::Home, place, monitor);
+            }
             (Some(Live::Song { .. }), Trigger::Middle) => self.services.media.control(MediaAction::Next),
             (Some(Live::Message { code: Some(code), .. }), Trigger::Left) => {
                 if let Some(message) = &mut self.services.model.more.message
@@ -2409,7 +2427,7 @@ impl Bars {
         true
     }
 
-    fn time(&mut self, what: TimerDo) {
+    pub fn time(&mut self, what: TimerDo) {
         let now = Instant::now();
         let more = &mut self.services.model.more;
         let minutes = |m: u64| Duration::from_secs(60 * m);
@@ -2508,6 +2526,9 @@ impl Bars {
                     ModuleRef::Break => return,
                 };
                 let grouped = b.tokens.family == Family::Fluent;
+                if module == Module::Live && self.live_click(ui, index, input, point, (anchor, &monitor)) {
+                    return;
+                }
                 if self.module_click(ui, index, module, input, point) {
                     return;
                 }
@@ -2537,9 +2558,6 @@ impl Bars {
                     }),
                     (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
-                    (Module::Live, Trigger::Left) if self.services.model.more.near.is_some() && self.services.model.more.heard.is_none() => {
-                        Some(flyouts::Kind::Calendar)
-                    }
                     (Module::Volume | Module::Live, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {
@@ -3458,6 +3476,7 @@ fn builtin_flyout(action: BuiltinAction) -> Option<flyouts::Kind> {
         Notifications => Some(flyouts::Kind::Notifications),
         QuickSettings => Some(flyouts::Kind::Quick),
         Calendar => Some(flyouts::Kind::Calendar),
+        Home => Some(flyouts::Kind::Home),
         Network => Some(flyouts::Kind::Wifi),
         Mixer => Some(flyouts::Kind::Mixer),
         _ => Option::None,

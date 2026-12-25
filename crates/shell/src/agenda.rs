@@ -32,6 +32,10 @@ pub fn revision() -> u64 {
 pub fn with<T>(read: impl FnOnce(&Agenda) -> T) -> T {
     KEPT.with_borrow_mut(|kept| {
         read(kept.agenda.get_or_insert_with(|| {
+            // Tests start with an empty one and keep it in memory.
+            if cfg!(test) {
+                return Agenda::default();
+            }
             Agenda::load().inspect_err(|e| log::warn!("agenda: {e:#}")).unwrap_or_default()
         }))
     })
@@ -47,7 +51,15 @@ pub fn reload() {
 
 /// Changes it for everyone.
 pub fn change<T>(change: impl FnOnce(&mut Agenda) -> anyhow::Result<T>) -> Result<T, String> {
-    let (agenda, done) = Agenda::change(change).map_err(|e| format!("{e:#}"))?;
+    let keep = || {
+        if cfg!(test) {
+            let mut agenda = with(Agenda::clone);
+            let done = change(&mut agenda)?;
+            return Ok((agenda, done));
+        }
+        Agenda::change(change)
+    };
+    let (agenda, done) = keep().map_err(|e: anyhow::Error| format!("{e:#}"))?;
     KEPT.with_borrow_mut(|kept| {
         kept.agenda = Some(agenda);
         kept.revision += 1;

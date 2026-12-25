@@ -17,8 +17,10 @@ use glaze_bars::style::{Look as BarLook, NativeStyle, Scheme};
 use glaze_bars::system::Battery;
 use glaze_bars::tray_data::TrayItem;
 use glaze_desktop::{Monitor, Rect as Screen};
+use glaze_ui::calendar::Date;
 use glaze_ui::icons::Icon;
 use glaze_ui::{Kind as SurfaceKind, Point, Role, Surface, TextField, Ui, render};
+use std::time::Instant;
 use windows::Win32::Foundation::SYSTEMTIME;
 
 use super::bluetooth::Bluetooth;
@@ -141,6 +143,50 @@ fn forecast() -> crate::bars::readings::Weather {
 
 fn no_wifi() -> WifiState {
     WifiState { networks: vec![], error: Some(WifiError::NoAdapter), failed: None }
+}
+
+/// Fills the shared list, which tests keep in memory.
+fn plan_the_day() {
+    if crate::agenda::with(|a| !a.events.is_empty()) {
+        return;
+    }
+    crate::agenda::change(|a| {
+        a.add_event("Standup", "2026-11-04", "10:00")?;
+        a.add_event("Dentist", "2026-11-04", "15:30")?;
+        a.add_event("Mum's birthday", "2026-11-04", "")?;
+        a.add_event("Review", "2026-11-06", "09:00")?;
+        a.add_event("Dinner", "2026-11-06", "19:30")?;
+        let milk = a.add_todo("Buy milk")?;
+        a.add_todo("Send the photos to everyone who was there last weekend")?;
+        a.add_todo("Water the plants")?;
+        a.tick(milk, "2026-11-04")
+    })
+    .unwrap();
+}
+
+fn song() -> Option<player::Card> {
+    Some(player::Card {
+        title: "Kiptime".into(),
+        artist: "brillion.".into(),
+        playing: true,
+        progress: Some(0.58),
+        artwork_src: None,
+    })
+}
+
+fn home(song: Option<player::Card>, typed: &str) -> super::home::Home {
+    let at = crate::widgets::time::Stamp {
+        date: Date { year: 2026, month: 11, day: 4 },
+        hour: 9,
+        minute: 41,
+        second: 0,
+        ms: NOW_MS as i64,
+    };
+    let start = Instant::now() - std::time::Duration::from_secs(150);
+    let timer = crate::bars::Timer::start("Tea", std::time::Duration::from_secs(600), start);
+    let messages = notifications().notifications.into_iter().take(2).collect();
+    let running = song.is_some().then_some(&timer);
+    super::home::Home::with(at, player::Player::showing(song), running, messages, typed)
 }
 
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
@@ -268,6 +314,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
     .map(app)
     .to_vec();
     let _ = ui;
+    plan_the_day();
     vec![
         (
             "calendar",
@@ -286,13 +333,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                     percent: 82,
                     charging: true,
                 }),
-                Some(player::Card {
-                    title: "Kiptime".into(),
-                    artist: "brillion.".into(),
-                    playing: true,
-                    progress: Some(0.58),
-                    artwork_src: None,
-                }),
+                song(),
                 Some("Speakers (Realtek Audio)"),
             )),
         ),
@@ -433,6 +474,8 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         ),
         ("launcher-win11", Box::new(Launcher::with(apps.clone(), "").typed_in(field.clone()).pinned())),
         ("launcher", Box::new(Launcher::with(apps, "").typed_in(field))),
+        ("home", Box::new(home(song(), ""))),
+        ("home-typed", Box::new(home(None, "lunch with Ada tomorrow 13:00"))),
     ]
 }
 
@@ -575,6 +618,28 @@ fn every_flyout_matches_its_golden_image_and_takes_clicks_on_its_whole_body() {
 }
 
 /// The volume and media panel, and the cards of new notifications.
+#[test]
+fn a_low_screen_scrolls_the_home_panels_middle() {
+    let mut ui = Ui::new().unwrap();
+    plan_the_day();
+    let panel = home(song(), "");
+    let look = Look::default();
+    let (tall, size) = build(&panel, &mut ui.text, &look, 1.0, 1400.0, (None, None, None), true);
+    let (low, cut) = build(&panel, &mut ui.text, &look, 1.0, 560.0, (None, None, None), true);
+    assert!(size.1 > 700 && cut.1 <= 560, "{size:?} {cut:?}");
+    let shown = |list: &glaze_ui::DisplayList, label: &str| list.hits.iter().any(|h| &*h.label == label);
+    assert!(shown(&tall, "Show all") && !shown(&low, "Show all"));
+    assert!(shown(&low, "Pause") && shown(&low, "The whole calendar"));
+    assert!(low.hits.iter().all(|h| h.rect.bottom <= cut.1 as f32));
+    // Pointing at a plan offers to take it away.
+    let plan = low.hits.iter().find(|h| &*h.label == "Dentist").unwrap().id;
+    let (pointed, _) = build(&panel, &mut ui.text, &look, 1.0, 560.0, (Some(plan), None, None), false);
+    assert!(shown(&pointed, "Remove") && !shown(&low, "Remove"));
+    let image = render(&mut ui, &pointed, cut.0, cut.1).unwrap();
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/flyouts/home-low.png");
+    glaze_ui::golden::check(&image, &golden).unwrap();
+}
+
 #[test]
 fn small_panels_match_their_golden_images() {
     let mut ui = Ui::new().unwrap();

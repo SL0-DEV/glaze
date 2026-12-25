@@ -2,7 +2,7 @@
   "id": "todo",
   "name": "To do",
   "category": "Productivity",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Glaze",
   "description": "A calm checklist: add, edit, check off and clear tasks.",
   "size": {
@@ -31,6 +31,16 @@
         "top"
       ],
       "default": "bottom"
+    },
+    {
+      "key": "list",
+      "type": "select",
+      "label": "List",
+      "options": [
+        "own",
+        "shared"
+      ],
+      "default": "own"
     },
     {
       "key": "hideDone",

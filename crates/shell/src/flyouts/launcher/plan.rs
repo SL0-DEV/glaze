@@ -6,8 +6,10 @@ use std::time::Duration;
 use glaze_bars::clock;
 use glaze_ui::calendar::Date;
 
-use super::when;
-use crate::widgets::time::{Stamp, day_label, parse_day, parse_length};
+use super::super::Cx;
+use super::{item, when};
+use crate::agenda;
+use crate::widgets::time::{Stamp, day_label_from, parse_day, parse_length};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -62,6 +64,10 @@ pub fn read(query: &str, now: Stamp) -> Option<(Plan, bool)> {
 }
 
 impl Plan {
+    pub fn todo(text: &str) -> Self {
+        Self::Todo(capital(text))
+    }
+
     /// The row's name and what is said after it.
     pub fn says(&self, today: Date) -> (String, String) {
         match self {
@@ -74,6 +80,35 @@ impl Plan {
     }
 }
 
+/// Keeps it, and what to say about that: a timer that runs in the bar says it itself.
+pub fn keep(plan: &Plan, cx: &mut Cx) -> Result<Option<String>, String> {
+    let said = match plan {
+        Plan::Event { title, date, time } => {
+            let clock = time.map_or_else(String::new, |(hour, minute)| format!("{hour:02}:{minute:02}"));
+            agenda::change(|a| a.add_event(title, &date.key(), &clock))?;
+            format!("{title}: {}", at(*date, *time, Stamp::now().date))
+        }
+        Plan::Todo(text) => {
+            agenda::change(|a| a.add_todo(text))?;
+            format!("To do: {text}")
+        }
+        Plan::Note(text) => {
+            if !item::launch("ctl", &["notes_write", QUICK, "--text", text, "--how", "add", "--as", "The launcher"]) {
+                return Err("Glaze Notes isn’t installed".into());
+            }
+            format!("Kept in “{QUICK}”")
+        }
+        Plan::Timer { name, length } => {
+            // Beside one that runs already, and without a place on the bar, it is Clock's.
+            if !cx.bars.start_timer(name, *length) && !item::launch("clock", &[&format!("timer {name} {}s", length.as_secs())]) {
+                return Err("Glaze Clock isn’t installed".into());
+            }
+            return Ok(None);
+        }
+    };
+    Ok(Some(said))
+}
+
 /// The note that quick ones go under.
 pub const QUICK: &str = "Quick notes";
 
@@ -82,7 +117,7 @@ pub fn at(date: Date, time: Option<(u32, u32)>, today: Date) -> String {
     let day = match date.ordinal() - today.ordinal() {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
-        _ => day_label(date),
+        _ => day_label_from(date, today),
     };
     match time {
         Some((hour, minute)) => format!("{day} at {}", clock::time_text(&clock::preferences(), hour, minute, None)),

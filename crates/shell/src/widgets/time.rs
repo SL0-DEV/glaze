@@ -113,7 +113,12 @@ fn new_calendar() -> Option<windows::Globalization::Calendar> {
 
 /// A day by its weekday, day and month, as the region writes them; its year only when it isn't this one.
 pub fn day_label(date: Date) -> String {
-    if date.year != Stamp::now().date.year {
+    day_label_from(date, Stamp::now().date)
+}
+
+/// [`day_label`] as said on `today`.
+pub fn day_label_from(date: Date, today: Date) -> String {
+    if date.year != today.year {
         return date_label(date, true);
     }
     let mut pattern = [0u16; 80];
