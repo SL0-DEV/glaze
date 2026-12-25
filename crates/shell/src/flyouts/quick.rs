@@ -20,13 +20,13 @@ use glaze_bars::flyouts::toggles::Toggle;
 use glaze_bars::network::{self, Kind as Link, NetworkInfo};
 use glaze_bars::system::{self, Battery};
 use glaze_bars::wake::Msg;
-use glaze_integrations::{Action, Data, Lease, Provider, media::Action as MediaControl};
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{self, Align, Stack};
-use glaze_ui::{Frame, HitId, Image, Op, Rect, Role, TextRole};
+use glaze_ui::{Frame, HitId, Image, Rect, Role, TextRole};
 
 use super::energy;
 use super::kit::{Kit, LEVEL, PAGE, device_icon, header_button, level, note, percentage, volume_icon};
+use super::player::Player;
 use super::slider::{self, Latest, Readback};
 use super::{Cx, Effect, Kind, Panel, Reply};
 
@@ -39,9 +39,6 @@ const ENERGY_PAGE: HitId = 6;
 const BRIGHTNESS: HitId = 7;
 const VOLUME: HitId = 8;
 const MUTE: HitId = 9;
-const MEDIA_PREV: HitId = 10;
-const MEDIA_TOGGLE: HitId = 11;
-const MEDIA_NEXT: HitId = 12;
 const BATTERY: HitId = 13;
 const SETTINGS: HitId = 14;
 const LOCK: HitId = 15;
@@ -59,19 +56,6 @@ const PICK_COLOR: HitId = 27;
 const TILE: f32 = 56.0;
 const SWITCH: f32 = 54.0;
 const GAP: f32 = 8.0;
-/// Media card height, design px.
-const MEDIA_CARD_H: f32 = 68.0;
-
-/// Snapshot of the active media session shown in Control Center.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MediaCard {
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-    pub progress: Option<f32>,
-    pub artwork_src: Option<String>,
-}
-
 /// One of the four tiles.
 struct Tile {
     icon: Icon,
@@ -109,11 +93,7 @@ pub struct Quick {
     awake: bool,
     battery: Option<Battery>,
     left: Option<Duration>,
-    /// Active SMTC media lease, held only while quick settings is open.
-    media_lease: Option<Lease>,
-    media_revision: u64,
-    media: Option<MediaCard>,
-    artwork: Option<Arc<Image>>,
+    player: Player,
     brightness_drag: bool,
     brightness_writes: Latest<u32>,
     brightness_read: Readback,
@@ -140,8 +120,6 @@ struct Last {
     volume: Option<Volume>,
     output: Option<String>,
     connected: Vec<String>,
-    media: Option<MediaCard>,
-    artwork: Option<Arc<Image>>,
 }
 
 thread_local! {
@@ -156,8 +134,6 @@ impl Drop for Quick {
             volume: self.volume,
             output: self.output.take(),
             connected: std::mem::take(&mut self.connected),
-            media: self.media.take(),
-            artwork: self.artwork.take(),
         });
     }
 }
@@ -173,7 +149,7 @@ impl Quick {
         // A reopen starts from what was last shown, so its first frame has its final layout;
         // the reads that follow update it in place.
         let last = LAST.with_borrow(Clone::clone);
-        let mut quick = Self {
+        Self {
             live: last.live.or_else(controls::seen),
             display: last.display,
             // The endpoint (COM activation, tens of ms cold) is opened once on screen.
@@ -185,10 +161,7 @@ impl Quick {
             awake: crate::awake::on(),
             battery: system::battery(),
             left: system::battery_left(),
-            media_lease: crate::integrations::acquire(Provider::Media).ok(),
-            media_revision: u64::MAX,
-            media: last.media,
-            artwork: last.artwork,
+            player: Player::follow(cx),
             brightness_drag: false,
             brightness_writes: Latest::default(),
             brightness_read,
@@ -197,9 +170,7 @@ impl Quick {
             error: None,
             jobs: VecDeque::from([false]),
             poll_due: Instant::now() + POLL,
-        };
-        quick.sync_media(cx);
-        quick
+        }
     }
 
     /// Shown with this state (tests).
@@ -220,7 +191,7 @@ impl Quick {
         display: Option<u32>,
         volume: Option<Volume>,
         battery: Option<Battery>,
-        media: Option<MediaCard>,
+        media: Option<super::player::Card>,
         output: Option<&str>,
     ) -> Self {
         Self {
@@ -238,10 +209,7 @@ impl Quick {
             awake: false,
             battery,
             left: None,
-            media_lease: None,
-            media_revision: 0,
-            media,
-            artwork: None,
+            player: Player::showing(media),
             brightness_drag: false,
             brightness_writes: Latest::default(),
             brightness_read: Readback::default(),
@@ -251,49 +219,6 @@ impl Quick {
             jobs: VecDeque::new(),
             poll_due: Instant::now() + POLL,
         }
-    }
-
-    /// Pulls the latest media snapshot from the shared SMTC lease without polling.
-    fn sync_media(&mut self, cx: &mut Cx) -> bool {
-        let Some(lease) = &self.media_lease else {
-            return false;
-        };
-        let snapshot = lease.snapshot();
-        if snapshot.revision == self.media_revision {
-            return false;
-        }
-        self.media_revision = snapshot.revision;
-        let next = match snapshot.data {
-            // Not looked yet: what played when the panel last closed most likely still does.
-            None => return false,
-            Some(Data::Media(m)) if !m.title.is_empty() || !m.artist.is_empty() => {
-                let progress = match (m.position_ms, m.duration_ms) {
-                    (Some(pos), Some(dur)) if dur > 0 => {
-                        Some((pos.max(0) as f32 / dur as f32).clamp(0.0, 1.0))
-                    }
-                    _ => None,
-                };
-                Some(MediaCard {
-                    title: if m.title.is_empty() { m.app_id.clone() } else { m.title },
-                    artist: if m.artist.is_empty() { m.app_id } else { m.artist },
-                    playing: m.playing,
-                    progress,
-                    artwork_src: m.artwork,
-                })
-            }
-            _ => None,
-        };
-        let changed = self.media != next;
-        let art_changed = self.media.as_ref().and_then(|m| m.artwork_src.as_deref())
-            != next.as_ref().and_then(|m| m.artwork_src.as_deref());
-        if art_changed {
-            self.artwork = next
-                .as_ref()
-                .and_then(|m| m.artwork_src.as_deref())
-                .and_then(|src| decode_artwork(cx, src));
-        }
-        self.media = next;
-        changed
     }
 
     /// Whether a change is on its way (its readback hasn't come yet).
@@ -509,58 +434,6 @@ impl Quick {
         f.focus_ring(BATTERY, button, radius);
         f.hit(BATTERY, button, Role::Button, &format!("Battery, {text}"), true, None);
     }
-
-    /// Draws the Now Playing media card inside `rect`.
-    fn draw_media(&self, f: &mut Frame, rect: Rect, media: &MediaCard) {
-        let c = f.theme.color;
-        let inner = f.card(rect);
-        let art_size = inner.height().min(f.px(44.0));
-        let (art_slot, rest) = inner.take_left(art_size, f.px(10.0));
-        let art_rect = art_slot.place(art_size, art_size, Align::Center, Align::Center);
-        let art_radius = f.px(f.theme.radius.small + 2.0);
-        if let Some(image) = &self.artwork {
-            f.push(Op::RoundedImage {
-                rect: art_rect,
-                image: image.clone(),
-                opacity: 1.0,
-                source: None,
-                radius: art_radius,
-            });
-        } else {
-            f.fill(art_rect, art_radius, c.accent);
-            f.icon(art_rect, Icon::Music, 20.0, c.on_accent);
-        }
-        // Transport controls at the right: Previous, Play/Pause (filled), Next.
-        let (next_r, rest) = rest.take_right(f.px(26.0), f.px(2.0));
-        let (toggle_r, rest) = rest.take_right(f.px(32.0), f.px(2.0));
-        let (prev_r, info) = rest.take_right(f.px(26.0), f.px(8.0));
-        header_button(f, MEDIA_PREV, prev_r, Icon::Previous, 26.0, "Previous track", false, true);
-        f.icon_button(
-            MEDIA_TOGGLE,
-            toggle_r,
-            if media.playing { Icon::Pause } else { Icon::Play },
-            32.0,
-            if media.playing { "Pause" } else { "Play" },
-            true,
-        );
-        header_button(f, MEDIA_NEXT, next_r, Icon::Next, 26.0, "Next track", false, true);
-        // Track title, artist, and optional progress bar.
-        let (title_r, below) = info.take_top(f.line(TextRole::Headline), f.px(1.0));
-        f.text_in(title_r, &media.title, TextRole::Headline, c.label, Align::Start);
-        let (artist_r, prog_area) = below.take_top(f.line(TextRole::Footnote), f.px(4.0));
-        f.text_in(artist_r, &media.artist, TextRole::Footnote, c.secondary, Align::Start);
-        if let Some(progress) = media.progress
-            && prog_area.height() >= f.px(3.0)
-        {
-            let bar = prog_area.place(prog_area.width(), f.px(3.0), Align::Start, Align::Center);
-            f.progress(bar, progress, None);
-        }
-    }
-}
-
-/// Decodes a `data:image/...;base64,...` URI or file path into a `glaze_ui::Image`.
-fn decode_artwork(cx: &mut Cx, src: &str) -> Option<Arc<Image>> {
-    if src.starts_with("data:") { data_image(cx.ui, src, (96, 96)) } else { cx.image(Some(src)) }
 }
 
 /// The picture in a `data:image/...;base64,...` URI, at most `size`.
@@ -653,10 +526,7 @@ impl Panel for Quick {
             for (i, small) in small.iter().enumerate() {
                 self.draw_small(f, small, layout::grid(grid, columns, gap, height, i));
             }
-            if let Some(media) = &self.media {
-                let rect = column.next(f.px(MEDIA_CARD_H));
-                self.draw_media(f, rect, media);
-            }
+            self.player.draw(f, &mut column);
             if let Some(error) = &self.error {
                 note(f, &mut column, error, f.theme.color.destructive);
             }
@@ -722,17 +592,7 @@ impl Panel for Quick {
                     .and_then(|a| a.change(None, Some(!muted), None));
                 Effect::Redraw
             }
-            MEDIA_PREV | MEDIA_TOGGLE | MEDIA_NEXT => {
-                if let Some(lease) = &self.media_lease {
-                    let action = match id {
-                        MEDIA_PREV => MediaControl::Previous,
-                        MEDIA_NEXT => MediaControl::Next,
-                        _ => MediaControl::Toggle,
-                    };
-                    let _ = lease.action(Action::Media(action));
-                }
-                Effect::Redraw
-            }
+            _ if self.player.activate(id) => Effect::Redraw,
             _ => Effect::None,
         }
     }
@@ -835,7 +695,7 @@ impl Panel for Quick {
             a.follow_default();
             self.volume = a.read();
         }
-        self.sync_media(cx) || previous != self.volume
+        self.player.sync(cx) || previous != self.volume
     }
 
     /// A right click opens a tile's page, and Windows' own page of a small switch.

@@ -1,5 +1,6 @@
-//! The live pill: one item for what matters right now. The volume while it changes, the song with
-//! its cover, a running timer; with none of them it is not there.
+//! The live pill: one item for what matters right now. A message as it comes, the volume while it
+//! changes, a plan that is near, the song with its cover, a running timer; with none of them it
+//! is not there.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,11 @@ use super::services::Model;
 
 /// How long a changed volume shows.
 pub const HEARD: Duration = Duration::from_millis(1600);
+/// How long a message shows, and one with a code to copy.
+pub const SAID: Duration = Duration::from_secs(6);
+pub const CODED: Duration = Duration::from_secs(20);
+/// After its code was copied.
+pub const COPIED: Duration = Duration::from_millis(1200);
 /// The most a cover is decoded to, px.
 pub const COVER: (u32, u32) = (96, 96);
 /// The least height with room for two lines, design px.
@@ -18,14 +24,18 @@ const TALL: f32 = 36.0;
 /// The volume's bar, and the widest a song's name gets, design px.
 const BAR: f32 = 96.0;
 const SONG: f32 = 168.0;
+/// The widest a message or a plan gets.
+const SAYS: f32 = 260.0;
 const GAP: f32 = 8.0;
 
 #[derive(Clone)]
 pub enum Live {
     Level { level: f32, muted: bool },
     Song { title: String, artist: String, cover: Option<Arc<Image>>, playing: bool },
-    /// `passed` from 0 to 1.
-    Timer { left: String, passed: f32, over: bool },
+    /// `passed` from 0 to 1. The name may be empty.
+    Timer { name: String, left: String, passed: f32, over: bool },
+    Event { title: String, when: String },
+    Message { app: String, title: String, body: String, icon: Option<Arc<Image>>, code: Option<String>, copied: bool },
 }
 
 impl Live {
@@ -34,22 +44,42 @@ impl Live {
         let more = &model.more;
         let timer = more.timer.as_ref().map(|timer| {
             let left = if timer.over() { "Time’s up".into() } else { left(timer, now) };
-            Self::Timer { left, passed: timer.passed(now) as f32 / 100.0, over: timer.over() }
+            Self::Timer { name: timer.name.clone(), left, passed: timer.passed(now) as f32 / 100.0, over: timer.over() }
         });
         if matches!(timer, Some(Self::Timer { over: true, .. })) {
             return timer;
         }
+        if let Some(message) = &more.message {
+            let note = &message.note;
+            return Some(Self::Message {
+                app: note.app.clone(),
+                title: note.title.clone(),
+                body: note.body.split_whitespace().collect::<Vec<_>>().join(" "),
+                icon: message.icon.clone(),
+                code: message.code.clone(),
+                copied: message.copied,
+            });
+        }
         if let Some(volume) = model.volume.as_ref().filter(|_| more.heard.is_some()) {
             return Some(Self::Level { level: volume.level, muted: volume.muted });
         }
-        let song = model.media.as_ref().filter(|media| media.playing || timer.is_none());
+        let near = more.near.as_ref().map(|(event, minutes)| {
+            let when = if *minutes == 0 { "Now".into() } else { format!("In {minutes} min") };
+            (Self::Event { title: event.title.clone(), when }, *minutes)
+        });
+        // It comes before the song when it is first near and when it is about to start.
+        if let Some((event, _)) = near.as_ref().filter(|(_, minutes)| *minutes <= 2 || *minutes == 10) {
+            return Some(event.clone());
+        }
+        let waiting = timer.or(near.map(|(event, _)| event));
+        let song = model.media.as_ref().filter(|media| media.playing || waiting.is_none());
         song.map(|media| Self::Song {
             title: media.title.clone(),
             artist: media.artist.clone(),
             cover: more.cover.clone(),
             playing: media.playing,
         })
-        .or(timer)
+        .or(waiting)
     }
 
     /// What it says, for the tooltip and screen readers.
@@ -62,9 +92,27 @@ impl Live {
                 let by = if artist.is_empty() { String::new() } else { format!(" — {artist}") };
                 format!("{state}: {title}{by}")
             }
-            Self::Timer { left, over: true, .. } => left.clone(),
-            Self::Timer { left, .. } => format!("Timer: {left} left"),
+            Self::Timer { name, left, over: true, .. } if name.is_empty() => left.clone(),
+            Self::Timer { name, over: true, .. } => format!("{name} is done"),
+            Self::Timer { name, left, .. } => format!("{}: {left} left", if name.is_empty() { "Timer" } else { name }),
+            Self::Event { title, when } => format!("{title}: {}", when.to_lowercase()),
+            Self::Message { app, code: Some(code), .. } => format!("{app}: code {code}"),
+            Self::Message { app, title, body, .. } => [app.as_str(), title, body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "),
         }
+    }
+}
+
+impl Live {
+    /// A message's two lines.
+    fn said(&self) -> Option<(&str, &str)> {
+        let Self::Message { app, title, body, code, copied, .. } = self else { return None };
+        Some(match code {
+            Some(_) if *copied => ("Copied", app),
+            Some(code) => (code, if app.is_empty() { "Copy the code" } else { app }),
+            // One that is only a picture says at least whose it is.
+            None if title.is_empty() => (app, body),
+            None => (title, if body.is_empty() { app } else { body }),
+        })
     }
 }
 
@@ -103,6 +151,12 @@ impl Measures {
             tall,
         }
     }
+
+    /// How wide two texts are: one over the other, or side by side in a low bar.
+    fn words(&self, text: &mut Text, first: &str, second: &str) -> f32 {
+        let (a, b) = (text.measure(first, &self.title).0, text.measure(second, &self.small).0);
+        if self.tall || b == 0.0 { a.max(b) } else { a + self.gap + b }
+    }
 }
 
 impl Pill {
@@ -112,13 +166,15 @@ impl Pill {
         let inner = match &self.live {
             Live::Level { .. } => (16.0 + BAR) * s + 2.0 * m.gap + text.measure("100%", &m.title).0,
             Live::Song { title, artist, .. } => {
-                let title = text.measure(title, &m.title).0;
-                let artist = text.measure(artist, &m.small).0;
-                let words = if m.tall || artist == 0.0 { title.max(artist) } else { title + m.gap + artist };
-                m.side + m.gap + words.min(SONG * s)
+                m.side + m.gap + m.words(text, title, artist).min(SONG * s)
             }
             // The widest digits, so a second gone by doesn't move the bar.
-            Live::Timer { left, .. } => m.side * 0.8 + m.gap + text.measure(&still(left), &m.title).0,
+            Live::Timer { name, left, .. } => m.side * 0.8 + m.gap + m.words(text, &still(left), name).min(SONG * s),
+            Live::Event { title, when } => m.side * 0.8 + m.gap + m.words(text, title, &still(when)).min(SAYS * s),
+            Live::Message { title, body, .. } => {
+                let (first, second) = self.live.said().unwrap_or((title, body));
+                m.side + m.gap + m.words(text, first, second).min(SAYS * s)
+            }
         };
         (inner + 2.0 * m.pad).ceil()
     }
@@ -144,6 +200,20 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
         let fitted = super::view::bar_label(f.text, text, style, room);
         let height = f.text.measure(&fitted, style).1;
         f.label_styled(x, (middle - height / 2.0).round(), &fitted, style, ink, room);
+    };
+    // Two texts: one over the other, or side by side in a low bar.
+    let words = |f: &mut kit::Frame, x: f32, first: &str, second: &str, ink: Rgba| {
+        let room = right - x;
+        if m.tall && !second.is_empty() {
+            line(f, x, middle - 7.5 * s, first, &m.title, ink, room);
+            line(f, x, middle + 7.5 * s, second, &m.small, c.secondary, room);
+        } else {
+            line(f, x, middle, first, &m.title, ink, room);
+            let after = f.text.measure(first, &m.title).0 + m.gap;
+            if !second.is_empty() && room - after > 24.0 * s {
+                line(f, x + after, middle, second, &m.small, c.secondary, room - after);
+            }
+        }
     };
     match live {
         Live::Level { level, muted } => {
@@ -181,21 +251,31 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
                     f.icon(art, Icon::Music, side / s * 0.56, c.on_accent);
                 }
             }
-            x = art.right + m.gap;
-            let room = right - x;
-            let ink = if *playing { ink } else { c.secondary };
-            if m.tall && !artist.is_empty() {
-                line(f, x, middle - 7.5 * s, title, &m.title, ink, room);
-                line(f, x, middle + 7.5 * s, artist, &m.small, c.secondary, room);
-            } else {
-                line(f, x, middle, title, &m.title, ink, room);
-                let after = f.text.measure(title, &m.title).0 + m.gap;
-                if room - after > 24.0 * s {
-                    line(f, x + after, middle, artist, &m.small, c.secondary, room - after);
+            words(f, art.right + m.gap, title, artist, if *playing { ink } else { c.secondary });
+        }
+        Live::Message { icon, code, .. } => {
+            let side = m.side;
+            let slot = Rect::new(x.round(), (middle - side / 2.0).round(), side, side);
+            match (icon, code) {
+                // Small in its place: an app's icon has no room around it.
+                (Some(icon), _) => {
+                    let inset = (side * 0.1).round();
+                    let rect = Rect::new(slot.left + inset, slot.top + inset, side - 2.0 * inset, side - 2.0 * inset);
+                    f.push(Op::Image { rect, image: icon.clone(), opacity: 1.0, source: None });
                 }
+                (None, Some(_)) => f.icon(slot, Icon::Lock, side / s * 0.56, c.accent),
+                (None, None) => f.icon(slot, Icon::Message, side / s * 0.56, c.accent),
+            }
+            if let Some((first, second)) = live.said() {
+                words(f, slot.right + m.gap, first, second, ink);
             }
         }
-        Live::Timer { left, passed, over } => {
+        Live::Event { title, when } => {
+            let side = m.side * 0.8;
+            f.icon(Rect::new(x, middle - side / 2.0, side, side), Icon::Calendar, side / s * 0.8, c.accent);
+            words(f, x + side + m.gap, title, when, ink);
+        }
+        Live::Timer { name, left, passed, over } => {
             let side = m.side * 0.8;
             let slot = Rect::new(x, middle - side / 2.0, side, side);
             let tone = if *over { c.warning } else { c.accent };
@@ -205,7 +285,7 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
                 ring(f, slot, 1.0 - passed, tone, ink.with_alpha(ink.a * 0.2));
             }
             x += side + m.gap;
-            line(f, x, middle, left, &m.title, if *over { tone } else { ink }, right - x);
+            words(f, x, left, name, if *over { tone } else { ink });
         }
     }
 }

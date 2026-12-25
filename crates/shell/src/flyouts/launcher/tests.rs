@@ -180,6 +180,23 @@ fn what_the_guide_says_can_be_asked_is_answered() {
 }
 
 #[test]
+fn what_the_guide_says_can_be_kept_is_and_searches_stay_searches() {
+    let guide = include_str!("../../../../../docs/launcher.md");
+    let table = guide.split("| Typed | Kept |").nth(1).unwrap().split("\n\n").next().unwrap();
+    let typed: Vec<_> = table.lines().filter_map(|row| row.split('|').nth(1)).flat_map(|cell| cell.split('`').skip(1).step_by(2)).collect();
+    assert!(typed.len() >= 8);
+    let kept = |item: &Rc<Item>| matches!(item.run, Run::Plan(_));
+    for query in typed {
+        assert!(kept(&Launcher::with(vec![], query).list.items[0]), "{query}");
+    }
+    // A day alone may be a name: what is found comes first.
+    let friday = Launcher::with(apps(&["Black Friday Deals"]), "black friday");
+    assert_eq!(friday.names()[0], "Black Friday Deals");
+    assert!(kept(friday.list.items.last().unwrap()));
+    assert!(!Launcher::with(vec![], "5pm london in cairo").list.items.iter().any(kept), "an answer is no plan");
+}
+
+#[test]
 fn the_tabs_narrow_to_one_kind_and_skip_files_that_are_off() {
     let mut launcher = Launcher::with(apps(&["Maps", "Mail"]), "ma");
     assert!(launcher.tabs().all(|tab| tab != Scope::Files));

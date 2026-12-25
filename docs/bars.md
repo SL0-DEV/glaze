@@ -440,7 +440,7 @@ serialized command envelope.
 | weather | Temperature and sky from Open-Meteo; click opens the next hours and days |
 | timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
 | visualizer | Bars that move with whatever is playing |
-| live | One pill for what matters right now: a timer that ran out, the volume while it changes, the song with its cover, a running timer. With none of them it is not there. Click pauses the song or the timer, a middle click goes to the next song, the wheel changes the volume. On a screen that shows it, the volume keys open no panel of their own |
+| live | One pill for what matters right now: a timer that ran out, a new notification, the volume while it changes, a plan that is about to start, the song with its cover, a running timer. With none of them it is not there. Click pauses the song or the timer, opens a message's app or copies the sign-in code in it; a middle click goes to the next song, the wheel changes the volume. `messages` (`all`, `codes`, `off`) says which notifications it takes; without it, all of them where Windows shows none itself and those with a code otherwise. On a screen that shows it, the volume keys open no panel of their own |
 | microphone, brightness, dnd, awake, theme | A switch each; the wheel changes a level |
 | bluetooth | Click opens the paired devices; a middle click switches the radio |
 | privacy, keys | Only there while an app uses the camera or microphone, or Caps Lock is on |

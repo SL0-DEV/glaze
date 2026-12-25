@@ -17,6 +17,7 @@ mod currency;
 mod details;
 mod emoji;
 mod item;
+mod plan;
 mod rank;
 mod view;
 pub(crate) mod when;
@@ -47,10 +48,13 @@ use self::actions::{Act, Action};
 use self::answer::Answer;
 use self::command::Done;
 use self::item::{Group, Item, Run};
+use self::plan::Plan;
 use self::rank::Memory;
 use self::view::{Cells, List, Step};
 use super::ask::{self, Asked};
 use super::{Cx, Effect, LIST, Panel, Reply};
+use crate::agenda;
+use crate::widgets::time::Stamp;
 
 /// How long after an answer from an index that is still filling it is asked again.
 const INDEX_AGAIN: Duration = Duration::from_millis(900);
@@ -514,10 +518,22 @@ impl Launcher {
         }
         let links = self.links();
         let ask = ask::offered(self.provider, query).filter(|_| self.answer.is_none()).map(item::ask);
-        let direct = self.typed_path.clone().or_else(|| item::typed(query, &links)).or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
+        let now = Stamp::now();
+        // What it asks to keep goes first only when it can't be a search too.
+        let (planned, maybe) = match plan::read(query, now).filter(|_| self.answer.is_none()) {
+            Some((plan, true)) => (Some(item::plan(plan, now.date)), None),
+            Some((plan, false)) => (None, Some(item::plan(plan, now.date))),
+            None => (None, None),
+        };
+        let direct = self
+            .typed_path
+            .clone()
+            .or(planned)
+            .or_else(|| item::typed(query, &links))
+            .or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
         let everywhere = self.apps.iter().chain(self.own(|_| true)).chain(&self.windows);
         let found = self.ranked(everywhere, query).into_iter().take(RESULTS);
-        list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found));
+        list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found).chain(maybe.map(Rc::new)));
         match &self.files {
             Some(files) => list.add("Files", Cells::Rows, files.iter().take(FILES).cloned()),
             None => list.add("Files", Cells::Rows, self.ranked(&self.recent_files, query).into_iter().take(FILES)),
@@ -771,6 +787,7 @@ impl Launcher {
                     return Effect::None;
                 }
             }
+            Run::Plan(plan) => return self.keep(plan, cx),
             Run::Tool(key) => {
                 if !item::launch(key, &[]) {
                     return Effect::None;
@@ -810,6 +827,38 @@ impl Launcher {
             Run::Copy(text) => return self.copy(&text.clone(), true),
         }
         Effect::Close
+    }
+
+    /// Keeps what a sentence asked for, says so, and is ready for the next one.
+    fn keep(&mut self, plan: &Plan, cx: &mut Cx) -> Effect {
+        let today = Stamp::now().date;
+        let said = match plan {
+            Plan::Event { title, date, time } => {
+                let clock = time.map_or_else(String::new, |(hour, minute)| format!("{hour:02}:{minute:02}"));
+                agenda::change(|a| a.add_event(title, &date.key(), &clock)).map(|_| format!("{title}: {}", plan::at(*date, *time, today)))
+            }
+            Plan::Todo(text) => agenda::change(|a| a.add_todo(text)).map(|_| format!("To do: {text}")),
+            Plan::Note(text) => match item::launch("ctl", &["notes_write", plan::QUICK, "--text", text, "--how", "add", "--as", "The launcher"]) {
+                true => Ok(format!("Kept in “{}”", plan::QUICK)),
+                false => Err("Glaze Notes isn’t installed".into()),
+            },
+            Plan::Timer { name, length } => {
+                // Beside one that runs already, and without a place on the bar, it is Clock's.
+                if !cx.bars.start_timer(name, *length) && !item::launch("clock", &[&format!("timer {name} {}s", length.as_secs())]) {
+                    return Effect::None;
+                }
+                return Effect::Close;
+            }
+        };
+        match said {
+            Ok(said) => {
+                self.write("");
+                self.update(cx);
+                self.notice = Some(said);
+            }
+            Err(why) => self.notice = Some(why),
+        }
+        Effect::Redraw
     }
 
     /// Opens with what `command` shows or asks.

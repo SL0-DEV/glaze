@@ -293,7 +293,7 @@ pub static MODULES: &[About] = &[
         module: Module::Live,
         id: "live",
         name: "Live pill",
-        says: "The volume while it changes, the song with its cover, or the timer",
+        says: "New messages, the volume while it changes, plans, the song and the timer",
         section: Section::Sound,
         ..PLAIN
     },

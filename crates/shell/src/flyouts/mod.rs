@@ -31,9 +31,11 @@ pub mod look;
 mod menu_hold;
 mod mixer;
 pub(crate) mod notifications;
+mod player;
 mod plugin_panel;
 mod power;
 mod quick;
+pub(crate) use launcher::actions::copy_secret;
 pub(crate) use quick::data_image;
 mod settings_pages;
 mod slider;
@@ -747,6 +749,11 @@ pub struct Flyouts {
     level: level::Level,
     /// New notifications, where Windows shows none.
     toasts: toasts::Toasts,
+    /// Without Explorer, nobody else shows them.
+    alone: bool,
+    plans: crate::agenda::Follow,
+    /// The plan last told of, and whether that was at its time.
+    told: Option<(u64, bool)>,
     /// The foreground window last seen, to follow fullscreen apps for the Windows key.
     foreground: HWND,
     menu: Option<glaze_ui::Menu<PanelCommand>>,
@@ -853,6 +860,9 @@ impl Flyouts {
             main,
             level: level::Level::new(waker),
             toasts: toasts::Toasts::default(),
+            alone: false,
+            plans: Default::default(),
+            told: None,
             foreground: HWND::default(),
             menu: Some(glaze_ui::Menu::new("App commands")?),
             index_due: Some(Instant::now() + Duration::from_secs(8)),
@@ -884,6 +894,7 @@ impl Flyouts {
             self.index_due,
             self.level.due(),
             self.toasts.due(),
+            self.plans.due(),
             self.open
                 .as_ref()
                 .and_then(|o| o.held.as_ref().map(|h| h.deadline())),
@@ -926,8 +937,14 @@ impl Flyouts {
     /// Takes the keys that are ours, and shows new notifications where nobody else does.
     fn follow_session(&mut self) {
         let alone = glaze_tweaks::sign_in::running();
-        self.toasts.follow(alone, &self.lanes.waker, &self.lanes.icons);
+        self.alone = alone;
         let config = glaze_bars::config::path().and_then(|p| glaze_bars::BarsConfig::load(&p)).ok();
+        let live = config.as_ref().is_some_and(|c| {
+            use glaze_bars::config::{Messages, Module, ModuleRef};
+            let options = c.modules.get(&ModuleRef::Builtin(Module::Live));
+            glaze_bars::actions::shows(c, Module::Live) && options.and_then(|o| o.messages) != Some(Messages::Off)
+        });
+        self.toasts.follow(alone || live, &self.lanes.waker, &self.lanes.icons);
         let hidden = config.as_ref().is_some_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
         let ours = self.look.win_key && hidden;
         let wants = wanted_keys(alone)
@@ -985,7 +1002,7 @@ impl Flyouts {
                 Msg::Flyout(Done::Changed(Watched::Apps)) => {
                     self.index_due = Some(Instant::now() + Duration::from_secs(3))
                 }
-                Msg::Flyout(Done::Arrived(notes)) => self.arrived(ui, notes),
+                Msg::Flyout(Done::Arrived(notes)) => self.arrived(ui, bars, notes),
                 Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
@@ -1048,6 +1065,7 @@ impl Flyouts {
         let now = Instant::now();
         self.level.tick(now);
         self.toasts.tick(&self.look, now);
+        self.remind(ui, bars, now);
         if self.index_due.is_some_and(|at| at <= now) {
             self.index_due = None;
             self.lanes.apps(|builder| Reply::Apps(builder.build()));
@@ -1310,15 +1328,45 @@ impl Flyouts {
         );
     }
 
-    /// New notifications: shown unless their list is open or a fullscreen app is in front.
-    fn arrived(&mut self, ui: &mut Ui, notes: Vec<Notification>) {
+    /// New notifications: shown unless their list is open or a fullscreen app is in front. The
+    /// live pill says them where there is one, a card otherwise.
+    fn arrived(&mut self, ui: &mut Ui, bars: &mut Bars, notes: Vec<Notification>) {
         if self.open.as_ref().is_some_and(|o| o.kind == Kind::Notifications)
             || glaze_desktop::fullscreen_app_in_front()
         {
             return;
         }
-        if let Some(monitor) = monitor_at(None) {
-            self.toasts.arrived(ui, &self.look, notes, &monitor);
+        let Some(monitor) = monitor_at(None) else { return };
+        let muted = notifications::load_muted_apps();
+        let pill = bars.has_live(&monitor);
+        let (said, shown): (Vec<_>, Vec<_>) = notes
+            .into_iter()
+            .filter(|n| !muted.contains(&notifications::app_key(n)))
+            .partition(|n| pill && bars.says(n, self.alone));
+        for note in said {
+            let icon = note.icon.as_deref().and_then(|path| Image::load(ui, std::path::Path::new(path)).ok()).map(Arc::new);
+            bars.tell(note, icon);
+        }
+        if self.alone && !shown.is_empty() {
+            self.toasts.arrived(ui, &self.look, shown, &monitor);
+        }
+    }
+
+    /// A plan came near or starts: a sound at its time, and a card where no live pill says it.
+    fn remind(&mut self, ui: &mut Ui, bars: &Bars, now: Instant) {
+        if !self.plans.tick(now) {
+            return;
+        }
+        let Some((event, minutes)) = &self.plans.near else { return };
+        let told = (event.id, *minutes == 0);
+        if self.told.replace(told) == Some(told) {
+            return;
+        }
+        if told.1 {
+            crate::bars::ring();
+        }
+        if let Some(monitor) = monitor_at(None).filter(|m| !bars.has_live(m)) {
+            self.toasts.plan(ui, &self.look, event, *minutes, &monitor);
         }
     }
 

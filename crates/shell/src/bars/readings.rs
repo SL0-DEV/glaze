@@ -12,9 +12,11 @@ use glaze_bars::actions::Topic;
 use glaze_bars::apps::{Item, ItemWindow};
 use glaze_bars::audio::{Side, Volume};
 use glaze_bars::config::{BarsConfig, Graph, Module, ModuleOptions, ModuleRef, Units};
+use glaze_bars::flyouts::notifications::Notification;
 use glaze_bars::flyouts::quick::{QuickLane, RadioKind};
 use glaze_bars::privacy::{InUse, Privacy};
 use glaze_bars::wake::Waker;
+use glaze_config::agenda::Event;
 use glaze_ui::Image;
 use glaze_plugin_weather::{client::OpenMeteo, location, service::Service};
 use glaze_widgets::audio::{Capture, resample};
@@ -69,9 +71,11 @@ pub struct Keys {
     pub caps: bool,
 }
 
-/// A countdown someone started from the bar.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A countdown someone started from the bar or the launcher.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Timer {
+    /// May be empty.
+    pub name: String,
     pub total: Duration,
     state: Countdown,
 }
@@ -84,8 +88,8 @@ enum Countdown {
 }
 
 impl Timer {
-    pub fn start(total: Duration, now: Instant) -> Self {
-        Self { total, state: Countdown::Until(now + total) }
+    pub fn start(name: &str, total: Duration, now: Instant) -> Self {
+        Self { name: name.into(), total, state: Countdown::Until(now + total) }
     }
 
     pub fn left(&self, now: Instant) -> Duration {
@@ -174,6 +178,21 @@ pub struct Readings {
     pub heard: Option<Instant>,
     /// The song's picture, for the live pill.
     pub cover: Option<Arc<Image>>,
+    /// What was just said, while the live pill shows it.
+    pub message: Option<Message>,
+    /// The next plan that is near, and the minutes until it starts.
+    pub near: Option<(Event, i64)>,
+}
+
+/// A notification in the live pill.
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub note: Notification,
+    pub icon: Option<Arc<Image>>,
+    /// The sign-in code in it.
+    pub code: Option<String>,
+    pub copied: bool,
+    pub until: Instant,
 }
 
 impl Readings {
@@ -681,7 +700,7 @@ fn keys() -> Keys {
 }
 
 /// The sound of a finished timer: Windows' own, as loud as the user set it.
-fn ring() {
+pub fn ring() {
     use windows::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
     // SAFETY: plays a system sound without waiting for it.
@@ -708,7 +727,7 @@ mod tests {
     fn a_timer_counts_down_pauses_and_takes_more_time() {
         let start = Instant::now();
         let minute = Duration::from_secs(60);
-        let mut timer = Timer::start(5 * minute, start);
+        let mut timer = Timer::start("", 5 * minute, start);
         assert_eq!(timer.left(start + minute), 4 * minute);
         assert_eq!(timer.passed(start + minute).round(), 20.0);
         timer.pause(start + minute);

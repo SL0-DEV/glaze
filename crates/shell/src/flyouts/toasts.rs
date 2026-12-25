@@ -1,6 +1,7 @@
 //! New notifications as cards in the upper right corner, for a session without Explorer:
 //! Windows collects them there but shows none (docs/no-explorer.md). A click opens the app,
 //! the pointer holds a card, and each goes by itself; it stays in the notification center.
+//! A plan that is near comes as such a card too.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use glaze_bars::flyouts::arrivals::Arrivals;
 use glaze_bars::flyouts::notifications::Notification;
 use glaze_bars::system;
 use glaze_bars::wake::Waker;
+use glaze_config::agenda;
 use glaze_desktop::Monitor;
 use glaze_ui::icons::Icon;
 use glaze_ui::{
@@ -18,9 +20,12 @@ use glaze_ui::{
 
 use super::kit::header_button;
 use super::look::Look;
-use super::notifications::{app_key, load_muted_apps};
 
 const STAYS: Duration = Duration::from_secs(6);
+/// A plan that starts now.
+const STARTS: Duration = Duration::from_secs(30);
+/// The id of a plan's card. Windows counts its own from 1.
+const PLAN: u32 = u32::MAX;
 /// After the pointer left it.
 const LINGERS: Duration = Duration::from_secs(2);
 const FADES: Duration = Duration::from_millis(180);
@@ -65,22 +70,44 @@ impl Toasts {
     }
 
     pub fn arrived(&mut self, ui: &mut Ui, look: &Look, notes: Vec<Notification>, monitor: &Monitor) {
-        let muted = load_muted_apps();
-        for note in notes.into_iter().filter(|n| !muted.contains(&app_key(n))) {
+        for note in notes {
             let icon = note.icon.as_deref().and_then(|path| Image::load(ui, Path::new(path)).ok()).map(Arc::new);
-            let surface = match Surface::new(Kind::Popup { activate: false }, "Notification", Role::Group) {
-                Ok(surface) => surface,
-                Err(error) => return log::warn!("notification: {error:#}"),
-            };
-            surface.set_no_activate(true);
-            let came = Instant::now();
-            // What an app says under the same id takes the old one's place.
-            self.cards.retain(|card| card.note.id != note.id);
-            let until = came + STAYS;
-            self.cards.insert(0, Card { note, icon, surface, input: Interaction::default(), over: false, came, until });
+            self.add(note, icon, STAYS);
         }
         self.cards.truncate(MOST);
         self.place(ui, look, monitor);
+    }
+
+    /// A plan of the shared list is `minutes` away.
+    pub fn plan(&mut self, ui: &mut Ui, look: &Look, event: &agenda::Event, minutes: i64, monitor: &Monitor) {
+        let clock = crate::widgets::time::display_event_time(&event.time);
+        let body = if minutes == 0 { format!("Now · {clock}") } else { format!("In {minutes} min · {clock}") };
+        let note = Notification {
+            id: PLAN,
+            app: "Calendar".into(),
+            aumid: None,
+            package_family_name: None,
+            icon: None,
+            title: event.title.clone(),
+            body,
+            at: 0,
+        };
+        self.add(note, None, if minutes == 0 { STARTS } else { STAYS });
+        self.cards.truncate(MOST);
+        self.place(ui, look, monitor);
+    }
+
+    fn add(&mut self, note: Notification, icon: Option<Arc<Image>>, stays: Duration) {
+        let surface = match Surface::new(Kind::Popup { activate: false }, "Notification", Role::Group) {
+            Ok(surface) => surface,
+            Err(error) => return log::warn!("notification: {error:#}"),
+        };
+        surface.set_no_activate(true);
+        let came = Instant::now();
+        // What an app says under the same id takes the old one's place.
+        self.cards.retain(|card| card.note.id != note.id);
+        let until = came + stays;
+        self.cards.insert(0, Card { note, icon, surface, input: Interaction::default(), over: false, came, until });
     }
 
     /// Puts the cards one below the other, and shows new ones.
@@ -140,6 +167,11 @@ impl Toasts {
                         if let Some(aumid) = &card.note.aumid {
                             system::open(format!("shell:AppsFolder\\{aumid}"));
                         }
+                        if card.note.id == PLAN {
+                            let work = monitor.work;
+                            let corner = Rect::new((work.x + work.width) as f32 - 1.0, work.y as f32 - 1.0, 1.0, 1.0);
+                            super::open(super::Kind::Calendar, corner, monitor);
+                        }
                         true
                     }
                     (Button::Left, Some(CLOSE)) => card.input.pressed == Some(CLOSE),
@@ -148,7 +180,7 @@ impl Toasts {
                 };
                 if done {
                     let card = self.cards.remove(at);
-                    if let Some(arrivals) = &self.arrivals {
+                    if let Some(arrivals) = self.arrivals.as_ref().filter(|_| card.note.id != PLAN) {
                         arrivals.dismiss(card.note.id);
                     }
                     return self.place(ui, look, monitor);
@@ -208,7 +240,7 @@ fn view(
     let art = Rect::new(pad, ((height - slot) / 2.0).round().min(pad + f.px(8.0)), slot, slot);
     match icon {
         Some(image) => f.push(Op::Image { rect: art, image: image.clone(), opacity: 1.0, source: None }),
-        None => f.icon(art, Icon::Bell, 20.0, c.secondary),
+        None => f.icon(art, if note.id == PLAN { Icon::Calendar } else { Icon::Bell }, 20.0, c.secondary),
     }
     let mut app = Rect::new(words.left, pad, words.width(), small);
     if input.hover.is_some() {

@@ -4,6 +4,7 @@
 //! changes live (theme switch, pause), so there is no IPC to keep in sync.
 //! Missing fields take their defaults, so older files keep working.
 
+pub mod agenda;
 pub mod apps;
 mod apps_options;
 pub mod desktop_menu;

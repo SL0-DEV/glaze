@@ -31,7 +31,8 @@ use super::look::Look;
 use super::mixer::Mixer;
 use super::notifications::{self, Center};
 use super::power::Power;
-use super::quick::{MediaCard, Quick};
+use super::player;
+use super::quick::Quick;
 use super::tray::Overflow;
 use super::wifi::{self, Join, Wifi};
 use super::{Kind, Panel, build, place};
@@ -285,7 +286,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                     percent: 82,
                     charging: true,
                 }),
-                Some(MediaCard {
+                Some(player::Card {
                     title: "Kiptime".into(),
                     artist: "brillion.".into(),
                     playing: true,

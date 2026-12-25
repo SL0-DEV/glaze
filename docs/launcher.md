@@ -42,6 +42,22 @@ Worked out while typing; Enter copies the number.
 | `#7aa2f7`, `rgb(122, 162, 247)` | A color and its other notations |
 | `time in tokyo`, `3pm london to cairo`, `days until march 1` | Times and dates |
 
+## Quick typing
+
+A line that says what and when is kept with Enter. The day and the time can stand anywhere in it.
+
+| Typed | Kept |
+|---|---|
+| `lunch 13:00`, `dentist friday at 3pm`, `call Ada 5 jan at 9` | A plan in the calendar |
+| `remind me to stretch in 20 minutes`, `remind me about the oven at 6` | The same |
+| `todo buy milk`, `remind me to buy milk` | Something to do |
+| `note the door code is 4711` | A line in the note *Quick notes* |
+| `timer 10 tea`, `10 minute timer` | A timer on the bar, or in Clock when no bar shows one |
+
+A plan shows in the bar's live pill ten minutes before it starts, or on a card where no bar has
+one, and rings at its time. Plans and to-dos are in `%APPDATA%\glaze\agenda.json`; the calendar
+shows them too, and [agents](agent-control.md) can read and add to them.
+
 With an [assistant](assistant.md) on, a question that ends in **?** offers to ask it.
 
 ## Lists of its own

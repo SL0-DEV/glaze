@@ -173,7 +173,7 @@ Agents can use `calculate` with a sum, multiple sheet lines, or equations beginn
 
 ## Clock
 
-Type `timer 10 min`, `alarm 7:30` or `stopwatch` in the launcher. In Clock, **Alt+1** through **Alt+4** switch pages.
+Type `alarm 7:30` or `stopwatch` in the launcher; `timer 10 tea` counts down on the bar where its live pill or timer is shown, and in Clock otherwise. In Clock, **Alt+1** through **Alt+4** switch pages.
 
 - **Alarms** uses local 24-hour time. Press **Ctrl+N** to choose a time, name, sound and snooze length. Leave the days clear for a single alarm. On a daylight saving change, a missing time is skipped and a repeated hour rings only once.
 - **Timers** accepts `10m`, `1:30:00` and `tea 4 min`. Start as many as you need. **Focus** alternates 25 minutes of work with a 5-minute break. Every fourth break lasts 15 minutes. Pause or delete the timer to stop the rounds.

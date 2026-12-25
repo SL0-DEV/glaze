@@ -117,6 +117,30 @@ pub static TOOLS: &[Tool] = &[
         input: || object(&["command"], json!({"command": text("timer tea 4 min, alarm 7:30 (local), focus, stop <id>, stopwatch or pause")})),
     },
     Tool {
+        name: "agenda_read",
+        title: "Read the agenda",
+        about: "The person's plans and to-dos, as the launcher, home panel and calendars show them.",
+        program: Program::Clock,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "agenda_change",
+        title: "Change the agenda",
+        about: "Adds a plan (they are reminded 10 minutes before) or a to-do, ticks a to-do off or back, or removes either. Returns agenda_read.",
+        program: Program::Clock,
+        effect: Changes,
+        first: "title",
+        input: || object(&["do"], json!({
+            "do": {"type": "string", "enum": ["event", "todo", "tick", "remove"]},
+            "title": text("event, todo: what it is"),
+            "date": text("event: 2026-12-25; today when left out"),
+            "time": text("event: 13:00, local; the whole day when left out"),
+            "id": {"type": "integer", "description": "tick, remove"},
+        })),
+    },
+    Tool {
         name: "calculate",
         title: "Calculate",
         about: "Solve a sum, percentage, unit or currency conversion, a multiline sheet, or graph points for y = expressions. Rates may be cached.",
@@ -855,7 +879,7 @@ mod tests {
         }
         // An agent reads all of it in every session it is connected to.
         let size: usize = TOOLS.iter().map(|t| t.about.len() + (t.input)().to_string().len()).sum();
-        assert!(size < 27_000, "{size} characters");
+        assert!(size < 32_000, "{size} characters");
     }
 
     #[test]

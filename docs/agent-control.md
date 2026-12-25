@@ -40,6 +40,7 @@ Any other MCP client takes this:
 | Programs | `programs`, `program_end`, `startup_programs`, `startup_change`, `performance`, `app_history`, `whats_slow` |
 | Windows | `windows_settings`, `windows_setting_change`, `windows_apps`, `windows_app_change`, `windows_network_usage`, `system_list`, `system_change`, `registry_read`, `events_find`, `devices`, `disks` |
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
+| Plans and to-dos | `agenda_read`, `agenda_change` |
 | Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open`, `notes_compare` |
 | Capture | `capture_read` (text and QR codes in a picture file) |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |

@@ -7,10 +7,13 @@ use std::rc::Rc;
 use glaze_bars::config::{Link, Pinned, Snippet, WebSearch};
 use glaze_bars::flyouts::index::App;
 use glaze_config::themes;
+use glaze_ui::calendar::Date;
 use glaze_ui::icons::{Icon, IconPath};
 
 use super::command::{self, Command};
+use super::plan::Plan;
 use super::rank::Key;
+use super::when;
 use crate::flyouts::settings_pages;
 use crate::web;
 
@@ -33,6 +36,8 @@ pub enum Run {
     /// One of our own programs, by its short name.
     Tool(&'static str),
     Clock(String),
+    /// Something typed to keep.
+    Plan(Plan),
     /// An `ms-settings:` address.
     Page(String),
     /// A setting in Studio, by its id.
@@ -113,6 +118,10 @@ impl Item {
             Run::Address(_) => "Web",
             Run::Ask => "Question",
             Run::Clock(_) | Run::Do(_) | Run::Terminal(_) => "Command",
+            Run::Plan(Plan::Event { .. }) => "Calendar",
+            Run::Plan(Plan::Todo(_)) => "To do",
+            Run::Plan(Plan::Note(_)) => "Note",
+            Run::Plan(Plan::Timer { .. }) => "Timer",
             Run::Window(_) => "Window",
             Run::Snippet(_) => "Snippet",
             Run::Theme(_) => "Theme",
@@ -133,6 +142,8 @@ impl Item {
             Run::Ask => "Ask",
             Run::Do(command) => command.verb(),
             Run::Clock(_) | Run::Terminal(_) => "Run",
+            Run::Plan(Plan::Timer { .. }) => "Start",
+            Run::Plan(_) => "Add",
             Run::Window(_) => "Switch to window",
             Run::Theme(_) => "Use theme",
             Run::Snippet(_) | Run::Clip(_) | Run::Emoji(_) => "Paste",
@@ -161,7 +172,7 @@ impl Item {
 
     /// Whether choosing it is learned: it will be there again under the same id.
     pub fn remembered(&self) -> bool {
-        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Clock(_) | Run::Terminal(_))
+        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Clock(_) | Run::Plan(_) | Run::Terminal(_))
             && ![ELSEWHERE, "find:", "path:", "level:"].iter().any(|start| self.id.starts_with(start))
     }
 
@@ -272,6 +283,18 @@ pub fn emoji(emoji: &'static str, name: &str, words: &str) -> Item {
     Item::new(format!("emoji:{emoji}"), name, Art::Emoji, Run::Emoji(emoji)).words(words)
 }
 
+/// What a sentence asks to keep.
+pub fn plan(plan: Plan, today: Date) -> Item {
+    let icon = match &plan {
+        Plan::Event { .. } => Icon::Calendar,
+        Plan::Todo(_) => Icon::Check,
+        Plan::Note(_) => Icon::Notes,
+        Plan::Timer { .. } => Icon::Clock,
+    };
+    let (name, detail) = plan.says(today);
+    Item::new("plan:", name, Art::Icon(icon), Run::Plan(plan)).detail(detail)
+}
+
 /// A command with an amount: "volume 40".
 pub fn level(command: Command, name: String) -> Item {
     Item::new("level:", name, Art::Icon(Icon::Controls), Run::Do(command))
@@ -355,7 +378,10 @@ pub fn typed(query: &str, links: &[Link]) -> Option<Item> {
     let (verb, value) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
     let value = value.trim();
     let command = match verb.to_ascii_lowercase().as_str() {
-        "alarm" | "timer" if !value.is_empty() => Some(format!("{} {value}", verb.to_ascii_lowercase())),
+        "alarm" if !value.is_empty() => Some(match when::clock_time(&value.to_lowercase()) {
+            Some((hour, minute)) => format!("alarm {hour}:{minute:02}"),
+            None => format!("alarm {value}"),
+        }),
         "stopwatch" if value.is_empty() => Some("stopwatch".to_owned()),
         _ => None,
     };

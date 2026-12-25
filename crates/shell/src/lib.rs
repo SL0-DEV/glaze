@@ -2,6 +2,7 @@
 //! Studio draws its previews with the same views ([`preview`], plans/native/studio-redesign.md
 //! D3): the code is there once, and a preview can never drift from the desktop.
 
+mod agenda;
 pub mod apps;
 mod awake;
 pub mod bars;

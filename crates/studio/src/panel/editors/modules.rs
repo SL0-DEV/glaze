@@ -100,6 +100,17 @@ pub fn shows(app: &App, b: &mut B, c: &mut Col, id: &str) {
     let base = format!("/modules/{}", crate::docs::token(id));
     let worded = !about.fields.is_empty();
     let apps = about.module == Module::Windows;
+    if about.module == Module::Live {
+        return group(b, c, "Shows", |b, c| {
+            let messages = options(&[
+                ("", "All, or just codes where Windows shows them too"),
+                ("all", "All"),
+                ("codes", "Only sign-in codes"),
+                ("off", "None"),
+            ]);
+            choice(app, b, c, &format!("{base}/messages"), "Notifications", messages);
+        });
+    }
     if !worded && !apps && about.quiet.is_empty() {
         return;
     }

@@ -155,7 +155,7 @@ fn quiet_modules_only_show_up_when_they_have_something_to_say() {
     model.more.dnd = Some(true);
     model.more.microphone.as_mut().unwrap().muted = false;
     model.more.spectrum.clear();
-    model.more.timer = Some(Timer::start(Duration::from_secs(300), Instant::now()));
+    model.more.timer = Some(Timer::start("", Duration::from_secs(300), Instant::now()));
     assert_eq!(shown(&model), [Module::Cpu, Module::Dnd, Module::Timer, Module::Clock]);
 }
 
@@ -328,7 +328,27 @@ fn the_row_matches_its_pictures() {
     volume.more.heard = Some(now);
     let mut timer = busy();
     timer.media = None;
-    timer.more.timer = Some(Timer::start(Duration::from_secs(600), now - Duration::from_millis(150_400)));
+    timer.more.timer = Some(Timer::start("Tea", Duration::from_secs(600), now - Duration::from_millis(150_400)));
+    let said = |title: &str, body: &str| {
+        let note = glaze_bars::flyouts::notifications::Notification {
+            id: 1,
+            app: "Mail".into(),
+            aumid: None,
+            package_family_name: None,
+            icon: None,
+            title: title.into(),
+            body: body.into(),
+            at: 0,
+        };
+        let code = super::code::find(title, body);
+        let mut model = busy();
+        model.more.message = Some(super::readings::Message { note, icon: None, code, copied: false, until: now });
+        model
+    };
+    let message = said("Ada", "The table is ours, see you at one by the river.");
+    let code = said("Your code", "Use 482 913 to sign in.");
+    let mut plan = busy();
+    plan.more.near = Some((glaze_config::agenda::Event { title: "Lunch with Ada".into(), ..Default::default() }, 2));
     let mut calm = model();
     calm.media = None;
     for (scheme, name, wall) in [
@@ -336,7 +356,7 @@ fn the_row_matches_its_pictures() {
         (Scheme::Light, "row-light", Rgba::new(0.72, 0.78, 0.85, 1.0)),
     ] {
         let mut sheet = Sheet::default();
-        for model in [&busy(), &volume, &timer, &calm] {
+        for model in [&busy(), &volume, &timer, &message, &code, &plan, &calm] {
             let mut config = parse(r#"{ "dock": { "design": "row" } }"#);
             config.dock.look.scheme = Some(scheme);
             // The plates without the blur, which is the desktop's own.

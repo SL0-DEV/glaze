@@ -29,6 +29,8 @@ pub const WM_CONFIG: u32 = WM_APP + 10;
 pub const WM_PALETTE: u32 = WM_APP + 11;
 /// The bars have accepted a new bars.json. Flyouts share their settings.
 pub const WM_BARS: u32 = WM_APP + 13;
+/// The shared list of plans and things to do was changed by someone.
+pub const WM_AGENDA: u32 = WM_APP + 14;
 
 /// A message waiting for the UI loop.
 #[derive(Debug, Clone, Copy)]

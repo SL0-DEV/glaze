@@ -481,6 +481,7 @@ impl Shell {
                 }
                 match msg.message {
                     inbox::WM_BARS => bars_changed = true,
+                    inbox::WM_AGENDA => crate::agenda::reload(),
                     WM_CONFIG | WM_PALETTE => {
                         config_changed = true;
                         // Before anything draws a time again.
@@ -633,15 +634,19 @@ fn single_instance() -> Result<bool> {
     }
 }
 
-/// `config.json` and `palette.json` changes, as inbox messages.
-fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>) {
+/// `config.json`, `palette.json` and `agenda.json` changes, as inbox messages.
+fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>, Option<ConfigWatcher>) {
     let config = watch_config(|| inbox::post(WM_CONFIG, 0))
         .inspect_err(|e| log::warn!("not watching config.json: {e:#}"))
         .ok();
     let palette = palette::watch(|| inbox::post(WM_PALETTE, 0))
         .inspect_err(|e| log::warn!("not watching palette.json: {e:#}"))
         .ok();
-    (config, palette)
+    let agenda = glaze_config::agenda::path()
+        .and_then(|path| glaze_desktop::watch_file(&path, || inbox::post(inbox::WM_AGENDA, 0)))
+        .inspect_err(|e| log::warn!("not watching agenda.json: {e:#}"))
+        .ok();
+    (config, palette, agenda)
 }
 
 /// A handle that is signalled when the process that started us exits (core, or a terminal).

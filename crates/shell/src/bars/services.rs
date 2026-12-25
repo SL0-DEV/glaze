@@ -184,6 +184,7 @@ pub struct Services {
     seconds: bool,
     /// A bar shows the live pill.
     live: bool,
+    plans: crate::agenda::Follow,
     /// The song's picture, and whether it is still to be decoded.
     artwork: Option<String>,
     cover_due: bool,
@@ -262,6 +263,7 @@ impl Services {
             notifications_due: None,
             custom_due: None,
             live: false,
+            plans: Default::default(),
             artwork: None,
             cover_due: false,
             windows_due: None,
@@ -377,6 +379,8 @@ impl Services {
             self.custom_due,
             self.windows_due,
             self.model.more.heard,
+            self.model.more.message.as_ref().map(|m| m.until),
+            self.plans.due(),
             self.sources.deadline(),
         ]
         .into_iter()
@@ -448,6 +452,14 @@ impl Services {
         }
         if take_due(&mut self.model.more.heard, now) {
             topics.insert(Topic::Volume);
+        }
+        if self.model.more.message.as_ref().is_some_and(|m| m.until <= now) {
+            self.model.more.message = None;
+            topics.insert(Topic::Timer);
+        }
+        if self.live && self.plans.tick(now) {
+            self.model.more.near = self.plans.near.clone();
+            topics.insert(Topic::Timer);
         }
         if self.sources.microphone.as_ref().is_some_and(|a| a.update(mic, &mut self.model.more.microphone)) {
             topics.insert(Topic::Microphone);

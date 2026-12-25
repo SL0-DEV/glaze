@@ -1166,6 +1166,16 @@ pub enum Units {
     Imperial,
 }
 
+/// Which notifications the live pill says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Messages {
+    All,
+    /// Those with a sign-in code to copy.
+    Codes,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModuleOptions {
@@ -1202,6 +1212,9 @@ pub struct ModuleOptions {
     /// `weather`. Missing: the region's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units: Option<Units>,
+    /// `live`. Missing: all where Windows shows none itself, else those with a code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Messages>,
     /// A custom module without a command is a button: this is its label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

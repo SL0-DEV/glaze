@@ -1,6 +1,7 @@
 //! Native top bar and dock. Windows services live in `glaze-bars`; UI and motion live here.
 mod bar;
 mod blend;
+mod code;
 pub mod jump_menu;
 pub(crate) mod icons;
 pub(crate) mod look;
@@ -49,8 +50,10 @@ use glaze_ui::{
     Button, Entry, Event, Image, Menu, Outcome, Point, Rect, Screen, SurfaceId, Ticker, Ui, screen_at,
 };
 pub use modules::NAMED as BUTTON_ICONS;
+pub(crate) use readings::ring;
 pub use services::OpenWindow;
 use live::Live;
+use glaze_bars::flyouts::notifications::Notification;
 use services::Services;
 use std::{
     collections::BTreeMap,
@@ -660,6 +663,43 @@ impl Bars {
     pub fn hear(&mut self) {
         self.services.hear();
         self.dirty();
+    }
+    /// Whether a live pill is on any screen.
+    pub fn live(&self) -> bool {
+        self.bars.iter().any(|b| self.has_live(&b.monitor))
+    }
+    /// Whether the live pill says this one. `alone`: nobody else shows it.
+    pub fn says(&self, note: &Notification, alone: bool) -> bool {
+        use glaze_bars::config::Messages;
+        let live = ModuleRef::Builtin(Module::Live);
+        let set = self.bars.iter().find_map(|b| b.config.modules.get(&live)?.messages);
+        match set.unwrap_or(if alone { Messages::All } else { Messages::Codes }) {
+            Messages::All => true,
+            Messages::Codes => code::find(&note.title, &note.body).is_some(),
+            Messages::Off => false,
+        }
+    }
+    /// A new notification, for the live pill.
+    pub fn tell(&mut self, note: Notification, icon: Option<Arc<Image>>) {
+        let code = code::find(&note.title, &note.body);
+        let until = Instant::now() + if code.is_some() { live::CODED } else { live::SAID };
+        self.services.model.more.message = Some(readings::Message { note, icon, code, copied: false, until });
+        self.dirty();
+    }
+    /// Starts the bar's timer, where one can be seen and none runs. Whether it did.
+    pub fn start_timer(&mut self, name: &str, length: Duration) -> bool {
+        let shows = |b: &Bar| {
+            b.shows_content() && bar_modules(b.kind, &b.config).any(|m| matches!(m, ModuleRef::Builtin(Module::Live | Module::Timer)))
+        };
+        let more = &mut self.services.model.more;
+        if more.timer.as_ref().is_some_and(|t| !t.over()) || !self.bars.iter().any(shows) {
+            return false;
+        }
+        let now = Instant::now();
+        more.timer = Some(readings::Timer::start(name, length, now));
+        self.services.sources.count(now, more);
+        self.dirty();
+        true
     }
     pub fn external_foreground(&self) -> isize {
         self.services.model.foreground.unwrap_or(0)
@@ -2347,6 +2387,22 @@ impl Bars {
             }
             (Some(Live::Song { .. }), Trigger::Left) => self.services.media.control(MediaAction::Toggle),
             (Some(Live::Song { .. }), Trigger::Middle) => self.services.media.control(MediaAction::Next),
+            (Some(Live::Message { code: Some(code), .. }), Trigger::Left) => {
+                if let Some(message) = &mut self.services.model.more.message
+                    && crate::flyouts::copy_secret(&code)
+                {
+                    message.copied = true;
+                    message.until = Instant::now() + live::COPIED;
+                }
+            }
+            (Some(Live::Message { .. }), Trigger::Left | Trigger::Right | Trigger::Middle) => {
+                if let Some(message) = self.services.model.more.message.take()
+                    && input == Trigger::Left
+                    && let Some(aumid) = message.note.aumid
+                {
+                    system::open(format!("shell:AppsFolder\\{aumid}"));
+                }
+            }
             _ => return false,
         }
         self.dirty();
@@ -2358,7 +2414,7 @@ impl Bars {
         let more = &mut self.services.model.more;
         let minutes = |m: u64| Duration::from_secs(60 * m);
         match (what, &mut more.timer) {
-            (TimerDo::Start(m), timer) => *timer = Some(readings::Timer::start(minutes(m), now)),
+            (TimerDo::Start(m), timer) => *timer = Some(readings::Timer::start("", minutes(m), now)),
             (TimerDo::Stop, timer) => *timer = None,
             (TimerDo::Add(m), Some(timer)) => timer.add(minutes(m), now),
             (TimerDo::Pause, Some(timer)) => timer.pause(now),
@@ -2481,6 +2537,9 @@ impl Bars {
                     }),
                     (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
                     (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
+                    (Module::Live, Trigger::Left) if self.services.model.more.near.is_some() && self.services.model.more.heard.is_none() => {
+                        Some(flyouts::Kind::Calendar)
+                    }
                     (Module::Volume | Module::Live, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {

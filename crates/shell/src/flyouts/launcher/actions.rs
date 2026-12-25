@@ -108,7 +108,7 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
                 add("Delete link", Icon::Delete, "", Act::DeleteLink);
             }
         }
-        Run::Tool(_) | Run::Page(_) | Run::Studio(_) | Run::Do(_) | Run::Theme(_) | Run::Clock(_) | Run::Terminal(_) | Run::Ask | Run::Copy(_) => {}
+        Run::Tool(_) | Run::Page(_) | Run::Studio(_) | Run::Do(_) | Run::Theme(_) | Run::Clock(_) | Run::Plan(_) | Run::Terminal(_) | Run::Ask | Run::Copy(_) => {}
     }
     if item.remembered() {
         match known.short_name {
@@ -235,7 +235,16 @@ fn with_clipboard<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
 }
 
 pub fn copy(text: &str) -> bool {
-    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    put(text, false)
+}
+
+/// Copies what should not stay in the clipboard's history, such as a sign-in code.
+pub fn copy_secret(text: &str) -> bool {
+    put(text, true)
+}
+
+fn put(text: &str, secret: bool) -> bool {
+    use windows::Win32::System::DataExchange::{EmptyClipboard, RegisterClipboardFormatW, SetClipboardData};
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     with_clipboard(|| {
@@ -249,6 +258,11 @@ pub fn copy(text: &str) -> bool {
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), to.cast(), wide.len());
             let _ = GlobalUnlock(block);
+            if secret {
+                // Windows and other keepers of a history look only for its presence.
+                let mark = RegisterClipboardFormatW(windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"));
+                let _ = GlobalAlloc(GMEM_MOVEABLE, 4).and_then(|empty| SetClipboardData(mark, Some(HANDLE(empty.0))));
+            }
             SetClipboardData(UNICODE_TEXT, Some(HANDLE(block.0))).ok().map(|_| ())
         }
     })

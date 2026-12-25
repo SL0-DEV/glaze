@@ -437,6 +437,7 @@ pub fn tooltip(module: Module, model: &Model, facts: &Facts) -> Option<String> {
         }
         Module::Timer => match &more.timer {
             None => "Start a timer".into(),
+            Some(timer) if timer.over() && !timer.name.is_empty() => format!("{} is done · click to clear it", timer.name),
             Some(timer) if timer.over() => "Time's up · click to clear it".into(),
             Some(timer) if timer.paused() => "Paused · click to go on, right click for more".into(),
             Some(_) => "Click to pause, right click for more".into(),
@@ -472,6 +473,9 @@ pub fn tooltip(module: Module, model: &Model, facts: &Facts) -> Option<String> {
                 Live::Song { .. } => "click to play, scroll for the volume",
                 Live::Timer { over: true, .. } => "click to stop",
                 Live::Timer { .. } => "click to pause",
+                Live::Event { .. } => "click for the calendar",
+                Live::Message { code: Some(_), .. } => "click to copy the code",
+                Live::Message { .. } => "click to open, right click to dismiss",
             };
             format!("{} · {click}", live.says())
         }
@@ -633,7 +637,7 @@ mod tests {
     fn sizes_and_times_read_well() {
         assert_eq!([bytes(3 << 30), bytes(84 << 30), bytes(1229 << 30)], ["3.0 GB", "84 GB", "1.2 TB"]);
         let now = Instant::now();
-        let timer = |s| left(&Timer::start(std::time::Duration::from_secs(s), now), now);
+        let timer = |s| left(&Timer::start("", std::time::Duration::from_secs(s), now), now);
         assert_eq!([timer(245), timer(4800)], ["4:05", "1:20:00"]);
     }
 
