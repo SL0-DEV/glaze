@@ -149,6 +149,17 @@ Below normal alone was not enough against background work (110 missed), which is
 goes to idle. Windows' "efficiency mode" (EcoQoS) made the same work cost about 16 % more energy on
 this desktop processor, so it isn't used.
 
+### When the memory is full
+
+A small Windows PC in a virtual machine (6 GB), a program that holds and keeps touching all free memory, and
+after 28 seconds of that the key pressed three times: Start is on the screen in 73 to 94 ms, quick settings in
+62 to 108 ms, as when idle. Two ways to protect the shell further were measured there and left out:
+
+- A guaranteed part of the memory for the shell (`SetProcessWorkingSetSizeEx`): the shell's own part of the first
+  press took 105 ms in each of three rounds, and 19 in each of the two without it, taken in turn.
+- A lower memory priority for background programs: Windows then holds each of them to a sixteenth of the memory,
+  and the program in the test got through 13 times less work.
+
 ### Limits
 
 - An app in front that waits for another program in the background (a browser on a server started
