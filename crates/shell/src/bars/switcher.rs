@@ -4,7 +4,7 @@
 //! sends it what its keys mean (`glaze_bars::flyouts::winkey`), and a short press switches without
 //! it ever showing.
 use super::look::Tokens;
-use super::preview::{Cell, corner, glass, masks};
+use super::preview::{Cell, corner, covering, glass, masks};
 use super::services::OpenWindow;
 use anyhow::Result;
 use glaze_bars::flyouts::language;
@@ -281,7 +281,7 @@ impl Switcher {
             chosen: 0,
             typed: Default::default(),
             only,
-            tokens,
+            tokens: covering(tokens),
             scale,
             work,
             due: Some(if key == Switch::Stay { now } else { now + DELAY }),
