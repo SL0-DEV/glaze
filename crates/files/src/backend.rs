@@ -37,6 +37,10 @@ pub enum Reply {
     ),
     BatchRename(crate::batch_rename::Update),
     Palette(crate::palette::Update),
+    DriveName {
+        path: String,
+        name: String,
+    },
     DriveSpace {
         path: String,
         space: Option<crate::model::DriveSpace>,

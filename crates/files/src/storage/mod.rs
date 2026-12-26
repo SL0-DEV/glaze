@@ -609,7 +609,7 @@ impl App {
         let mut places: Vec<_> = drives.map(|d| (d.label.clone(), d.path.clone())).collect();
         if places.is_empty() {
             let drives = shell::drives().into_iter();
-            places.extend(drives.map(|d| (format!("Drive ({})", d.trim_end_matches('\\')), d)));
+            places.extend(drives.map(|d| (self.drive_name(&d), d)));
         }
         let drives = places.len();
         let own = self.sidebar.iter();

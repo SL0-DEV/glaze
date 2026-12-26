@@ -283,6 +283,8 @@ pub struct App {
     pub carrying: bool,
     pub sizes: HashMap<String, crate::model::Size>,
     pub drive_spaces: HashMap<String, Option<crate::model::DriveSpace>>,
+    /// What Windows calls each drive; none while it has not answered.
+    drive_names: HashMap<String, Option<String>>,
     pub decorations: images::Cache,
     pub backend: Backend,
     pub(crate) watch: Option<(String, crate::backend::FolderWatch)>,
@@ -449,6 +451,7 @@ impl App {
             carrying: false,
             sizes: HashMap::new(),
             drive_spaces: HashMap::new(),
+            drive_names: HashMap::new(),
             decorations: images::Cache::default(),
             backend,
             watch: None,
@@ -532,17 +535,24 @@ impl App {
             if sidebar.iter().any(|(_, target, _)| target.eq_ignore_ascii_case(&path)) {
                 continue;
             }
-            sidebar.push((
-                format!("Drive ({})", path.trim_end_matches('\\')),
-                path,
-                crate::tabs::DRIVE,
-            ));
+            // Each on a thread of its own: one that doesn't answer holds up no other.
+            if !self.headless && !self.drive_names.contains_key(&path) {
+                self.drive_names.insert(path.clone(), None);
+                let path = path.clone();
+                self.backend.ask_shell(move |_| Ok(shell::name(&path).ok().map(|name| Reply::DriveName { path, name })));
+            }
+            sidebar.push((self.drive_name(&path), path, crate::tabs::DRIVE));
         }
         if self.picker.is_some() {
             sidebar.retain(|(_, path, _)| !trash::is(path) && !path.starts_with(storage::PREFIX));
             sidebar.insert(0, ("Recent".into(), RECENT.into(), Icon::Clock));
         }
         self.sidebar = sidebar;
+    }
+
+    /// A drive as Windows calls it, such as "Windows (C:)".
+    pub fn drive_name(&self, path: &str) -> String {
+        self.drive_names.get(path).cloned().flatten().unwrap_or_else(|| format!("Drive ({})", path.trim_end_matches('\\')))
     }
 
     pub fn in_bin(&self) -> bool {
@@ -3698,6 +3708,11 @@ impl App {
                 Reply::Index(progress) => {
                     changed |= self.index_progress != progress;
                     self.index_progress = progress;
+                }
+                Reply::DriveName { path, name } => {
+                    self.drive_names.insert(path, Some(name));
+                    self.rebuild_sidebar();
+                    changed = true;
                 }
                 Reply::DriveSpace { path, space } => {
                     self.drive_spaces.insert(path, space);

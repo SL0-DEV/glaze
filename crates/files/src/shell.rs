@@ -527,6 +527,11 @@ pub fn known_folder(id: &windows::core::GUID) -> Option<String> {
     text(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.ok()?).ok()
 }
 
+/// What Windows calls an item, such as "Windows (C:)".
+pub fn name(path: &str) -> Result<String> {
+    display(&item(path)?, SIGDN_NORMALDISPLAY)
+}
+
 pub fn drives() -> Vec<String> {
     // SAFETY: GetLogicalDrives is a read-only query with no pointer parameters.
     let mask = unsafe { GetLogicalDrives() };
