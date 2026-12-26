@@ -43,6 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_TAB, VK_UP, VK_V,
 };
 
+pub use self::actions::unfold;
 pub use self::command::{Command, windows_work};
 pub use self::currency::Rates;
 pub use self::details::{Details, icon, picture, preview, size, start as start_pictures, when};
@@ -157,6 +158,8 @@ enum Prompt {
     ShortName(Rc<Item>),
     /// The name of a new snippet with this text.
     Snippet(String),
+    /// What the snippet with this name unfolds from.
+    Short(String),
     /// A new link's address, then its name.
     Address,
     LinkName(String),
@@ -835,7 +838,10 @@ impl Launcher {
                     Ok(())
                 });
             }
-            Run::Snippet(text) => return self.paste(&actions::filled(text)),
+            Run::Snippet(text) => {
+                let (text, back) = actions::filled(text);
+                return self.paste_at(&text, back);
+            }
             Run::Theme(id) => {
                 item::launch("ctl", &["theme_use", id, "--as", "The launcher"]);
                 self.notice = Some(format!("Using {}", item.name));
@@ -846,7 +852,7 @@ impl Launcher {
                 let (at, to) = (*at, self.config.paste.then_some(self.before));
                 cx.lanes.clipboard(move |lane| match lane.paste(at) {
                     Ok(()) => {
-                        to.into_iter().for_each(actions::press_paste);
+                        to.into_iter().for_each(|to| actions::press_paste(to, 0));
                         Reply::Done
                     }
                     Err(e) => Reply::Failed(e),
@@ -926,13 +932,18 @@ impl Launcher {
 
     /// Copies `text` and, unless that is off, pastes it into the window that was in front.
     fn paste(&mut self, text: &str) -> Effect {
+        self.paste_at(text, 0)
+    }
+
+    /// Pastes `text` and moves the cursor `back` characters before its end.
+    fn paste_at(&mut self, text: &str, back: usize) -> Effect {
         if !actions::copy(text) {
             self.notice = Some("The clipboard is busy".into());
             return Effect::Redraw;
         }
         if self.config.paste {
             let to = self.before;
-            let _ = std::thread::Builder::new().name("launcher-paste".into()).spawn(move || actions::press_paste(to));
+            let _ = std::thread::Builder::new().name("launcher-paste".into()).spawn(move || actions::press_paste(to, back));
         }
         Effect::Close
     }
@@ -970,7 +981,7 @@ impl Launcher {
     fn paste_clips(clips: Vec<usize>, to: Option<isize>, cx: &mut Cx) {
         cx.lanes.clipboard(move |lane| match lane.texts(&clips) {
             Ok(texts) if actions::copy(&texts.join("\r\n")) => {
-                to.into_iter().for_each(actions::press_paste);
+                to.into_iter().for_each(|to| actions::press_paste(to, 0));
                 Reply::Done
             }
             Ok(_) => Reply::Failed("The clipboard is busy".into()),
@@ -1064,6 +1075,21 @@ impl Launcher {
                 self.save_history();
                 if text.is_empty() { format!("{} has no short name now", item.name) } else { format!("“{text}” now finds {}", item.name) }
             }
+            Prompt::Short(name) => {
+                let short: String = text.split_whitespace().collect();
+                let taken = self.config.snippets.iter().find(|s| s.name != name && s.short.eq_ignore_ascii_case(&short) && !short.is_empty());
+                if let Some(other) = taken {
+                    let notice = format!("“{short}” is {}’s already", other.name);
+                    self.over = Some(Over::Prompt(Prompt::Short(name)));
+                    self.notice = Some(notice);
+                    return Effect::Redraw;
+                }
+                if let Some(snippet) = self.config.snippets.iter_mut().find(|s| s.name == name) {
+                    snippet.short = short.chars().take(glaze_bars::flyouts::unfold::LONGEST).collect();
+                }
+                actions::save("snippets", &self.config.snippets);
+                if short.is_empty() { format!("{name} no longer unfolds") } else { format!("{short} now turns into {name}") }
+            }
             // An empty one keeps asking.
             prompt if text.is_empty() => {
                 self.over = Some(Over::Prompt(prompt));
@@ -1084,8 +1110,9 @@ impl Launcher {
             }
             Prompt::Layout => return self.save_layout(text, cx),
             Prompt::Snippet(body) => {
-                self.config.snippets.retain(|s| !s.name.eq_ignore_ascii_case(&text));
-                self.config.snippets.push(glaze_bars::config::Snippet { name: text.clone(), text: body });
+                let before = self.config.snippets.iter().position(|s| s.name.eq_ignore_ascii_case(&text));
+                let short = before.map(|at| self.config.snippets.remove(at).short).unwrap_or_default();
+                self.config.snippets.push(glaze_bars::config::Snippet { name: text.clone(), text: body, short });
                 actions::save("snippets", &self.config.snippets);
                 format!("Added {text}")
             }
@@ -1532,6 +1559,13 @@ impl Launcher {
                 self.notice = layouts::remove(&name).err().map(|e| e.to_string());
                 self.gather();
                 self.relist(cx);
+            }
+            Act::Short => {
+                if let Some(snippet) = self.config.snippets.iter().find(|s| format!("text:{}", s.name) == item.id) {
+                    let (name, short) = (snippet.name.clone(), snippet.short.clone());
+                    self.cover(Over::Prompt(Prompt::Short(name)));
+                    self.write(&short);
+                }
             }
             Act::DeleteSnippet => {
                 self.config.snippets.retain(|s| format!("text:{}", s.name) != item.id);

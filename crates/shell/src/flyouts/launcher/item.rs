@@ -260,10 +260,11 @@ pub fn commands(can: fn(Command) -> bool) -> Vec<Item> {
 pub fn snippets(snippets: &[Snippet]) -> Vec<Item> {
     snippets
         .iter()
+        .filter(|s| !s.text.is_empty())
         .map(|s| {
             Item::new(format!("text:{}", s.name), &s.name, Art::Icon(Icon::Quote), Run::Snippet(s.text.clone()))
                 .detail(one_line(&s.text))
-                .words("snippet text")
+                .words(&format!("snippet text {}", s.short))
         })
         .collect()
 }

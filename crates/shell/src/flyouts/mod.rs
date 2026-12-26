@@ -816,6 +816,8 @@ pub struct Flyouts {
     /// What the volume and media keys show.
     level: level::Level,
     arranging: arranging::Arranging,
+    /// The launcher's, for those that unfold while typing.
+    snippets: Vec<glaze_bars::config::Snippet>,
     /// New notifications, where Windows shows none.
     toasts: toasts::Toasts,
     /// Without Explorer, nobody else shows them.
@@ -931,6 +933,7 @@ impl Flyouts {
             main,
             level: level::Level::new(waker),
             arranging: Default::default(),
+            snippets: Vec::new(),
             toasts: toasts::Toasts::default(),
             alone: false,
             batteries: batteries::Batteries::new(),
@@ -1024,7 +1027,11 @@ impl Flyouts {
         let ours = self.look.win_key && hidden;
         let arrange = glaze_bars::arrange::chosen();
         self.arranging.follow(!arrange.zones.is_empty(), &self.lanes.waker);
+        self.snippets = config.as_ref().map(|c| c.launcher.snippets.clone()).unwrap_or_default();
+        // One without a text yet has nothing to turn into.
+        providers::unfold::set(self.snippets.iter().map(|s| if s.text.is_empty() { String::new() } else { s.short.clone() }));
         let wants = wanted_keys(alone)
+            .with(Wants::TYPING, self.snippets.iter().any(|s| !s.short.is_empty()))
             .with(Wants::ARROWS, arrange.keys)
             .with(Wants::DRAG, arrange.drag)
             .with(Wants::PANELS, ours)
@@ -1094,6 +1101,11 @@ impl Flyouts {
                     }
                 }
                 Msg::Flyout(Done::Aim(aim)) => self.arranging.aim(ui, &self.look, aim),
+                Msg::Flyout(Done::Unfold(hit)) => {
+                    if let Some(snippet) = self.snippets.get(hit.at) {
+                        launcher::unfold(&snippet.text, &hit);
+                    }
+                }
                 Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {

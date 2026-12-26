@@ -1103,7 +1103,7 @@ impl App {
         let size = self.theme.ty.style(glaze_ui::controls::Font::Body, self.scale).size
             * if self.panel.is_some() { 13.0 / 14.0 } else { 1.0 };
         let color = self.theme.palette.ink1;
-        match glaze_ui::TextField::new(hwnd, Rect::new(-1000.0, -1000.0, 10.0, 10.0), matches!(id, FieldId::ShaderCode), size, color) {
+        match glaze_ui::TextField::new(hwnd, Rect::new(-1000.0, -1000.0, 10.0, 10.0), several_lines(&id), size, color) {
             Ok(field) => {
                 let _ = field.set_text(&initial);
                 field.focus();
@@ -1216,7 +1216,8 @@ impl App {
                     let value = if text.trim().is_empty() {
                         None
                     } else {
-                        Some(Value::String(text.trim().to_owned()))
+                        let text = if several_lines(id) { &text } else { text.trim() };
+                        Some(Value::String(text.to_owned()))
                     };
                     let label = Setting::get_by_path(*doc, path).map_or("Text", |s| s.label);
                     self.set(&Edit::new(*doc, path.clone(), label), value.unwrap_or(Value::Null));
@@ -1945,6 +1946,11 @@ impl Frame {
 }
 
 /// The key a text field's frame uses (focus survives the field coming and going).
+/// The fields where Enter starts a new line.
+fn several_lines(id: &FieldId) -> bool {
+    matches!(id, FieldId::ShaderCode) || crate::panel::editors::snippets::is_text(id)
+}
+
 pub fn field_key(id: &FieldId) -> Key {
     key(("field", format!("{id:?}")))
 }

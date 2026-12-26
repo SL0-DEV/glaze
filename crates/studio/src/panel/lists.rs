@@ -15,6 +15,7 @@ pub enum List {
     Modules(Bar, &'static str),
     Pins(Pins),
     Menu,
+    Snippets,
     Photos,
     Widget(String),
 }
@@ -443,6 +444,7 @@ fn values(app: &App, list: &List) -> Vec<Value> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
+        List::Snippets => app.get(DocId::Bars, "/launcher/snippets").and_then(Value::as_array).cloned().unwrap_or_default(),
         List::Menu => app
             .get(DocId::Config, "/desktop_menu/items")
             .and_then(Value::as_array)
@@ -505,6 +507,7 @@ fn store(app: &mut App, list: &List, items: Vec<Value>, label: &str) {
         ),
         List::Pins(pins) => (DocId::Bars, pins.path().into()),
         List::Menu => (DocId::Config, "/desktop_menu/items".into()),
+        List::Snippets => (DocId::Bars, "/launcher/snippets".into()),
         List::Widget(path) => (DocId::Widgets, path.clone()),
         List::Photos => {
             let layout = crate::editing::widgets::layout(app);

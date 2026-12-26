@@ -273,6 +273,7 @@ impl Launcher {
                 Some(Over::Confirm { .. }) => "Enter for yes, Escape for no",
                 Some(Over::Prompt(Prompt::ShortName(_))) => "A short name, such as “ps”…",
                 Some(Over::Prompt(Prompt::Snippet(_))) => "The snippet's name…",
+                Some(Over::Prompt(Prompt::Short(_))) => "What to type, such as “;addr”…",
                 Some(Over::Prompt(Prompt::Address)) => "The address; {} stands for what you search…",
                 Some(Over::Prompt(Prompt::LinkName(_))) => "The link's name…",
                 Some(Over::Prompt(Prompt::Layout)) => "The layout's name, such as “Work”…",
@@ -465,10 +466,16 @@ impl Launcher {
             f.text_in(place, kind, TextRole::Footnote, c.tertiary, Align::End);
             rest = left;
         }
-        if let Some(alias) = self.history.aliases.iter().find(|a| a.id == item.id) {
-            let width = (f.text.measure(&alias.name, &small).0 + f.px(12.0)).ceil();
+        let alias = self.history.aliases.iter().find(|a| a.id == item.id).map(|a| &a.name);
+        // What a snippet unfolds from.
+        let short = matches!(item.run, Run::Snippet(_))
+            .then(|| self.config.snippets.iter().find(|s| item.id.strip_prefix("text:") == Some(&s.name)))
+            .flatten()
+            .map(|s| &s.short);
+        for name in [alias, short].into_iter().flatten().filter(|name| !name.is_empty()) {
+            let width = (f.text.measure(name, &small).0 + f.px(12.0)).ceil();
             let (place, left) = rest.take_right(width, f.px(10.0));
-            key(f, place, &alias.name);
+            key(f, place, name);
             rest = left;
         }
         if let Some(place) = self.marks.iter().position(|mark| item.run == Run::Clip(*mark)) {
@@ -748,6 +755,10 @@ fn draw_prompt(f: &mut Frame, body: Rect, prompt: &Prompt) {
     let (title, detail) = match prompt {
         Prompt::ShortName(item) => (format!("Short name for {}", item.name), "Typing it brings this up first. Leave it empty for none.".to_owned()),
         Prompt::Snippet(text) => ("Name this snippet".into(), super::item::one_line(text)),
+        Prompt::Short(name) => (
+            format!("What turns into {name}?"),
+            "Type it in any program, such as ;addr, and the snippet takes its place. One that starts with a letter waits for the space after it. Leave it empty for none.".into(),
+        ),
         Prompt::Address => ("Where does the link go?".into(), "Paste a web address. Put {} where the words you search for belong.".into()),
         Prompt::Layout => ("Name this window layout".into(), "It keeps which windows are where, and opens them there again later. A name that is taken is replaced.".into()),
         Prompt::LinkName(address) => ("What is the link called?".into(), format!("{address}. Its first word becomes the keyword.")),

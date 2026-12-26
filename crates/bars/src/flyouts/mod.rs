@@ -10,6 +10,7 @@ pub mod mixer;
 pub mod notifications;
 pub mod quick;
 pub mod toggles;
+pub mod unfold;
 pub mod vpn;
 pub mod wifi;
 pub mod winkey;
@@ -19,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const IDLE: Duration = Duration::from_secs(60);
 pub enum Done {
     WinKey(Instant, winkey::Target),
+    /// A snippet's short was typed.
+    Unfold(unfold::Hit),
     Changed(Watched),
     NotificationCount(Option<usize>),
     /// New notifications, the oldest first (`arrivals`).

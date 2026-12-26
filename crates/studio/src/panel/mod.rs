@@ -302,6 +302,7 @@ pub enum Command {
     SortHandle(SortList, usize),
     SortRemove(SortList, usize),
     AddMenuItem,
+    AddSnippet,
     PickZone(pickers::ZoneTarget, usize),
     ConnectionModule(String, crate::actions::Bar, bool),
     HideConnectionWidget(String),
@@ -533,10 +534,14 @@ pub fn run(app: &mut App, command: Command) {
             if list == SortList::Menu {
                 app.run(Action::More(key(("panel-menu-item", index))));
             }
+            if list == SortList::Snippets {
+                app.run(Action::More(editors::snippets::open_key(index)));
+            }
         }
         Command::SortHandle(list, index) => app.input.focus = Some(lists::row_key(&list, index)),
         Command::SortRemove(list, index) => lists::remove(app, &list, index),
         Command::AddMenuItem => editors::add_menu_item(app),
+        Command::AddSnippet => editors::snippets::add(app),
         Command::PickZone(target, city) => pickers::choose_zone(app, &target, city),
         Command::ConnectionModule(id, bar, on) => editors::connection_module(app, &id, bar, on),
         Command::HideConnectionWidget(id) => editors::hide_connection_widget(app, &id),

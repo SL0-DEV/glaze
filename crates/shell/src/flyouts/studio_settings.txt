@@ -204,6 +204,7 @@ dock_motion_style	Appearing	Dock
 dock_pinned	Pinned apps	Dock	pins favourites apps
 dock_modules	Modules	Dock	
 start_pinned	Pinned apps	Start menu	start pins favourites apps
+start_snippets	Snippets	Start menu	text expander abbreviation autotext shortcut
 start_layout	Layout	Start menu	start menu launcher search
 start_size	Size	Start menu	start menu launcher search scale bigger
 start_files	Search files	Start menu	start search files

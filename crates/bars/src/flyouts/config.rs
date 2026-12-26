@@ -48,8 +48,12 @@ pub struct Link {
 #[serde(deny_unknown_fields)]
 pub struct Snippet {
     pub name: String,
-    /// `{date}`, `{time}` and `{clipboard}` are filled in when it is pasted.
+    /// `{date}`, `{time}` and `{clipboard}` are filled in when it is pasted, and the cursor goes
+    /// to `{cursor}`.
     pub text: String,
+    /// Typed anywhere, it turns into the text ([`crate::flyouts::unfold`]). Empty: it doesn't.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

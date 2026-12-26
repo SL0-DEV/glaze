@@ -2015,6 +2015,9 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
             action_button(b, c, "Connections", open(Page::Connections));
         }
     });
+    if panel == Panel::Start {
+        super::snippets::section(app, b, c);
+    }
 }
 
 fn pinned_apps(app: &App, b: &mut B, c: &mut Col, which: Pins) {

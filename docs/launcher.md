@@ -90,8 +90,19 @@ With an [assistant](assistant.md) on, a question that ends in **?** offers to as
 ## Links and snippets
 
 A link with `{}` in its address is a search: `yt cats` searches YouTube. *New quick link* and *New
-snippet from the clipboard* add your own; their actions delete them. In a snippet `{date}`, `{time}`
-and `{clipboard}` are filled in when it is pasted.
+snippet from the clipboard* add your own; their actions delete them. Studio edits snippets on its
+Start menu page. In a snippet `{date}`, `{time}` and `{clipboard}` are filled in when it is pasted,
+and the cursor goes to `{cursor}`.
+
+A snippet with a `short` unfolds while you type, in any program (*Unfold it while typing* in its
+actions, or *Unfolds from* in Studio). A short that begins with a mark, such as `;addr`, unfolds as
+soon as it is typed; one that begins with a letter or a digit, such as `omw`, waits for the space or
+mark after it. Neither unfolds within a word, and `Omw` gives the text a capital too. A short text is
+typed; a long one, or one with several lines, is pasted, and the clipboard gets back what it held.
+
+For this the shell looks at the keys typed, only while a snippet has a short and never in a
+full-screen program or in Windows' password fields. It keeps the last 34 characters, in memory, and
+forgets them with every click, shortcut, arrow key and change of window.
 
 ## `bars.json`
 
@@ -105,7 +116,7 @@ and `{clipboard}` are filled in when it is pasted.
   "paste": true,
   "currency": true,
   "links": [{ "keyword": "yt", "name": "YouTube", "address": "https://www.youtube.com/results?search_query={}" }],
-  "snippets": [{ "name": "Sign-off", "text": "Best regards, sent {date}" }]
+  "snippets": [{ "name": "Sign-off", "text": "Best regards, sent {date}", "short": ";bye" }]
 }
 ```
 

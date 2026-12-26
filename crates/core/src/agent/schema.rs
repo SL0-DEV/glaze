@@ -441,7 +441,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/appearance": { "type": "glaze_theme::Appearance", "fields": ["surface", "tint", "opacity", "blur", "radius", "border", "text", "accent", "font", "scale", "shadow"] },
                 "/look": { "type": "glaze_bars::style::Look", "note": "Shared look; also valid under /top/look and /dock/look." },
                 "/animation": { "type": "glaze_bars::style::Motion", "note": "Shared motion; also valid under /top/animation and /dock/animation." },
-                "/launcher": { "type": "object", "fields": ["winKey", "layout", "files", "pinned"] },
+                "/launcher": { "type": "object", "fields": ["winKey", "layout", "files", "pinned", "snippets ([{name, text, short?}]; short unfolds into text while typing anywhere, e.g. ';addr'; {date}, {time}, {clipboard} and {cursor} work in text)"] },
                 "/tray": { "type": "object", "fields": ["host", "pinned"] },
                 "/calendar": { "type": "object", "fields": ["zones (max 4)", "firstDay ('monday'|'sunday'|'saturday')"] },
                 "/overrides/<monitor_key>": {

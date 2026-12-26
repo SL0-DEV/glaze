@@ -35,6 +35,8 @@ pub enum Act {
     /// A small live picture of it on top.
     LiveWindow(isize),
     ForceQuit(isize),
+    /// What a snippet unfolds from.
+    Short,
     DeleteSnippet,
     DeleteLink,
     /// Keeps where the windows are now under a layout's name.
@@ -131,6 +133,7 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
         }
         Run::Snippet(text) => {
             add("Copy", Icon::Copy, "Ctrl Shift C", Act::Copy(text.clone()));
+            add("Unfold it while typing", Icon::Edit, "", Act::Short);
             add("Delete snippet", Icon::Delete, "", Act::DeleteSnippet);
         }
         Run::Emoji(emoji) => add("Copy", Icon::Copy, "Ctrl Shift C", Act::Copy((*emoji).into())),
@@ -328,11 +331,12 @@ pub fn copied() -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// A snippet's text with `{date}`, `{time}` and `{clipboard}` filled in.
-pub fn filled(text: &str) -> String {
+/// A snippet's text with `{date}`, `{time}` and `{clipboard}` filled in, and how many characters
+/// before its end the cursor goes (`{cursor}`).
+pub fn filled(text: &str) -> (String, usize) {
     use crate::widgets::time::{Stamp, date_label};
     if !text.contains('{') {
-        return text.to_owned();
+        return (text.to_owned(), 0);
     }
     let now = Stamp::now();
     let mut text = text
@@ -341,13 +345,32 @@ pub fn filled(text: &str) -> String {
     if text.contains("{clipboard}") {
         text = text.replace("{clipboard}", &copied().unwrap_or_default());
     }
-    text
+    let Some(at) = text.find("{cursor}") else { return (text, 0) };
+    let back = text[at..].replace("{cursor}", "").replace("\r\n", "\n").chars().count();
+    (text.replace("{cursor}", ""), back)
 }
 
-/// Presses Ctrl+V once `window` is in front again (on a worker). Nothing is pressed when another
-/// window came up instead: the text is on the clipboard either way.
-pub fn press_paste(window: isize) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_V};
+/// Writes the snippet whose short was typed in the short's place (on a worker: it waits for held
+/// keys, and for the program that pastes).
+pub fn unfold(text: &str, hit: &glaze_bars::flyouts::unfold::Hit) {
+    let (mut text, mut back) = filled(text);
+    if hit.capital {
+        let mut rest = text.chars();
+        text = rest.next().map(|c| c.to_uppercase().chain(rest).collect()).unwrap_or_default();
+    }
+    if let Some(then) = hit.then {
+        text.push(then);
+        back += usize::from(back > 0);
+    }
+    let erase = hit.erase;
+    let _ = std::thread::Builder::new().name("unfold".into()).spawn(move || glaze_desktop::typing::insert(&text, erase, back));
+}
+
+/// Presses Ctrl+V once `window` is in front again (on a worker), and moves the cursor `back`
+/// characters. Nothing is pressed when another window came up instead: the text is on the
+/// clipboard either way.
+pub fn press_paste(window: isize, back: usize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LEFT, VK_V};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     if window == 0 {
         return;
@@ -358,8 +381,22 @@ pub fn press_paste(window: isize) {
             // The window's own focus settles a moment after it comes to the front.
             std::thread::sleep(std::time::Duration::from_millis(40));
             system::keys(&[VK_CONTROL, VK_V]);
+            (0..back).for_each(|_| system::keys(&[VK_LEFT]));
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filled;
+
+    #[test]
+    fn the_cursor_goes_where_a_snippet_says() {
+        assert_eq!(filled("Dear {x}"), ("Dear {x}".into(), 0));
+        assert_eq!(filled("Dear {cursor},\r\nbye 👋"), ("Dear ,\r\nbye 👋".into(), 7));
+        assert_eq!(filled("{cursor}"), (String::new(), 0));
+        assert!(!filled("{date} {time}").0.contains('{'));
     }
 }

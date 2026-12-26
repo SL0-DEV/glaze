@@ -416,7 +416,16 @@ fn render_panel_pages() {
                     app.nav.bar = Some(crate::actions::Bar::Top);
                     app.panel.as_mut().unwrap().add_module = Some("search".into());
                 }
-                "start-menu" => app.nav.panel = Some(crate::actions::Panel::Start),
+                "start-menu" => {
+                    app.nav.panel = Some(crate::actions::Panel::Start);
+                    let snippets = json!([
+                        { "name": "Address", "text": "12 Example Street\n1234 Example Town", "short": ";addr" },
+                        { "name": "Sign-off", "text": "Best regards, sent {date}" }
+                    ]);
+                    app.set(&crate::actions::Edit::new(DocId::Bars, "/launcher/snippets", ""), snippets);
+                    app.nav.more.insert(super::editors::snippets::open_key(0));
+                    app.size.1 = 1400;
+                }
                 "calendar-panel" => app.nav.panel = Some(crate::actions::Panel::Calendar),
                 "tray-panel" => app.nav.panel = Some(crate::actions::Panel::Tray),
                 "notifications-panel" => app.nav.panel = Some(crate::actions::Panel::Notifications),
@@ -776,6 +785,41 @@ fn windows_as_is_is_explicit_and_escape_leaves_the_add_page() {
         super::field_initial(&app, &city).as_deref(),
         Some("America/New_York")
     );
+}
+
+#[test]
+fn snippets_are_added_and_keep_their_lines_and_their_own_shorts() {
+    use crate::actions::{Edit, FieldId, Panel};
+    use crate::docs::Docs;
+    let mut ui = Ui::new().unwrap();
+    let mut app = app(&ui, true);
+    super::run(&mut app, Command::Open(Page::BarPanel));
+    app.nav.panel = Some(Panel::Start);
+    for _ in 0..2 {
+        super::run(&mut app, Command::AddSnippet);
+    }
+    let set = |app: &mut App, field: &str, text: serde_json::Value| {
+        app.set(&Edit::new(DocId::Bars, format!("/launcher/snippets/{field}"), "Text"), text);
+    };
+    set(&mut app, "0/text", json!("Best,\nSnowy\n"));
+    set(&mut app, "0/short", json!(" ;b ye "));
+    set(&mut app, "1/short", json!(";BYE"));
+    set(&mut app, "1/name", json!("new snippet"));
+    set(&mut app, "1/name", serde_json::Value::Null);
+    let kept = |docs: &Docs| docs.doc(DocId::Bars).raw["launcher"]["snippets"].clone();
+    assert_eq!(
+        kept(&app.docs),
+        json!([
+            { "name": "New snippet", "text": "Best,\nSnowy\n", "short": ";bye" },
+            { "name": "New snippet 2", "text": "" }
+        ])
+    );
+    set(&mut app, "0/short", serde_json::Value::Null);
+    assert_eq!(kept(&app.docs)[0], json!({ "name": "New snippet", "text": "Best,\nSnowy\n" }));
+    // The one just added shows its fields.
+    let built = super::build(&app, &mut ui.text);
+    let field = Action::Field(FieldId::Text(DocId::Bars, "/launcher/snippets/1/text".into()));
+    assert!(built.targets.iter().any(|t| t.action == field));
 }
 
 #[test]

@@ -1473,6 +1473,8 @@ pub static SETTINGS: &[Setting] = &[
     custom("dock_modules", "Modules", "Beside the apps (taskbar style)", DOCK),
     custom("start_pinned", "Pinned apps", "Start's own, or the dock's", Place::BarsPanel(Panel::Start))
         .words("start pins favourites apps"),
+    custom("start_snippets", "Snippets", "Texts to paste, or to unfold while you type", Place::BarsPanel(Panel::Start))
+        .words("text expander abbreviation autotext shortcut"),
     // --- Bars › Panels --------------------------------------------------------------------------
     sel(
         "start_layout",

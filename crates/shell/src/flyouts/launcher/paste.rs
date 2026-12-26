@@ -96,7 +96,7 @@ fn run(clips: &[Clip], window: Option<isize>, waker: &Waker) -> Result<(), Strin
         && let Some((_, first)) = left.next()
     {
         first.put()?;
-        actions::press_paste(window);
+        actions::press_paste(window, 0);
         std::thread::sleep(PASSES);
     }
     let mut ours = changes();

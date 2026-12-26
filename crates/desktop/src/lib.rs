@@ -26,6 +26,7 @@ mod power;
 pub mod raw_input;
 pub mod startup;
 pub mod startup_programs;
+pub mod typing;
 pub mod usage_record;
 pub mod win_events;
 

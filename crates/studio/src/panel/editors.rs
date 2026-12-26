@@ -13,6 +13,7 @@ pub use connections::{
 };
 mod look;
 mod settings;
+pub(crate) mod snippets;
 pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
@@ -116,7 +117,7 @@ pub fn intercept_page_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         );
         return true;
     }
-    bars::intercept_set(app, edit, value) || settings::intercept_set(app, edit, value)
+    snippets::intercept_set(app, edit, value) || bars::intercept_set(app, edit, value) || settings::intercept_set(app, edit, value)
 }
 
 pub fn field_initial(app: &App, id: &FieldId) -> Option<String> {

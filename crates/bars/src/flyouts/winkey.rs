@@ -61,7 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::actions::{Direction, MediaAction};
 use crate::arrange::Arrow;
 use crate::drag;
-use crate::flyouts::Done;
+use crate::flyouts::{Done, unfold};
 use crate::system::Desk;
 use crate::wake::{Msg, Waker};
 
@@ -69,8 +69,7 @@ use crate::wake::{Msg, Waker};
 /// combination, so Start doesn't open.
 const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
-/// `dwExtraInfo` of the keys the bars inject themselves ("mypa"), so the hook lets them by.
-pub const OURS: usize = 0x6D79_7061;
+pub use glaze_desktop::typing::OURS;
 
 /// What a Windows key shortcut opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +189,8 @@ impl Wants {
     pub const ARROWS: Self = Self(1 << 10);
     /// Win and the mouse buttons.
     pub const DRAG: Self = Self(1 << 11);
+    /// What is typed: a snippet unfolds from it ([`unfold`]).
+    pub const TYPING: Self = Self(1 << 12);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -711,6 +712,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if is_win(vk) && !ours {
             follow_mouse(down);
         }
+        if down && !ours && action == Action::Pass {
+            type_on(key, mods);
+        }
         if action != Action::Pass || is_win(vk) {
             log::debug!(
                 "Windows key hook: vk {:#x} down={down} ours={ours} {mods:?}: {action:?}",
@@ -760,6 +764,23 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     }
     // SAFETY: passes the event on, as every hook must.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// A key goes through to the program in front: with it, what was typed may be what a snippet
+/// unfolds from.
+fn type_on(key: &KBDLLHOOKSTRUCT, held: Held) {
+    if !Wants(WANTS.load(Ordering::Relaxed)).has(Wants::TYPING) || FULLSCREEN.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(hit) = unfold::on_key(key.vkCode as u16, key.scanCode, held) {
+        HOOK.with(|hook| {
+            if let Ok(hook) = hook.try_borrow()
+                && let Some(waker) = &hook.1
+            {
+                waker.send(Msg::Flyout(Done::Unfold(hit)));
+            }
+        });
+    }
 }
 
 /// The Windows key went down or up: the mouse is followed in between, where that is wanted.
