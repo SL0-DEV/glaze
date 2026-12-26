@@ -264,6 +264,14 @@ impl Source {
             )?;
             let session = pool.CreateCaptureSession(&item)?;
             session.SetIsCursorCaptureEnabled(target.pointer)?;
+            // Windows would outline the whole screen, whatever part of it is wanted.
+            if target.window.is_none() {
+                let _ = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+                    .and_then(|asked| asked.join());
+                if let Err(error) = session.SetIsBorderRequired(false) {
+                    log::info!("Windows keeps its outline: {error}");
+                }
+            }
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
                 Height: h,

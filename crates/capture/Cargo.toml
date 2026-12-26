@@ -25,7 +25,7 @@ sha2 = "0.10"
 workspace = true
 features = [
   "Win32_Security", "Win32_System_Performance", "Win32_System_Threading",
-  "Graphics_Capture","Graphics_DirectX_Direct3D11","Win32_Graphics_Direct3D11",
+  "Security_Authorization_AppCapabilityAccess", "Graphics_Capture","Graphics_DirectX_Direct3D11","Win32_Graphics_Direct3D11",
   "Win32_Graphics_Direct3D","Win32_Graphics_Dxgi_Common","Win32_Graphics_Imaging",
   "Win32_System_WinRT_Graphics_Capture","Win32_System_WinRT_Direct3D11",
   "Win32_System_Com_StructuredStorage","Win32_System_Variant",

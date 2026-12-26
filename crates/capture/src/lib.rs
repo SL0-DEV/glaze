@@ -12,6 +12,7 @@ mod card;
 mod codes;
 mod dictate;
 mod encode;
+mod frame;
 mod join;
 mod picker;
 mod live;

@@ -1,6 +1,7 @@
 //! One capture from start to finish: freeze, pick, keep, and the card that says so.
 use crate::{
     card::{self, Act, Card, Countdown},
+    frame::Frame,
     live::Piece,
     picker::{Choice, Mode, Picker, Session},
     pin::{Action, Floating},
@@ -64,7 +65,7 @@ pub struct Kept {
 enum Stage {
     Waiting(Overlay<Countdown>, Instant),
     Scrolling(Overlay<Strip>, (i32, i32)),
-    Recording(Overlay<Pill>, Instant, Option<Target>),
+    Recording(Overlay<Pill>, Instant, Option<Target>, Option<Frame>),
     Picking(Vec<Overlay<Picker>>, Rc<RefCell<Session>>, Vec<Rc<Display>>),
     Over,
 }
@@ -450,7 +451,12 @@ impl Capture {
                 p.label = "Windows cannot hide the stop control.".into();
             });
         }
-        self.stage = Stage::Recording(pill, Instant::now() + Duration::from_secs(3), Some(target));
+        // Only a help to the eye: a recording goes on without it.
+        let frame = Frame::round(&target, scale).unwrap_or_else(|error| {
+            log::warn!("The frame round what is recorded: {error:#}");
+            None
+        });
+        self.stage = Stage::Recording(pill, Instant::now() + Duration::from_secs(3), Some(target), frame);
         glaze_telemetry::used(glaze_telemetry::Feature::ScreenRecording);
         Ok(())
     }
@@ -473,7 +479,7 @@ impl Capture {
                 }
                 Ok(wake)
             }
-            Stage::Recording(pill, start, pending) => {
+            Stage::Recording(pill, start, pending, frame) => {
                 use std::sync::atomic::Ordering;
                 let now = Instant::now();
                 let _ = pill.frame()?;
@@ -488,12 +494,15 @@ impl Capture {
                     self.stage = Stage::Over;
                     return self.cards();
                 }
-                if !done {
+                if done {
+                    *frame = None;
+                } else {
                     let label = if now < *start {
                         let left = (*start - now).as_secs_f32().ceil() as u64;
                         next = Some(*start - Duration::from_secs(left.saturating_sub(1)));
                         format!("Starting in {left}")
                     } else if live.stop.load(Ordering::Relaxed) {
+                        *frame = None;
                         "Saving…".into()
                     } else {
                         if let Some(target) = pending.take() {

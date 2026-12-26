@@ -741,7 +741,9 @@ pub fn view(m: &Photos) -> El<Photos> {
         ));
     }
     side = side.child(parts::heading("Folders"));
-    for (i, place) in library.places.iter().enumerate().filter(|(_, place)| !place.everywhere) {
+    // With the whole PC known, "Screenshots" above has that folder's pictures too.
+    let twice = |place: &Place| everything.is_some() && place.name == "Screenshots";
+    for (i, place) in library.places.iter().enumerate().filter(|(_, place)| !place.everywhere && !twice(place)) {
         side = side.child(
             parts::place(
                 place.glyph,
@@ -958,10 +960,19 @@ fn content(m: &Photos) -> El<Photos> {
             // Reading a folder is quick: say so only when it isn't.
             el::el()
         } else {
+            let (title, note) = match library.filter {
+                Filter::Stars => ("No favorites yet", "Press the heart on a picture to keep it here."),
+                Filter::Videos => ("No videos here", "Recordings and films show up here once there are some."),
+                Filter::Screenshots => ("No screenshots yet", "Take one with Win+Shift+S."),
+                _ => (
+                    "No pictures here",
+                    "Pictures saved to this folder show up here. Drop one on the window to open it.",
+                ),
+            };
             parts::empty(
                 Icon::Images,
-                "No pictures here",
-                "Pictures saved to this folder show up here. Drop one on the window to open it.",
+                title,
+                note,
                 Some(
                     Button::new("Open folder…")
                         .key("open-folder")
