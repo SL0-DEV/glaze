@@ -10,6 +10,26 @@ $GlazeLibraryPrograms = $GlazeApps + 'glaze-shell'
 # Programs of older versions that this one replaced: Task Manager has the graphs.
 $GlazeFormerApps = , 'glaze-performance.exe'
 
+# For Setup's bar (setup\Installer.cs): what happens now, and which part of the whole it takes, in
+# hundredths and with about how many milliseconds. Silent for everyone else.
+function Write-Step([int]$From, [int]$To, [int]$Milliseconds, [string]$Text) {
+    if ($env:GLAZE_SETUP_STEPS) { [Console]::Out.WriteLine("@@ $From $To $Milliseconds $Text") }
+}
+
+# Get-FileHash and Assert-ChildPath take longer than the hash itself, and an update does this for
+# every file twice. Only for a tree that Assert-PlainTree has seen.
+function Get-Sha256([string]$Path) {
+    $file = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256CryptoServiceProvider]::new()
+    try { [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '') }
+    finally { $sha.Dispose(); $file.Dispose() }
+}
+function Join-PlainPath([string]$Parent, [string]$Relative) {
+    $full = [IO.Path]::GetFullPath([IO.Path]::Combine($Parent, $Relative))
+    if (-not $full.StartsWith($Parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Path must be inside ${Parent}: $Relative" }
+    $full
+}
+
 function Get-FullPath([string]$Path) {
     [IO.Path]::GetFullPath($Path).TrimEnd('\')
 }
@@ -144,6 +164,13 @@ function Invoke-GlazeCommand([string]$Exe, [string[]]$Arguments, [int]$TimeoutSe
         if ($process) { $process.Dispose() }
         Remove-Item -LiteralPath $stdout,$stderr -Force -ErrorAction SilentlyContinue
     }
+}
+
+# Made for this PC's processor: the bundled WASM is compiled here, a cache from another PC is never
+# shipped. Glaze finds it by content, so it can be made before the files are in their place.
+function Invoke-WidgetPreparation([string]$Directory) {
+    try { Invoke-GlazeCommand (Join-Path $Directory 'glaze-plugins.exe') @('--compile', ('"' + (Join-Path $Directory 'plugins') + '"')) -TimeoutSeconds 300 | Out-Host }
+    catch { Write-Warning "Plugin precompile failed; plugins retry on first use: $($_.Exception.Message)" }
 }
 
 function Get-OpenGlazeApps([object[]]$Processes) {
@@ -314,9 +341,12 @@ function Invoke-WithDesktopLock([scriptblock]$Action, [int]$TimeoutSeconds = 60)
         catch {
             if (-not (Test-Path -LiteralPath $lock -PathType Container)) { throw }
             if (Test-AbandonedLock $lock) { Remove-DesktopLock $lock; continue }
+            $name = Get-Content -LiteralPath "$lock\holder" -TotalCount 1 -ErrorAction SilentlyContinue |
+                ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue } | ForEach-Object ProcessName
             if ([DateTime]::UtcNow -gt $deadline) {
-                throw 'Glaze is busy with another desktop operation. Please try again later.'
+                throw "Another program is changing the desktop right now$(if ($name) { " ($name)" }). Wait until it is done, then try again."
             }
+            Write-Step 0 0 0 "Waiting for another program$(if ($name) { ", $name," }) that is changing the desktop"
             Start-Sleep -Milliseconds 500
         }
     }

@@ -68,9 +68,22 @@ $failing = "$TestRoot\it's failing"
 New-Item -ItemType Directory -Path $failing | Out-Null
 [IO.File]::WriteAllText("$failing\install.ps1", "throw 'Plain words.'")
 $message = ''
-try { $assembly.GetType('Glaze.Installer').GetMethod('Install', $flags).Invoke($null, @($failing.psobject.BaseObject)) }
+try { $assembly.GetType('Glaze.Installer').GetMethod('Install', $flags).Invoke($null, @($failing.psobject.BaseObject, $null)) }
 catch { $message = $_.Exception.GetBaseException().Message }
-if ($message -ne "Setup could not finish.`n`nPlain words.") { throw "Setup shows a failure badly: $message" }
+if ($message -ne 'Plain words.') { throw "Setup shows a failure badly: $message" }
+$downloads = "$TestRoot\downloads"
+New-Item -ItemType Directory -Path $downloads | Out-Null
+foreach ($name in 'GlazeSetup-0.9.0-x64.exe', 'GlazeSetup-1.0.0-x64.exe', 'GlazeSetup-1.1.0-x64.exe', 'GlazeSetup-1.1.0-x64.exe.0a.part', 'later.txt') {
+    [IO.File]::WriteAllText("$downloads\$name", '')
+}
+$update.GetMethod('Tidy', $flags).Invoke($null, @($downloads.psobject.BaseObject, [version]'1.0.0'))
+if (((Get-ChildItem -LiteralPath $downloads).Name -join ' ') -ne 'GlazeSetup-1.1.0-x64.exe later.txt') { throw 'The updater must delete the downloads that are done, and only those.' }
+$temp = "$TestRoot\temp"
+$old, $new = 1..2 | ForEach-Object { "$temp\GlazeSetup-" + [guid]::NewGuid().ToString('N') }
+foreach ($folder in $old, $new, "$temp\GlazeSetup-mine") { New-Item -ItemType Directory -Path "$folder\files" -Force | Out-Null }
+foreach ($folder in $old, "$temp\GlazeSetup-mine") { [IO.Directory]::SetCreationTimeUtc($folder, [datetime]::UtcNow.AddDays(-2)) }
+$assembly.GetType('Glaze.Installer').GetMethod('Tidy', $flags).Invoke($null, @($temp.psobject.BaseObject, [datetime]::UtcNow))
+if ((Test-Path -LiteralPath $old) -or -not (Test-Path -LiteralPath $new) -or -not (Test-Path -LiteralPath "$temp\GlazeSetup-mine")) { throw 'Setup must delete its own old folders, and only those.' }
 Write-Host 'PASS setup contents, feed selection and signed updates'
 # A trial, in a profile that already has caches of an earlier Glaze but no settings.
 $trial = Join-Path $TestRoot 'trial'

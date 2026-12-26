@@ -43,6 +43,7 @@ function Update-GlazeInstallation {
     $swapped = $false
     $cleanup = $true
     try {
+        Write-Step 25 35 500 'Copying the files'
         New-Item -ItemType Directory -Path $work | Out-Null
         Copy-Item -LiteralPath $Payload -Destination $next -Recurse -Force
         $nextState = $Previous.PSObject.Copy()
@@ -61,13 +62,14 @@ function Update-GlazeInstallation {
         # needn't be fetched again, and the others go.
         $had = Get-WallpaperFiles $Directory
         $has = Get-WallpaperFiles $next
+        Write-Step 35 50 2500 'Comparing with what you have'
         foreach ($file in Get-ChildItem -LiteralPath $Directory -Recurse -File -Force) {
             $relative = $file.FullName.Substring($Directory.Length + 1)
             if ($relative -ieq 'glaze-install.json' -or $relative -ieq 'release-files.json') { continue }
-            $dest = Assert-ChildPath (Join-Path $next $relative) $next
+            $dest = Join-PlainPath $next $relative
             if ($relative -like 'themes\.getting\*') { continue }
             if ($had.ContainsKey($relative) -and -not (Test-Path -LiteralPath $dest)) {
-                $currentHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                $currentHash = Get-Sha256 $file.FullName
                 if ($currentHash -ieq $had[$relative]) {
                     if ($currentHash -ieq $has[$relative]) {
                         New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
@@ -77,10 +79,10 @@ function Update-GlazeInstallation {
                 }
             }
             if ($owned.ContainsKey($relative)) {
-                $currentHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                $currentHash = Get-Sha256 $file.FullName
                 if ($currentHash -ieq $owned[$relative]) { continue }
                 if ((Test-Path -LiteralPath $dest -PathType Leaf) -and
-                    ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ieq $currentHash)) { continue }
+                    ((Get-Sha256 $dest) -ieq $currentHash)) { continue }
                 throw "A locally modified file conflicts with this update: $relative. Back up or restore it before updating."
             }
             if (Test-Path -LiteralPath $dest) { throw "A local file conflicts with this update: $relative" }
@@ -94,6 +96,10 @@ function Update-GlazeInstallation {
             New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
             Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
         }
+        # While the desktop is still there.
+        Write-Step 50 80 4000 'Preparing the widgets'
+        Invoke-WidgetPreparation $next
+        Write-Step 80 97 2500 'Changing over'
         if (-not $TestOnly) {
             $wasRunning = @(Get-InstallProcesses $Directory | Where-Object ProcessName -eq 'glaze-core').Count -gt 0
             Invoke-GlazeRestore $Directory -KeepDesktop

@@ -33,7 +33,8 @@ function Start-Trial {
     }
     if ($Isolated) { return }
     # If the PC is turned off meanwhile, the next sign-in ends the trial.
-    New-Item -Path $runOnce -Force -ErrorAction SilentlyContinue | Out-Null
+    # -Force on a key that exists would empty it, and other programs have entries there.
+    if (-not (Test-Path -LiteralPath $runOnce)) { New-Item -Path $runOnce -Force | Out-Null }
     New-ItemProperty -LiteralPath $runOnce -Name GlazeTrial -PropertyType String -Force -Value (
         'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + "$PSScriptRoot\try.ps1" + '" -End') | Out-Null
     foreach ($app in 'glaze-core.exe', 'glaze-studio.exe') {

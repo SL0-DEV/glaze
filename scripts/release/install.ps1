@@ -34,10 +34,10 @@ $inventory = Get-Content -LiteralPath (Join-Path $payload 'release-files.json') 
 if ($inventory.product -ne 'Glaze' -or $inventory.architecture -ne 'x64' -or $inventory.version -ne $GlazeVersion) {
     throw 'Unexpected release version.'
 }
+Write-Step 12 25 700 'Checking the files'
 foreach ($file in $inventory.files) {
-    $path = Assert-ChildPath (Join-Path $payload $file.path) $payload
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $file.sha256) {
+    $path = Join-PlainPath $payload $file.path
+    if (-not [IO.File]::Exists($path) -or (Get-Sha256 $path) -ine $file.sha256) {
         throw "Release file is missing or damaged: $($file.path). Extract the zip again."
     }
 }
@@ -58,6 +58,7 @@ function Install-NewGlaze {
         identity = $false; certificate = ''; certificateImported = $false; shortcut = ''
     }
     try {
+        Write-Step 25 45 600 'Copying the files'
         New-Item -ItemType Directory -Path $work | Out-Null
         # Stage in a sibling folder before moving into place so an interrupted copy never blocks retry.
         Copy-Item -LiteralPath $payload -Destination $staged -Recurse -Force
@@ -139,6 +140,7 @@ function Install-NewGlaze {
             }
             Save-State
         }
+        Write-Step 60 80 1500 'Adding it to the Start menu'
         Invoke-GlazeCommand (Join-Path $InstallDirectory 'glaze-core.exe') @('--autostart','on') | Out-Host
         $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
         New-Item -ItemType Directory -Path $menu -Force | Out-Null
@@ -165,17 +167,17 @@ function Install-Glaze {
         Update-GlazeInstallation -Directory $InstallDirectory -Payload $payload -Previous $previous -TestOnly ([bool]$Isolated)
     } else {
         Install-NewGlaze
+        Write-Step 80 97 4000 'Preparing the widgets'
+        Invoke-WidgetPreparation $InstallDirectory
     }
     if (-not $Isolated) {
         try { Sync-GlazeAppShortcuts $InstallDirectory ([Environment]::GetFolderPath('Programs')) }
         catch { Write-Warning "Could not register all Start Menu shortcuts. $($_.Exception.Message)" }
     }
-    # Cache is machine-specific: compile the bundled WASM here, never ship this PC's AOT cache.
-    try { Invoke-GlazeCommand (Join-Path $InstallDirectory 'glaze-plugins.exe') @('--compile', ('"' + (Join-Path $InstallDirectory 'plugins') + '"')) -TimeoutSeconds 300 | Out-Host }
-    catch { Write-Warning "Plugin precompile failed; plugins retry on first use: $($_.Exception.Message)" }
     Write-Host "Glaze $GlazeVersion installed at $InstallDirectory"
     if ($Isolated) { Write-Host 'Isolated payload install: Windows integration was intentionally skipped.' }
     elseif (-not $NoLaunch) {
+        Write-Step 97 100 500 'Starting Glaze'
         Start-Process -FilePath (Join-Path $InstallDirectory 'glaze-core.exe') -WorkingDirectory $InstallDirectory
         Start-Process -FilePath (Join-Path $InstallDirectory 'glaze-studio.exe') -WorkingDirectory $InstallDirectory
     }

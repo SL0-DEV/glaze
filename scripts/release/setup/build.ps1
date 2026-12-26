@@ -10,16 +10,18 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("$Version.0")]
 [assembly: AssemblyTitle("$title")]
 [assembly: AssemblyProduct("Glaze")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 "@ | Set-Content -LiteralPath $meta -Encoding UTF8
         $options = @('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$Output",
             "/win32icon:$PSScriptRoot\..\..\..\assets\logo\glaze.ico", "/win32manifest:$PSScriptRoot\app.manifest",
-            '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll')
+            "/lib:$(Split-Path $compiler -Parent)\WPF", '/reference:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll',
+            "/resource:$PSScriptRoot\Window.xaml,Window.xaml", "/resource:$PSScriptRoot\..\..\..\assets\logo\png\mark-128.png,logo.png")
         if ($Updater) {
             $options += @('/define:UPDATER','/reference:System.Net.Http.dll','/reference:System.Web.Extensions.dll',
                 "/resource:$Resource,publisher.cer", "$PSScriptRoot\Updates.cs")
         } else {
             $options += @('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
-                "/resource:$Resource,Glaze.pack", "$PSScriptRoot\Installer.cs", "$PSScriptRoot\OpenApps.cs", "$PSScriptRoot\Pack.cs")
+                "/resource:$Resource,Glaze.pack", "/resource:$PSScriptRoot\desktop.jpg,desktop.jpg", "$PSScriptRoot\Installer.cs", "$PSScriptRoot\OpenApps.cs", "$PSScriptRoot\Pack.cs")
         }
         & $compiler @options "$PSScriptRoot\Window.cs" $meta | Out-Host
         if ($LASTEXITCODE) { throw "Failed to compile $title" }

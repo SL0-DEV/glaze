@@ -287,7 +287,7 @@ Save any open work in Studio and Files, then run Setup as your regular Windows u
 Setup updates an existing installation in place and keeps your settings. It holds a picture of every
 wallpaper; the films and big photos come from this repository the first time you use one.
 **Try it first** in Setup runs Glaze for 15 minutes without installing it, then puts your desktop back.
-Glaze alerts you when a new release is available and waits for you to choose **Download**.
+Glaze alerts you when a new release is available and waits for you to choose **Update**.
 You can also use **Check for updates** in the tray menu. See the
 [installation guide](docs/release.md) for signing, the ZIP option and removal, and
 [compatibility](docs/compatibility.md) for how to watch Glaze beside full-screen games. Real games and

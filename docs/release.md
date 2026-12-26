@@ -25,7 +25,9 @@ install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
 Running setup over a previous release updates Glaze in place. Setup closes the open Glaze apps the
 way their own X does. If one asks about unsaved work or is still copying, Setup waits for it and
-goes on by itself. It stages the new files before stopping Glaze, keeps startup preferences,
+goes on by itself. One small card shows how far the update is, from the download to the new
+version, and the bars are away for a few seconds at the end. If something is in the way, the card
+says what, with **Try again**. Setup stages the new files before stopping Glaze, keeps startup preferences,
 the optional Windows identity, shortcuts and settings, and rolls back a failed swap. Programs that
 run from Glaze's folder or were started from it don't have to be closed.
 Glaze refuses to overwrite an unrelated installation or install an older version.
