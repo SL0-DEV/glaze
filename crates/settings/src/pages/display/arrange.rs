@@ -168,10 +168,11 @@ fn tile(app: &App, at: usize, screen: &Screen, place: Spot, scale: Scale) -> ui:
     let ink = if chosen { token::ON_ACCENT } else { token::LABEL };
     let line = |words: String| text(words).font(TextRole::Caption).color(ink).max_w(wide - 14.0);
     let mut inside = col().align(Align::Center).child(text((at + 1).to_string()).font(TextRole::Title2).color(ink));
-    if high > 62.0 {
+    let words = wide > 84.0;
+    if words && high > 62.0 {
         inside = inside.child(line(screen.name.clone()));
     }
-    if high > 78.0 {
+    if words && high > 78.0 {
         inside = inside.child(line(if screen.main() { "Main screen".into() } else { format!("{w} × {h}") }));
     }
     let says = format!("{}. {}{}", at + 1, screen.name, if screen.main() { ", main screen" } else { "" });

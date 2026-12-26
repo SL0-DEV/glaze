@@ -184,14 +184,23 @@ impl Layout {
         let at = unsafe { self.paths.get(path)?.sourceInfo.Anonymous.modeInfoIdx } as usize;
         (at < self.modes.len()).then_some(at)
     }
-    /// Size and place of a path's picture.
-    fn picture(&self, path: usize) -> Option<DISPLAYCONFIG_SOURCE_MODE> {
+    /// What Windows keeps for a path's picture. The size is that of the screen lying flat, also
+    /// while it is turned.
+    fn flat(&self, path: usize) -> Option<DISPLAYCONFIG_SOURCE_MODE> {
         // SAFETY: a path's source points at a source mode.
         Some(unsafe { self.modes[self.source(path)?].Anonymous.sourceMode })
     }
+    /// Size and place of a path's picture on the desktop.
+    fn picture(&self, path: usize) -> Option<DISPLAYCONFIG_SOURCE_MODE> {
+        let mut picture = self.flat(path)?;
+        if self.paths[path].targetInfo.rotation.0 % 2 == 0 {
+            (picture.width, picture.height) = (picture.height, picture.width);
+        }
+        Some(picture)
+    }
     fn change_picture(&mut self, path: usize, change: impl FnOnce(&mut DISPLAYCONFIG_SOURCE_MODE)) {
         if let Some(at) = self.source(path) {
-            // SAFETY: as in `picture`.
+            // SAFETY: as in `flat`.
             change(unsafe { &mut self.modes[at].Anonymous.sourceMode });
         }
     }
@@ -199,9 +208,7 @@ impl Layout {
     /// Another size or rate for one screen; Windows picks the signal for it.
     fn with_mode(mut self, path: usize, mode: Mode) -> Self {
         let before = self.picture(path);
-        let turned = self.paths[path].targetInfo.rotation.0 % 2 == 0;
-        let (width, height) = if turned { (mode.height, mode.width) } else { (mode.width, mode.height) };
-        self.change_picture(path, |picture| (picture.width, picture.height) = (width, height));
+        self.change_picture(path, |picture| (picture.width, picture.height) = (mode.width, mode.height));
         let target = &mut self.paths[path].targetInfo;
         target.Anonymous.modeInfoIdx = NO_MODE;
         target.refreshRate = DISPLAYCONFIG_RATIONAL { Numerator: mode.hertz, Denominator: 1 };
@@ -211,13 +218,9 @@ impl Layout {
 
     fn with_turn(mut self, path: usize, turn: usize) -> Self {
         let before = self.picture(path);
-        let was = self.paths[path].targetInfo.rotation.0 % 2;
         let target = &mut self.paths[path].targetInfo;
         target.rotation = DISPLAYCONFIG_ROTATION(turn as i32 + 1);
         target.Anonymous.modeInfoIdx = NO_MODE;
-        if was != (turn as i32 + 1) % 2 {
-            self.change_picture(path, |picture| (picture.width, picture.height) = (picture.height, picture.width));
-        }
         self.make_room(path, before);
         self
     }
@@ -237,9 +240,10 @@ impl Layout {
         let DISPLAYCONFIG_SOURCE_MODE { position: POINTL { x, y }, width, height, .. } = before;
         for other in 0..self.paths.len() {
             let own = other == path;
+            let Some(is) = self.picture(other) else { continue };
+            let at = is.position;
+            let (right, bottom) = (at.x + is.width as i32, at.y + is.height as i32);
             self.change_picture(other, |picture| {
-                let at = picture.position;
-                let (right, bottom) = (at.x + picture.width as i32, at.y + picture.height as i32);
                 picture.position.x += shift(own, at.x, right, x, x + width as i32, wider);
                 picture.position.y += shift(own, at.y, bottom, y, y + height as i32, taller);
             });
@@ -363,9 +367,9 @@ fn modes(device: &str) -> Vec<Mode> {
 fn screens(layout: &Layout) -> Vec<Screen> {
     let mut found: Vec<Screen> = Vec::new();
     for (at, path) in layout.paths.iter().enumerate() {
-        let Some(picture) = layout.picture(at) else { continue };
+        let Some(flat) = layout.flat(at) else { continue };
         // The same picture on two screens is one place on the desktop.
-        if found.iter().any(|own| own.at == (picture.position.x, picture.position.y)) {
+        if found.iter().any(|own| own.at == (flat.position.x, flat.position.y)) {
             continue;
         }
         let (source, target) = (&path.sourceInfo, &path.targetInfo);
@@ -386,8 +390,6 @@ fn screens(layout: &Layout) -> Vec<Screen> {
         let turned = (target.rotation.0 - 1).clamp(0, 3) as usize;
         let rate = &target.refreshRate;
         let hertz = (f64::from(rate.Numerator) / f64::from(rate.Denominator.max(1))).round() as u32;
-        let (width, height) =
-            if turned % 2 == 1 { (picture.height, picture.width) } else { (picture.width, picture.height) };
         let mut modes = modes(&device);
         for mode in &mut modes {
             // Windows lists a turned screen's sizes turned.
@@ -399,8 +401,8 @@ fn screens(layout: &Layout) -> Vec<Screen> {
             path: at,
             device,
             name: name.unwrap_or_else(|| "Built-in screen".into()),
-            at: (picture.position.x, picture.position.y),
-            now: Mode { width, height, hertz },
+            at: (flat.position.x, flat.position.y),
+            now: Mode { width: flat.width, height: flat.height, hertz },
             modes,
             turned,
             scale: scale(path),
