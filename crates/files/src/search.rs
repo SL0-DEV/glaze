@@ -1,11 +1,9 @@
 //! A search has its own worker so slow folders and index requests can't queue behind each other.
-use crate::{backend::{Reply, matches_here}, model::{Entry, Size, Sort}, words::{self, Known}};
-use glaze_app::ocr;
-use glaze_index::{Progress, Request, pipe, query::Query};
+use crate::{backend::{Reply, matches_here}, model::{Entry, Size, Sort}};
+use glaze_app::words;
+use glaze_index::{Progress, Request, pipe, query::Query, words::{File, Known, plain}};
 use std::{collections::{HashMap, HashSet}, io::Read, os::windows::fs::MetadataExt, path::Path,
-    sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc::{self, RecvTimeoutError}},
-    time::{Duration, Instant}};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    sync::Arc, time::{Duration, Instant}};
 
 #[derive(Clone, Debug)]
 pub enum Notice {
@@ -265,7 +263,7 @@ pub fn contents(root: &Path, phrase: &str, cancelled: &impl Fn() -> bool,
     mut report: impl FnMut(Option<Entry>, Notice) -> bool) -> usize {
     let mut walk = Walk::new(root);
     let mut bytes = Vec::new();
-    let words = words::plain(phrase);
+    let words = plain(phrase);
     let phrase = phrase.to_lowercase();
     let mut count = 0;
     let mut known = None;
@@ -273,8 +271,8 @@ pub fn contents(root: &Path, phrase: &str, cancelled: &impl Fn() -> bool,
     const MAX: u64 = 8 << 20;
     while let Some(entry) = walk.next(cancelled) {
         if entry.directory { continue; }
-        let found = if words::readable(&entry) {
-            match known.get_or_insert_with(|| Known::new(root, &words)).found(&entry) {
+        let found = if words::readable(Path::new(&entry.path), entry.size.and_then(Size::exact)) {
+            match known.get_or_insert_with(|| Known::new(Some(root), &words)).found(&as_read(&entry)) {
                 Some(found) => found,
                 None => { unread.push(entry); continue; }
             }
@@ -303,46 +301,25 @@ pub fn contents(root: &Path, phrase: &str, cancelled: &impl Fn() -> bool,
     walk.skipped + read(&unread, &words, cancelled, report)
 }
 
-/// Reads pictures and PDFs on a few threads that give way to everything else, and keeps their words.
-fn read(files: &[Entry], phrase: &str, cancelled: &impl Fn() -> bool,
+/// Reads pictures and PDFs, and keeps their words. Returns how many could not be read.
+fn read(entries: &[Entry], phrase: &str, cancelled: &impl Fn() -> bool,
     mut report: impl FnMut(Option<Entry>, Notice) -> bool) -> usize {
-    let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 3).min(files.len());
+    let files: Vec<_> = entries.iter().map(as_read).collect();
     let (mut done, mut skipped) = (0, 0);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let (tx, next, stop) = (tx.clone(), &next, &stop);
-            scope.spawn(move || {
-                // SAFETY: this thread's own priority, for its short life.
-                let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-                let _apartment = ocr::Apartment::enter();
-                while !stop.load(Relaxed) && let Some(entry) = files.get(next.fetch_add(1, Relaxed)) {
-                    if tx.send((entry, words::read(Path::new(&entry.path), stop))).is_err() { break; }
-                }
-            });
-        }
-        drop(tx);
-        while !cancelled() {
-            let (entry, read) = match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => answer,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            done += 1;
-            let found = match read {
-                Ok(Some(text)) => {
-                    if let Err(e) = words::keep(entry, &text) { log::warn!("keeping words: {e:#}"); }
-                    text.contains(phrase)
-                }
-                Ok(None) => false,
-                Err(_) => { skipped += 1; false }
-            };
-            if !report(found.then(|| entry.clone()), Notice::Reading(done, files.len())) { break; }
-        }
-        stop.store(true, Relaxed);
+    words::read_all(&files, cancelled, |file, words| {
+        done += 1;
+        skipped += usize::from(words.is_none());
+        let found = words.is_some_and(|words| words.contains(phrase));
+        let entry = found.then(|| entries.iter().find(|entry| Path::new(&entry.path) == file.path)).flatten();
+        report(entry.cloned(), Notice::Reading(done, files.len()))
     });
     skipped
+}
+
+fn as_read(entry: &Entry) -> File {
+    // Windows counts tenths of microseconds, from 1601.
+    let modified = (entry.modified / 10_000_000).saturating_sub(11_644_473_600);
+    File { path: (&entry.path).into(), size: entry.size.and_then(Size::exact).unwrap_or_default(), modified }
 }
 
 #[cfg(test)]

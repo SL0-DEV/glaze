@@ -338,6 +338,15 @@ pub fn hit(hit: &glaze_index::Hit) -> Item {
     file(&hit.path, &hit.name, hit.directory).detail(detail)
 }
 
+/// A picture or a PDF with the words inside.
+pub fn inside(met: &glaze_index::words::Met) -> Item {
+    let path = met.file.path.to_string_lossy();
+    let name = met.file.path.file_name().unwrap_or_default().to_string_lossy();
+    let pdf = met.file.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let art = Art::Icon(if pdf { Icon::File } else { Icon::Photo });
+    Item { art, ..file(&path, &name, false) }.detail(met.around.as_str())
+}
+
 /// A recently opened file.
 pub fn recent(found: &glaze_bars::flyouts::index::RecentFile) -> Item {
     let place = Path::new(&found.path).parent().map_or_else(String::new, short_place);

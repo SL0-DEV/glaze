@@ -85,6 +85,8 @@ const STALE: Duration = Duration::from_secs(10 * 60);
 /// Results, files and suggestions shown among everything; a tab lists them all.
 const RESULTS: usize = 9;
 const FILES: usize = 6;
+/// Files found by the words inside, beside everything else and alone.
+const INSIDE: [usize; 2] = [3, 30];
 const SUGGESTIONS: usize = 5;
 
 /// What is searched.
@@ -200,6 +202,8 @@ pub struct Launcher {
     recent_files: Vec<Rc<Item>>,
     /// The file index's answer to what is typed.
     files: Option<Vec<Rc<Item>>>,
+    /// Pictures and PDFs with the words inside.
+    inside: Vec<Rc<Item>>,
     /// Whether files were searched for what is typed. Only then is a web search the first row
     /// when nothing matches, so a quick Enter after a file's name does not search the web.
     searched: bool,
@@ -242,6 +246,7 @@ pub struct Launcher {
     before: isize,
     // Separate from the app lane: a cold AppsFolder build must not delay files.
     file_lane: Option<Lane<()>>,
+    words_lane: Option<Lane<()>>,
     path_lane: Option<Lane<()>>,
     typed_path: Option<Item>,
     probing: bool,
@@ -273,6 +278,7 @@ impl Launcher {
             emoji: Vec::new(),
             recent_files: Vec::new(),
             files: None,
+            inside: Vec::new(),
             searched: true,
             index: None,
             index_again: None,
@@ -300,6 +306,7 @@ impl Launcher {
             loading: false,
             before: 0,
             file_lane: None,
+            words_lane: None,
             path_lane: None,
             typed_path: None,
             probing: false,
@@ -462,7 +469,10 @@ impl Launcher {
             Scope::Apps => list.add("Results", Cells::Rows, self.ranked(&self.apps, query)),
             Scope::Files if !self.config.files => {}
             Scope::Files => match &self.files {
-                Some(files) if !query.is_empty() => list.add("Results", Cells::Rows, files.iter().cloned()),
+                Some(files) if !query.is_empty() => {
+                    list.add("Results", Cells::Rows, files.iter().cloned());
+                    list.add("Words inside", Cells::Rows, self.inside(files).take(INSIDE[1]));
+                }
                 _ => list.add(title("Recent files"), Cells::Rows, self.ranked(&self.recent_files, query)),
             },
             Scope::Windows => {
@@ -570,12 +580,21 @@ impl Launcher {
         let found = self.ranked(everywhere, query).into_iter().take(RESULTS);
         list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found).chain(maybe.map(Rc::new)));
         match &self.files {
-            Some(files) => list.add("Files", Cells::Rows, files.iter().take(FILES).cloned()),
+            Some(files) => {
+                let files = &files[..files.len().min(FILES)];
+                list.add("Files", Cells::Rows, files.iter().cloned());
+                list.add("Words inside", Cells::Rows, self.inside(files).take(INSIDE[0]));
+            }
             None => list.add("Files", Cells::Rows, self.ranked(&self.recent_files, query).into_iter().take(FILES)),
         }
         if self.searched && !self.probing {
             list.add("Look elsewhere", Cells::Rows, item::elsewhere(self.config.web, query, &links).into_iter().map(Rc::new));
         }
+    }
+
+    /// Files with the words inside that are not listed by their names already.
+    fn inside(&self, listed: &[Rc<Item>]) -> impl Iterator<Item = Rc<Item>> {
+        self.inside.iter().filter(|item| !listed.iter().any(|file| file.id == item.id)).cloned()
     }
 
     /// Lists again after new data, with the chosen result still chosen.
@@ -641,6 +660,7 @@ impl Launcher {
     fn search_files(&mut self, cx: &mut Cx) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.files = None;
+        self.inside.clear();
         self.searched = true;
         self.index_again = None;
         self.typed_path = None;
@@ -656,6 +676,18 @@ impl Launcher {
             });
         }
         self.searched = !self.ask_index(generation, cx);
+        let query = self.asked_for().1.to_owned();
+        // Fewer letters begin a word in every file.
+        if !self.searched && query.chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+            let latest = self.generation.clone();
+            super::Lanes::run(&mut self.words_lane, "launcher-words", || (), &cx.lanes.replies, &cx.lanes.waker, move |_| {
+                if latest.load(Ordering::Relaxed) != generation {
+                    return Reply::Done;
+                }
+                let met = glaze_index::words::find(&query, INSIDE[1]);
+                Reply::WordsMet(query, met)
+            });
+        }
     }
 
     /// Asks the index for files with what is typed; whether there was anything to ask.
@@ -1404,6 +1436,12 @@ impl Panel for Launcher {
                 self.index_again = progress.as_ref().filter(|p| p.busy()).map(|_| Instant::now() + INDEX_AGAIN);
                 self.index.clone_from(progress);
                 self.files = hits.as_ref().map(|hits| hits.iter().map(|hit| Rc::new(item::hit(hit))).collect());
+            }
+            Reply::WordsMet(query, met) => {
+                if query != self.asked_for().1 || met.is_empty() {
+                    return false;
+                }
+                self.inside = met.iter().map(|met| Rc::new(item::inside(met))).collect();
             }
             Reply::Files(files) => {
                 self.recent_files = files.iter().map(|f| Rc::new(item::recent(f))).collect();

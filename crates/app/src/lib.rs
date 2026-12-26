@@ -40,6 +40,7 @@ pub mod pdf;
 mod pool;
 mod underlay;
 pub mod when;
+pub mod words;
 
 pub use aside::aside;
 pub use glaze_ui;

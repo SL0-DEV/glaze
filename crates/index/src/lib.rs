@@ -18,6 +18,7 @@ mod startup;
 pub mod store;
 mod volumes;
 pub mod watch;
+pub mod words;
 
 use serde::{Deserialize, Serialize};
 

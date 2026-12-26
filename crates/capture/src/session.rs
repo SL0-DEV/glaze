@@ -985,13 +985,13 @@ impl Capture {
         }
         self.keeping += 1;
         self.handle.spawn("glaze-keep", move |handle| {
-            handle.send(Reply::Saved(
-                Kept {
-                    taken,
-                    ..keep(&shot, &config, HWND(owner as _))
-                },
-                glaze_assist::ready().is_some(),
-            ));
+            let kept = Kept { taken, ..keep(&shot, &config, HWND(owner as _)) };
+            let saved = kept.saved.as_ref().and_then(|saved| saved.as_ref().ok()).cloned();
+            handle.send(Reply::Saved(kept, glaze_assist::ready().is_some()));
+            // The launcher, Files and Photos find it by its words.
+            if let Some(Err(error)) = saved.map(|path| glaze_app::words::remember(&path, &shot)) {
+                log::info!("the words of a capture: {error:#}");
+            }
         });
         self.cards.push(Shot {
             card,

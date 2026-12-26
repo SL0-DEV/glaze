@@ -81,12 +81,18 @@ const READING: Duration = Duration::from_secs(20);
 
 fn find(Find { words, limit, folder }: &Find) -> Result<Answer> {
     if let Some(phrase) = words.strip_prefix("text:") {
-        let folder = Path::new(folder.as_deref().context("Choose a folder to search inside files.")?);
-        ensure!(folder.is_absolute() && folder.is_dir(), "Choose an existing folder.");
         let phrase = phrase.trim().trim_matches('"');
         ensure!(!phrase.is_empty(), "Enter text to look for.");
-        let mut rows = Vec::new();
         let limit = (*limit).clamp(1, 200);
+        let Some(folder) = folder.as_deref() else {
+            let met = glaze_index::words::find(phrase, limit);
+            let rows: Vec<_> = met.into_iter().map(|met| json!({"path": met.file.path, "around": met.around})).collect();
+            let note = "Only pictures and PDFs that were read before. With `folder`, text and new files are looked through too.";
+            return Ok(json!({"found": rows, "note": note}).into());
+        };
+        let folder = Path::new(folder);
+        ensure!(folder.is_absolute() && folder.is_dir(), "Choose an existing folder.");
+        let mut rows = Vec::new();
         // Pictures and PDFs take a while each. What was read is kept, so asking again goes on.
         let (mut reading, mut unread) = (None, 0);
         let skipped = crate::search::contents(folder, phrase, &|| false, |entry, notice| {
@@ -543,7 +549,7 @@ mod tests {
         let value = call("files_find", args)?.value;
         assert_eq!(value["found"].as_array().unwrap().len(), 1);
         assert_eq!(value["found"][0]["path"], json!(root.join("inside").join("note.txt")));
-        assert!(call("files_find", json!({"words":"text:hello"})).is_err());
+        assert!(call("files_find", json!({"words":"text:hello", "folder":"nowhere"})).is_err());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

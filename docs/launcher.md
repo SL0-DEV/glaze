@@ -11,6 +11,8 @@ and snippets, and files. A name matches whole, by its beginning, by a word's beg
 Accents and capitals never matter, and text typed on the wrong keyboard layout (Arabic for Latin)
 is understood.
 
+- **Words inside** pictures and PDFs count too, from three letters on, with the words around them:
+  screenshots as Glaze Capture saves them, and whatever Files or Photos looked through before.
 - **It learns.** What you choose for `ma` comes first for `m` and `ma` from then on. A name typed in
   full still wins. *Reset its ranking* forgets one result, *Forget what the launcher learned* all.
 - **Short names.** *Give it a short name* makes `ps` mean exactly that result.

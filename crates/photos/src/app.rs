@@ -44,7 +44,7 @@ pub enum Message {
         Result<Vec<glaze_app::ocr::Detail>>,
     ),
     /// What a filter left, and what else it can be narrowed down by.
-    Filtered(u64, Vec<Photo>, Vec<(narrow::Rule, usize)>),
+    Filtered(u64, Vec<Photo>, Vec<(narrow::Rule, usize)>, library::Inside),
     Scanned {
         scan: u64,
         /// These begin a new list; others go behind the ones before.
@@ -947,8 +947,9 @@ impl Model for Photos {
                 self.library.scanned(first, photos, last, &self.handle);
             }
             Message::Scanned { .. } => {}
-            Message::Filtered(generation, photos, choices) => {
+            Message::Filtered(generation, photos, choices, inside) => {
                 if generation == self.library.generation {
+                    self.library.inside = inside;
                     self.library.choices = choices;
                     self.library.set_results(photos);
                     self.library.arrange(&self.window, &self.thumbs);

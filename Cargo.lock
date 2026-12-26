@@ -1545,6 +1545,7 @@ dependencies = [
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",
+ "glaze-index",
  "glaze-reading",
  "glaze-telemetry",
  "glaze-theme",

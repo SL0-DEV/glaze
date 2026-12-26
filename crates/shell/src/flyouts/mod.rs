@@ -264,6 +264,8 @@ pub enum Reply {
         hits: Option<Vec<glaze_index::Hit>>,
         progress: Option<glaze_index::Progress>,
     },
+    /// Pictures and PDFs with the words of this query in them.
+    WordsMet(String, Vec<glaze_index::words::Met>),
     Clipboard(glaze_bars::flyouts::clipboard::History),
     /// A window layout was kept, or why not.
     Layout(Result<glaze_bars::layouts::Layout, String>),

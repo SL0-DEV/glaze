@@ -13,7 +13,9 @@ use glaze_app::{
     kit::{Button, ButtonKind},
     parts::{self, TitleBar},
     picture, when,
+    words,
 };
+use glaze_index::words::{File, Known, plain};
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -21,7 +23,7 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_CameraRoll, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Screenshots,
@@ -47,6 +49,10 @@ pub struct Photo {
 impl Photo {
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+    /// As the words read in it are kept.
+    fn as_read(&self) -> File {
+        File::new(self.path.clone(), self.bytes, self.changed)
     }
     /// One file, when it is there.
     pub fn read(path: &Path) -> std::io::Result<Self> {
@@ -405,29 +411,25 @@ fn kept(name: &str) -> BTreeSet<PathBuf> {
         .unwrap_or_default()
 }
 
-type Readings = Arc<std::sync::Mutex<HashMap<PathBuf, (SystemTime, Arc<str>)>>>;
-
-/// The last hundred files are searched only on request. Nothing is written
-/// to the capture folder and a modified file is read again.
-fn reading(cache: &Readings, photo: &Photo) -> anyhow::Result<Arc<str>> {
-    if let Some((changed, text)) = cache.lock().unwrap().get(&photo.path)
-        && *changed == photo.changed
-    {
-        return Ok(text.clone());
+/// Pictures that were never read for the words in them: how many a search has met, and how many
+/// of them were read since. A few are read at once, more when that is asked for: thousands take a
+/// while.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Inside {
+    asked: bool,
+    unread: usize,
+    read: usize,
+}
+impl Inside {
+    fn reads(self) -> bool {
+        self.asked || self.unread <= 100
     }
-    let image = picture::open(&photo.path)?.image;
-    let text: Arc<str> = glaze_app::ocr::text(&glaze_app::ocr::quick(&image)?).into();
-    let mut cache = cache.lock().unwrap();
-    if cache.len() >= 100 {
-        cache.clear();
-    }
-    cache.insert(photo.path.clone(), (photo.changed, text.clone()));
-    Ok(text)
 }
 
 pub struct Library {
     pub history: bool,
-    readings: Readings,
+    /// How far it is with looking for words inside pictures.
+    pub inside: Inside,
     pub source: Arc<Vec<Photo>>,
     pub filter: Filter,
     /// What narrows that down further, and what else could.
@@ -478,7 +480,7 @@ impl Library {
         Self {
             places: places(),
             history: false,
-            readings: Default::default(),
+            inside: Inside::default(),
             favorites: kept(FAVORITES),
             left_out: kept(LEFT_OUT),
             source: Arc::default(),
@@ -529,10 +531,9 @@ impl Library {
         self.places.iter().position(|place| place.everywhere)
     }
     pub fn copy_reading(&self, path: PathBuf, handle: &Handle<Message>, owner: isize) {
-        let cache = self.readings.clone();
         handle.spawn("copy-history-text", move |h| {
             let result = (|| -> anyhow::Result<()> {
-                let value = reading(&cache, &Photo::read(&path)?)?;
+                let value = glaze_app::ocr::text(&glaze_app::ocr::quick(&picture::open(&path)?.image)?);
                 anyhow::ensure!(!value.is_empty(), "No text found. Try a clearer picture.");
                 picture::copy_text(windows::Win32::Foundation::HWND(owner as _), &value)
             })();
@@ -658,7 +659,8 @@ impl Library {
             self.favorites.clone(),
         );
         let (history, rules) = (self.history, self.rules.clone());
-        let cache = self.readings.clone();
+        self.inside = Inside { asked: self.inside.asked && !query.is_empty(), ..Inside::default() };
+        let asked = self.inside.asked;
         handle.spawn("filter-photos", move |h| {
             let mut photos = if filter == Filter::Stars {
                 stars.iter().filter_map(|p| Photo::read(p).ok()).collect()
@@ -668,7 +670,9 @@ impl Library {
             if history {
                 photos.truncate(100);
             }
-            let mut error = None;
+            let phrase = Some(plain(&query)).filter(|phrase| phrase.chars().count() >= 3);
+            let mut known = phrase.as_ref().map(|phrase| Known::new(None, phrase));
+            let mut unread = Vec::new();
             photos.retain(|photo| {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     return false;
@@ -693,34 +697,49 @@ impl Library {
                 {
                     return true;
                 }
-                if history && !is_video {
-                    return match reading(&cache, photo) {
-                        Ok(text) => text.to_lowercase().contains(&query),
-                        Err(e) => {
-                            error = Some(e.to_string());
-                            false
-                        }
-                    };
+                if is_video {
+                    return false;
                 }
-                query.len() >= 3
-                    && !is_video
-                    && picture::metadata(&photo.path)
-                        .ok()
-                        .and_then(|d| d.camera)
-                        .is_some_and(|s| s.to_lowercase().contains(&query))
+                let camera = |photo: &Photo| picture::metadata(&photo.path).ok()?.camera;
+                if !history && query.len() >= 3 && camera(photo).is_some_and(|s| s.to_lowercase().contains(&query)) {
+                    return true;
+                }
+                let Some(known) = &mut known else { return false };
+                known.found(&photo.as_read()).unwrap_or_else(|| {
+                    if words::readable(&photo.path, Some(photo.bytes)) {
+                        unread.push(photo.as_read());
+                    }
+                    false
+                })
             });
-            newest_first(&mut photos);
-            if filter == Filter::Recent {
-                photos.truncate(200);
-            }
-            let choices = narrow::narrow(&mut photos, &rules, SystemTime::now());
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-            if let Some(error) = error {
-                h.send(Message::Say(Icon::Warning, error, None));
-            }
-            h.send(Message::Filtered(generation, photos, choices));
+            let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+            let show = |mut photos: Vec<Photo>, inside| {
+                newest_first(&mut photos);
+                if filter == Filter::Recent {
+                    photos.truncate(200);
+                }
+                let choices = narrow::narrow(&mut photos, &rules, SystemTime::now());
+                if !cancelled() {
+                    h.send(Message::Filtered(generation, photos, choices, inside));
+                }
+            };
+            let mut inside = Inside { asked, unread: unread.len(), read: 0 };
+            let Some(phrase) = phrase.filter(|_| inside.reads() && !unread.is_empty()) else { return show(photos, inside) };
+            show(photos.clone(), inside);
+            unread.sort_by_key(|file| std::cmp::Reverse(file.modified));
+            let mut told = Instant::now();
+            words::read_all(&unread, &cancelled, |file, words| {
+                inside.read += 1;
+                if words.is_some_and(|words| words.contains(&phrase)) {
+                    photos.extend(Photo::read(&file.path));
+                }
+                // The grid is laid out again with each.
+                if told.elapsed() > Duration::from_millis(400) || inside.read == inside.unread {
+                    told = Instant::now();
+                    show(photos.clone(), inside);
+                }
+                true
+            });
         });
     }
     /// Shows these. More of the same behind what is there leaves the place in the grid and what
@@ -927,7 +946,7 @@ pub fn view(m: &Photos) -> El<Photos> {
     }
     let search = glaze_app::kit::SearchField::new("")
         .key("search")
-        .placeholder("Name, date or camera")
+        .placeholder("Name, date or words")
         .value(library.search.clone())
         .on_input(|m: &mut Photos, value| {
             m.library.search = value.into();
@@ -1006,6 +1025,7 @@ pub fn view(m: &Photos) -> El<Photos> {
             .color(token::SECONDARY)
             .grow(1.),
         )
+        .children(look_inside(library.inside))
         .child(narrow::button(m))
         // Ctrl and the wheel do the same.
         .children((m.window.size().0 >= 700.).then(|| size_switch(library.size)))
@@ -1124,7 +1144,7 @@ fn content(m: &Photos) -> El<Photos> {
         return parts::empty(
             Icon::Search,
             "No matches",
-            "Try another name, date, file type or camera.",
+            "Try another name, date, file type, camera or words inside.",
             (!library.rules.is_empty()).then(unfiltered),
         );
     }
@@ -1192,6 +1212,24 @@ fn content(m: &Photos) -> El<Photos> {
     .w_full()
     .h_full()
     .on_key(keys)
+}
+
+/// Offers to look for the words inside pictures nobody read yet, and says how far that is.
+fn look_inside(inside: Inside) -> Option<El<Photos>> {
+    let Inside { unread, read, .. } = inside;
+    if inside.reads() {
+        let going = format!("Reading {} of {}…", parts::count(read), parts::count(unread));
+        return (read < unread).then(|| text(going).font(TextRole::Footnote).color(token::SECONDARY));
+    }
+    let look = Button::new(format!("Look inside {}", parts::counted(unread, "picture", "pictures")))
+        .key("look-inside")
+        .kind(ButtonKind::Gray)
+        .on_press(|m: &mut Photos| {
+            m.library.inside.asked = true;
+            m.library.sift(&m.handle);
+        })
+        .build();
+    Some(look.tooltip("Looks for the words inside these pictures too. Each is read once, on this PC"))
 }
 
 fn unfiltered() -> El<Photos> {

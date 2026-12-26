@@ -251,17 +251,19 @@ in this folder and its subfolders. The search skips links, offline placeholders 
 4,096 entries, 8 MiB per part and 24 MiB of XML per document. The XML reader rejects DTDs.
 This search runs on demand. The index stores no document content.
 
-Words in PDFs and pictures (`words.rs`) are read by Windows on this PC, and nothing leaves it. A PDF
+Words in PDFs and pictures (`glaze_app::words`) are read by Windows on this PC, and nothing leaves it. A PDF
 that carries text is read with the component Windows' own search uses, always that one and never
 another program's; the first 20 pages of a scan, and pictures, go through Windows' text recognition
 in the languages it is set up for. Files that need this come last, the newest first, on at most
 three threads below normal priority, and leaving the search ends it. The words read are kept in
-`%LOCALAPPDATA%\glaze\words.jsonl` (at most 64 MiB, the oldest go first), so the next search only
-reads what is new or changed; words of files that are gone leave it with the next search there.
+`%LOCALAPPDATA%\glaze\words.jsonl` (`glaze_index::words`; at most 64 MiB, the oldest go first), so the
+next search only reads what is new or changed; words of files that are gone leave it with the next
+search there. Photos and the launcher find pictures by the same words, and Glaze Capture adds those of
+a picture as it saves it.
 For agents, one call reads new files for 20 seconds, then says how many are left.
 
 The Files tools use the same readers. `files_find` takes `words` and a `folder` for
-`text:` searches. `files_places` lists registered cloud folders and WSL names.
+`text:` searches; without the folder it answers from the words kept. `files_places` lists registered cloud folders and WSL names.
 `files_list_zip` accepts a full archive `path` and returns up to 500 entries across
 the supported formats. `files_extract` takes the same path and returns the new local folder.
 

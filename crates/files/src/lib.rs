@@ -26,7 +26,6 @@ mod transfer;
 mod trash;
 mod undo;
 mod view;
-mod words;
 
 use app::picker::dialog;
 
