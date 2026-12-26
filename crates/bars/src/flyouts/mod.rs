@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod controls;
 pub mod index;
 pub mod language;
+pub mod lights;
 pub mod mixer;
 pub mod notifications;
 pub mod quick;

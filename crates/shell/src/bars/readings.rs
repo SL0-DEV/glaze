@@ -13,6 +13,7 @@ use glaze_bars::apps::{Item, ItemWindow};
 use glaze_bars::audio::{Side, Volume};
 use glaze_bars::config::{BarsConfig, Graph, Module, ModuleOptions, ModuleRef, Units};
 use glaze_bars::flyouts::notifications::Notification;
+use glaze_bars::flyouts::lights;
 use glaze_bars::flyouts::quick::{QuickLane, RadioKind};
 use glaze_bars::privacy::{InUse, Privacy};
 use glaze_bars::wake::Waker;
@@ -271,8 +272,8 @@ enum Ask {
     Gpu,
     Drives(Vec<char>),
     Switches,
-    /// By this many percent.
-    Brightness(i32),
+    /// All screens to this level ([`lights::linked`]).
+    Brightness(u32),
     /// The other way.
     Bluetooth,
     Dnd,
@@ -283,6 +284,8 @@ enum Answer {
     Gpu(Option<f64>),
     Drives(Vec<Drive>),
     Switches { brightness: Option<u32>, bluetooth: Option<bool>, dnd: Option<bool> },
+    /// One [`Ask::Brightness`] is done.
+    Brightness(Option<u32>),
     Weather(Option<Weather>),
     Spectrum(Vec<f32>),
     Limits(Vec<Account>),
@@ -314,6 +317,8 @@ pub struct Sources {
     keys_due: Option<Instant>,
     weather_due: Option<Instant>,
     timer_due: Option<Instant>,
+    /// The notches the screens haven't followed yet.
+    brightening: usize,
     limits_due: Option<Instant>,
 }
 
@@ -338,6 +343,7 @@ impl Sources {
             keys_due: None,
             weather_due: None,
             timer_due: None,
+            brightening: 0,
             limits_due: None,
         }
     }
@@ -447,7 +453,16 @@ impl Sources {
                     }
                     model.drives = drives;
                 }
+                Answer::Brightness(brightness) => {
+                    self.brightening = self.brightening.saturating_sub(1);
+                    // The level already shown is that of the last notch.
+                    if self.brightening == 0 && model.brightness != brightness {
+                        model.brightness = brightness;
+                        changed.insert(Topic::Quick);
+                    }
+                }
                 Answer::Switches { brightness, bluetooth, dnd } => {
+                    let brightness = if self.brightening == 0 { brightness } else { model.brightness };
                     if (model.brightness, model.bluetooth, model.dnd) != (brightness, bluetooth, dnd) {
                         changed.insert(Topic::Quick);
                     }
@@ -551,8 +566,11 @@ impl Sources {
 
     pub fn brighten(&mut self, by: i32, model: &mut Readings) {
         // Shown at once: a display can take a tenth of a second to answer.
-        model.brightness = model.brightness.map(|level| (level as i32 + by).clamp(0, 100) as u32);
-        self.ask(Ask::Brightness(by));
+        let Some(level) = model.brightness else { return };
+        let level = (level as i32 + by).clamp(0, 100) as u32;
+        model.brightness = Some(level);
+        self.brightening += 1;
+        self.ask(Ask::Brightness(level));
     }
 
     pub fn toggle_bluetooth(&mut self, model: &mut Readings) {
@@ -621,32 +639,35 @@ fn worker(tell: Sender<Answer>, waker: Waker) -> Sender<Ask> {
                 }
                 Ask::Drives(letters) => Answer::Drives(letters.into_iter().filter_map(drive).collect()),
                 Ask::Limits => Answer::Limits(limits::read()),
-                Ask::Switches | Ask::Brightness(_) | Ask::Bluetooth | Ask::Dnd => {
+                Ask::Brightness(level) => {
+                    let lane: &mut QuickLane = quick.get_or_insert_with(QuickLane::new);
+                    if let Err(error) = lane.set_brightness(level) {
+                        log::warn!("brightness from the bar: {error}");
+                    }
+                    Answer::Brightness(lights::level(&lane.lights.known()))
+                }
+                Ask::Switches | Ask::Bluetooth | Ask::Dnd => {
                     let lane: &mut QuickLane = quick.get_or_insert_with(QuickLane::new);
                     let before = lane.read();
                     let bluetooth = before.radios.iter().find(|r| r.kind == RadioKind::Bluetooth).map(|r| r.on);
-                    let mut now = (before.brightness, bluetooth, dnd::read());
+                    let brightness = lights::level(&before.lights);
+                    let mut now = (bluetooth, dnd::read());
                     let result = match ask {
-                        Ask::Brightness(by) => now.0.map_or(Ok(()), |level| {
-                            let level = (level as i32 + by).clamp(0, 100) as u32;
-                            now.0 = Some(level);
-                            lane.set_brightness(level)
-                        }),
                         Ask::Bluetooth => bluetooth.map_or(Ok(()), |on| {
-                            now.1 = Some(!on);
+                            now.0 = Some(!on);
                             lane.set_radio(RadioKind::Bluetooth, !on)
                         }),
-                        Ask::Dnd => now.2.map_or(Ok(()), |on| {
-                            now.2 = Some(!on);
+                        Ask::Dnd => now.1.map_or(Ok(()), |on| {
+                            now.1 = Some(!on);
                             Toggle::Dnd.set(!on)
                         }),
                         _ => Ok(()),
                     };
                     if let Err(error) = result {
                         log::warn!("a switch on the bar: {error}");
-                        now = (before.brightness, bluetooth, dnd::read());
+                        now = (bluetooth, dnd::read());
                     }
-                    Answer::Switches { brightness: now.0, bluetooth: now.1, dnd: now.2 }
+                    Answer::Switches { brightness, bluetooth: now.0, dnd: now.1 }
                 }
             };
             if tell.send(answer).is_err() {

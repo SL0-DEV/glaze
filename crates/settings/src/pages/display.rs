@@ -14,7 +14,7 @@ use glaze_app::{
     glaze_ui::icons::Icon,
     kit::AlertDialog,
 };
-use glaze_bars::flyouts::{quick::QuickLane, toggles::night_light};
+use glaze_bars::flyouts::{lights::Light, quick::QuickLane, toggles::night_light};
 use std::{
     cell::RefCell,
     sync::mpsc::{self, Sender},
@@ -137,7 +137,8 @@ pub struct State {
     /// More than one is plugged in, and how they work together.
     together: Option<usize>,
     chosen: usize,
-    brightness: Option<u32>,
+    /// The screens that let their brightness be changed.
+    lights: Vec<Light>,
     pub trial: Option<Trial>,
     /// Where the person put the screens on the board, until Windows is told.
     placed: Option<Vec<(i32, i32)>>,
@@ -468,11 +469,11 @@ pub fn load(app: &mut App) {
         },
     );
     // Asking the screen itself over its cable takes a moment, so it comes after.
-    app.read("brightness", || brightness(QuickLane::read).brightness, |app, level| app.state.display.brightness = level);
+    app.read("brightness", || brightness(|lane| lane.lights.read()), |app, lights| app.state.display.lights = lights);
 }
 
 /// On the worker only, where the connection stays.
-fn brightness<T>(work: impl FnOnce(&QuickLane) -> T) -> T {
+fn brightness<T>(work: impl FnOnce(&mut QuickLane) -> T) -> T {
     thread_local! {
         static LANE: RefCell<Option<QuickLane>> = const { RefCell::new(None) };
     }
@@ -586,6 +587,16 @@ fn screen(app: &App, one: &Screen) -> Option<ui::V> {
             attempt(app, move |layout| layout.clone().with_turn(path, to).set(SDC_APPLY));
         }
     }));
+    if let Some((at, light)) = app.state.display.lights.iter().enumerate().find(|(_, light)| light.device == one.device) {
+        let says = format!("{}%", light.level);
+        rows.push(ui::Row::new("Brightness").level(app, light.level as f32 / 100.0, 0.01, &says, move |app, share| {
+            let lights = &mut app.state.display.lights;
+            let Some(light) = lights.get_mut(at) else { return };
+            light.level = (share * 100.0).round() as u32;
+            let lights = lights.clone();
+            app.change("brightness", move || brightness(|lane| lane.lights.set(&lights)).map_err(Error::msg));
+        }));
+    }
     if let Some(on) = one.hdr {
         rows.push(ui::Row::new("HDR").detail("Brighter lights and deeper darks in films and games made for it.").switch(
             app,
@@ -636,20 +647,6 @@ pub fn view(app: &App) -> Vec<ui::V> {
         ));
     }
     parts.extend(screens.get(state.chosen).and_then(|one| screen(app, one)));
-    let light = state.brightness.map(|level| {
-        ui::Row::new("Brightness").icon(Icon::Brightness).level(
-            app,
-            level as f32 / 100.0,
-            0.01,
-            &format!("{level}%"),
-            |app, share| {
-                let level = (share * 100.0).round() as u32;
-                app.state.display.brightness = Some(level);
-                app.change("brightness", move || brightness(|lane| lane.set_brightness(level)).map_err(Error::msg));
-            },
-        )
-    });
-    parts.extend(ui::group("", light));
     parts.extend(ui::groups(app, GROUPS));
     parts.extend(ui::group(
         "",

@@ -259,6 +259,18 @@ pub static TOOLS: &[Tool] = &[
         })),
     },
     Tool {
+        name: "brightness",
+        title: "Brightness",
+        about: "How bright each screen is, in percent. `level` changes the brightest one and the others in step, or with `screen` only that one.",
+        program: Ctl,
+        effect: Changes,
+        first: "level",
+        input: || object(&[], json!({
+            "level": {"type": "integer", "minimum": 0, "maximum": 100},
+            "screen": text("A name from the answer"),
+        })),
+    },
+    Tool {
         name: "ai_limits",
         title: "AI limits",
         about: "How much of the person's Claude, Codex, Cursor and other AI plans is used, when each limit starts over, and whether it runs out sooner.",

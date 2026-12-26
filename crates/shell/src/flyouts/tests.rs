@@ -8,6 +8,7 @@ use glaze_bars::flyouts::clipboard::{Entry as ClipEntry, History as ClipHistory,
 use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::index::App;
 use glaze_bars::flyouts::language::Layout;
+use glaze_bars::flyouts::lights::Light;
 use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
 use glaze_bars::flyouts::quick::{PowerMode, RadioInfo, RadioKind};
@@ -342,6 +343,7 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         short: String::new(),
         region: String::new(),
     };
+    let light = |name: &str, level| Light { id: name.into(), device: String::new(), name: name.into(), level };
     let tray = |id: &str, name: &str| TrayItem {
         id: id.into(),
         name: name.into(),
@@ -386,8 +388,8 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         (
             "quick",
             Box::new(Quick::with_media(
-                quick,
-                Some(60),
+                quick.clone(),
+                vec![light("DELL U2720Q", 60)],
                 Some(Volume {
                     level: 0.4,
                     muted: false,
@@ -398,6 +400,15 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                 }),
                 song(),
                 Some("Speakers (Realtek Audio)"),
+            )),
+        ),
+        (
+            "quick-screens",
+            Box::new(Quick::with(
+                quick,
+                vec![light("DELL U2720Q", 80), light("LG ULTRAGEAR 27GP850-B 165 Hz", 45)],
+                Some(Volume { level: 0.4, muted: false }),
+                None,
             )),
         ),
         (
@@ -950,7 +961,7 @@ fn launcher_opening_uses_snappy_pop_rise_and_integer_aligned_bounds() {
 fn explicit_rounding_keeps_quick_tiles_round_and_chevrons_independently_clickable() {
     let mut ui = Ui::new().unwrap();
     let wifi = RadioInfo { kind: RadioKind::Wifi, name: "Wi-Fi".into(), on: true };
-    let quick = Quick::with(controls::State { radios: vec![wifi], ..Default::default() }, None, None, None);
+    let quick = Quick::with(controls::State { radios: vec![wifi], ..Default::default() }, vec![], None, None);
     let mut settings = glaze_config::Look::default();
     for corners in [None, Some(0.0), Some(8.0), Some(24.0)] {
         let mut look = Look::default();
@@ -1269,7 +1280,7 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
             "quick-desktop-minimal",
             Box::new(Quick::with(
                 controls::State::default(),
-                None,
+                vec![],
                 None,
                 None,
             )),

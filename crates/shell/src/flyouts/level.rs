@@ -246,7 +246,8 @@ impl Level {
         }
         // What the slider, its glyph and the wheel change.
         let playing = self.program.as_ref().and_then(|(_, program)| program.as_ref());
-        let (volume, change): (_, &dyn Fn(Option<f32>, Option<bool>, Option<f32>) -> Option<Volume>) =
+        type Change<'a> = &'a dyn Fn(Option<f32>, Option<bool>, Option<f32>) -> Option<Volume>;
+        let (volume, change): (_, Change) =
             match (&mut shown.what, &self.audio, playing) {
                 (What::Volume(volume), Some(audio), _) => (volume, &|set, mute, by| audio.change(set, mute, by)),
                 (What::Program(_, _, Some(volume)), _, Some(program)) => (volume, &|set, mute, by| program.change(set, mute, by)),

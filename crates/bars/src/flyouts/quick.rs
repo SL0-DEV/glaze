@@ -2,10 +2,8 @@
 //!
 //! - **Radios**: Wi-Fi and Bluetooth on/off through `Windows.Devices.Radios` (documented; the
 //!   user may be asked for consent, and policy may forbid it).
-//! - **Brightness**: the built-in panel through WMI (`WmiMonitorBrightness`,
-//!   `WmiMonitorBrightnessMethods.WmiSetBrightness`), external monitors through DDC/CI
-//!   (`GetMonitorBrightness` / `SetMonitorBrightness`). DDC/CI takes tens of milliseconds per
-//!   call, which is why this is a lane.
+//! - **Brightness**: every screen's ([`Lights`]). Asking a monitor over its cable takes tens of
+//!   milliseconds, which is why this is a lane.
 //! - **Power mode**: the Settings slider's overlay schemes (`PowerGetEffectiveOverlayScheme`,
 //!   `PowerSetActiveOverlayScheme` from powrprof.dll; not in the SDK headers).
 //! - **Battery saver** (read; Settings turns it on), **do not disturb** and **focus** (read:
@@ -15,22 +13,11 @@ use serde::{Deserialize, Serialize};
 use windows::Devices::Radios::{Radio, RadioKind as WinRadioKind, RadioState};
 use windows::UI::Notifications::{ToastNotificationManager, ToastNotificationMode};
 use windows::UI::Shell::FocusSessionManager;
-use windows::Win32::Devices::Display::{
-    DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
-    GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
-};
-use windows::Win32::Foundation::{LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::System::Wmi::{
-    IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE, WbemLocator,
-};
-use windows::core::{BOOL, BSTR, GUID, w};
+use windows::core::GUID;
+
+use super::lights::{self, Light, Lights};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,9 +94,8 @@ pub enum Dnd {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Quick {
     pub radios: Vec<RadioInfo>,
-    /// 0–100, the first display that has a control.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub brightness: Option<u32>,
+    /// The screens whose brightness can be changed.
+    pub lights: Vec<Light>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<PowerMode>,
     /// Battery saver, on machines with a battery.
@@ -123,7 +109,7 @@ pub struct Quick {
 
 /// The lane's state.
 pub struct QuickLane {
-    wmi: Option<IWbemServices>,
+    pub lights: Lights,
 }
 
 impl QuickLane {
@@ -131,10 +117,10 @@ impl QuickLane {
     pub fn new() -> Self {
         // SAFETY: COM for this thread, kept for its life.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        Self { wmi: connect_wmi() }
+        Self { lights: Lights::new() }
     }
 
-    pub fn read(&self) -> Quick {
+    pub fn read(&mut self) -> Quick {
         Quick {
             radios: radios()
                 .into_iter()
@@ -146,7 +132,7 @@ impl QuickLane {
                     })
                 })
                 .collect(),
-            brightness: self.wmi_brightness().or_else(ddc_brightness),
+            lights: self.lights.read(),
             power: power_mode(),
             saver: battery_saver(),
             dnd: ToastNotificationManager::GetDefault()
@@ -192,65 +178,10 @@ impl QuickLane {
         }
     }
 
-    pub fn set_brightness(&self, level: u32) -> Result<(), String> {
-        if self.wmi_set_brightness(level) || ddc_set_brightness(level) {
-            Ok(())
-        } else {
-            Err("no display with a brightness control".into())
-        }
-    }
-
-    fn wmi_brightness(&self) -> Option<u32> {
-        let wmi = self.wmi.as_ref()?;
-        let object = first(wmi, "SELECT CurrentBrightness FROM WmiMonitorBrightness")?;
-        let mut value = VARIANT::default();
-        // SAFETY: a COM call on a live object; `value` outlives it.
-        unsafe { object.Get(w!("CurrentBrightness"), 0, &mut value, None, None) }.ok()?;
-        variant_u32(&value)
-    }
-
-    /// `WmiMonitorBrightnessMethods.WmiSetBrightness(Timeout, Brightness)`.
-    fn wmi_set_brightness(&self, level: u32) -> bool {
-        let Some(wmi) = &self.wmi else { return false };
-        let set = || -> Option<()> {
-            let instance = first(wmi, "SELECT * FROM WmiMonitorBrightnessMethods")?;
-            let mut path = VARIANT::default();
-            // SAFETY: COM calls on live WMI objects; every out-pointer outlives its call.
-            unsafe {
-                instance.Get(w!("__PATH"), 0, &mut path, None, None).ok()?;
-                let path = BSTR::from(path.to_string());
-                let mut class = None;
-                wmi.GetObject(
-                    &BSTR::from("WmiMonitorBrightnessMethods"),
-                    WBEM_GENERIC_FLAG_TYPE(0),
-                    None,
-                    Some(&mut class),
-                    None,
-                )
-                .ok()?;
-                let mut inputs = None;
-                class?
-                    .GetMethod(w!("WmiSetBrightness"), 0, &mut inputs, std::ptr::null_mut())
-                    .ok()?;
-                let params = inputs?.SpawnInstance(0).ok()?;
-                params.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0).ok()?;
-                params
-                    .Put(w!("Brightness"), 0, &VARIANT::from(level as i32), 0)
-                    .ok()?;
-                wmi.ExecMethod(
-                    &path,
-                    &BSTR::from("WmiSetBrightness"),
-                    WBEM_GENERIC_FLAG_TYPE(0),
-                    None,
-                    &params,
-                    None,
-                    None,
-                )
-                .ok()?;
-            }
-            Some(())
-        };
-        set().is_some()
+    /// Moves every screen together ([`lights::linked`]).
+    pub fn set_brightness(&mut self, level: u32) -> Result<(), String> {
+        let now = self.lights.known();
+        self.lights.set(&lights::linked(&now, level))
     }
 }
 
@@ -259,123 +190,6 @@ fn radios() -> Vec<Radio> {
         .and_then(|op| op.join())
         .map(|list| list.into_iter().collect())
         .unwrap_or_default()
-}
-
-fn connect_wmi() -> Option<IWbemServices> {
-    // SAFETY: plain COM creation and a local connection.
-    unsafe {
-        let locator: IWbemLocator =
-            CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
-        locator
-            .ConnectServer(
-                &BSTR::from(r"root\WMI"),
-                &BSTR::new(),
-                &BSTR::new(),
-                &BSTR::new(),
-                0,
-                &BSTR::new(),
-                None,
-            )
-            .ok()
-    }
-}
-
-/// The first object a WQL query returns.
-fn first(wmi: &IWbemServices, query: &str) -> Option<IWbemClassObject> {
-    // SAFETY: COM calls on live WMI objects.
-    unsafe {
-        let results = wmi
-            .ExecQuery(
-                &BSTR::from("WQL"),
-                &BSTR::from(query),
-                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                None,
-            )
-            .ok()?;
-        let mut objects = [None];
-        let mut returned = 0;
-        results
-            .Next(WBEM_INFINITE, &mut objects, &mut returned)
-            .ok()
-            .ok()?;
-        objects[0].take()
-    }
-}
-
-fn variant_u32(value: &VARIANT) -> Option<u32> {
-    value.to_string().trim().parse().ok()
-}
-
-/// Every physical monitor that answers DDC/CI, with its brightness as a percent.
-fn with_physical_monitors<T>(
-    mut f: impl FnMut(&PHYSICAL_MONITOR, u32, u32, u32) -> Option<T>,
-) -> Vec<T> {
-    unsafe extern "system" fn collect(
-        monitor: HMONITOR,
-        _: HDC,
-        _: *mut RECT,
-        out: LPARAM,
-    ) -> BOOL {
-        // SAFETY: `out` is the Vec passed below, alive for the enumeration.
-        unsafe { (*(out.0 as *mut Vec<HMONITOR>)).push(monitor) };
-        true.into()
-    }
-    let mut monitors: Vec<HMONITOR> = Vec::new();
-    let mut out = Vec::new();
-    // SAFETY: the callback only runs during this call; physical monitor handles are destroyed
-    // after use.
-    unsafe {
-        let _ = EnumDisplayMonitors(
-            None,
-            None,
-            Some(collect),
-            LPARAM(&raw mut monitors as isize),
-        );
-        for monitor in monitors {
-            let mut count = 0;
-            if GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count).is_err() || count == 0 {
-                continue;
-            }
-            let mut physical = vec![PHYSICAL_MONITOR::default(); count as usize];
-            if GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).is_err() {
-                continue;
-            }
-            for one in &physical {
-                let (mut min, mut current, mut max) = (0, 0, 0);
-                if GetMonitorBrightness(one.hPhysicalMonitor, &mut min, &mut current, &mut max) != 0
-                    && max > min
-                    && let Some(value) = f(one, min, current, max)
-                {
-                    out.push(value);
-                }
-            }
-            let _ = DestroyPhysicalMonitors(&physical);
-        }
-    }
-    out
-}
-
-fn ddc_brightness() -> Option<u32> {
-    with_physical_monitors(|_, min, current, max| Some(percent(min, current, max)))
-        .into_iter()
-        .next()
-}
-
-fn ddc_set_brightness(level: u32) -> bool {
-    !with_physical_monitors(|monitor, min, _, max| {
-        let value = min + (max - min) * level.min(100) / 100;
-        // SAFETY: a live physical monitor handle, during the enumeration.
-        (unsafe { SetMonitorBrightness(monitor.hPhysicalMonitor, value) } != 0).then_some(())
-    })
-    .is_empty()
-}
-
-/// A DDC/CI value as a percent of its range.
-pub fn percent(min: u32, current: u32, max: u32) -> u32 {
-    if max <= min {
-        return 0;
-    }
-    (current.clamp(min, max) - min) * 100 / (max - min)
 }
 
 fn power_mode() -> Option<PowerMode> {
@@ -431,13 +245,5 @@ mod tests {
             Some(PowerMode::Balanced)
         );
         assert_eq!(PowerMode::from_overlay(GUID::from_u128(7)), None);
-    }
-
-    #[test]
-    fn ddc_values_become_percents() {
-        assert_eq!(percent(0, 50, 100), 50);
-        assert_eq!(percent(10, 10, 20), 0);
-        assert_eq!(percent(10, 25, 20), 100, "clamped");
-        assert_eq!(percent(5, 5, 5), 0, "no range");
     }
 }

@@ -118,14 +118,34 @@ unsafe extern "system" fn push_info(monitor: HMONITOR, _: HDC, _: *mut RECT, out
     true.into()
 }
 
-/// Each active display's GDI name (`\\.\DISPLAY1`) with its monitor's device
-/// path (`\\?\DISPLAY#GSM5B7F#...`). Windows hands out GDI numbers again after
-/// driver resets and some reboots; the device path stays with the monitor and
-/// the port it's plugged into. Empty when the display config can't be read.
+/// An active display and the monitor that shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Display {
+    /// Its GDI name (`\\.\DISPLAY1`).
+    pub device: String,
+    /// The monitor's device path (`\\?\DISPLAY#GSM5B7F#...`).
+    pub path: String,
+    /// What the monitor calls itself ("LG ULTRAGEAR"). A laptop's own seldom has a name.
+    pub name: Option<String>,
+    /// A laptop's own screen.
+    pub built_in: bool,
+}
+
+/// Each active display's GDI name with its monitor's device path. Windows hands
+/// out GDI numbers again after driver resets and some reboots; the device path
+/// stays with the monitor and the port it's plugged into. Empty when the display
+/// config can't be read.
 pub fn display_paths() -> Vec<(String, String)> {
+    displays().into_iter().map(|display| (display.device, display.path)).collect()
+}
+
+/// The active displays, the first monitor of each. Empty when the display config
+/// can't be read.
+pub fn displays() -> Vec<Display> {
     use windows::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME,
         DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
         QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
@@ -169,9 +189,11 @@ pub fn display_paths() -> Vec<(String, String)> {
             {
                 continue;
             }
-            let (name, device) = (text(&source.viewGdiDeviceName), text(&target.monitorDevicePath));
-            if !name.is_empty() && !device.is_empty() && !out.iter().any(|(n, _)| *n == name) {
-                out.push((name, device));
+            let (device, path) = (text(&source.viewGdiDeviceName), text(&target.monitorDevicePath));
+            if !device.is_empty() && !path.is_empty() && !out.iter().any(|d: &Display| d.device == device) {
+                let name = Some(text(&target.monitorFriendlyDeviceName)).filter(|name| !name.is_empty());
+                let built_in = target.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL;
+                out.push(Display { device, path, name, built_in });
             }
         }
         out

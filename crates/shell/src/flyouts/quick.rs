@@ -15,6 +15,7 @@ use glaze_bars::actions::PowerAction;
 use glaze_bars::audio::Volume;
 use glaze_bars::flyouts::bluetooth;
 use glaze_bars::flyouts::controls;
+use glaze_bars::flyouts::lights::{self, Light};
 use glaze_bars::flyouts::quick::{PowerMode, RadioKind};
 use glaze_bars::flyouts::toggles::Toggle;
 use glaze_bars::network::{self, Kind as Link, NetworkInfo};
@@ -51,6 +52,10 @@ const AIRPLANE: HitId = 24;
 const HOTSPOT: HitId = 25;
 const SCREENSHOT: HitId = 26;
 const PICK_COLOR: HitId = 27;
+/// Unfolds a slider for each screen.
+const EACH: HitId = 28;
+/// The brightness of one screen, by its place in `Quick::lights`.
+const LIGHTS: HitId = 40;
 
 /// Heights of a tile and a small switch, and the gap between everything, design px.
 const TILE: f32 = 56.0;
@@ -81,8 +86,10 @@ struct Small {
 pub struct Quick {
     /// What Windows reports (radios, power mode, the toggles), `None` until first read.
     live: Option<controls::State>,
-    /// The display's brightness, 0–100 (its own slower read: DDC/CI).
-    display: Option<u32>,
+    /// The screens' brightness (its own slower read: DDC/CI).
+    lights: Vec<Light>,
+    /// With several screens: a slider for each under the one for all.
+    each: bool,
     volume: Option<Volume>,
     /// The output that is playing.
     output: Option<String>,
@@ -95,7 +102,7 @@ pub struct Quick {
     left: Option<Duration>,
     player: Player,
     brightness_drag: bool,
-    brightness_writes: Latest<u32>,
+    brightness_writes: Latest<Vec<Light>>,
     brightness_read: Readback,
     volume_drag: bool,
     volume_dirty: bool,
@@ -116,7 +123,8 @@ const POLL: Duration = Duration::from_secs(5);
 #[derive(Clone, Default)]
 struct Last {
     live: Option<controls::State>,
-    display: Option<u32>,
+    lights: Vec<Light>,
+    each: bool,
     volume: Option<Volume>,
     output: Option<String>,
     connected: Vec<String>,
@@ -130,7 +138,8 @@ impl Drop for Quick {
     fn drop(&mut self) {
         LAST.set(Last {
             live: self.live.take(),
-            display: self.display,
+            lights: std::mem::take(&mut self.lights),
+            each: self.each,
             volume: self.volume,
             output: self.output.take(),
             connected: std::mem::take(&mut self.connected),
@@ -151,7 +160,8 @@ impl Quick {
         let last = LAST.with_borrow(Clone::clone);
         Self {
             live: last.live.or_else(controls::seen),
-            display: last.display,
+            lights: last.lights,
+            each: last.each,
             // The endpoint (COM activation, tens of ms cold) is opened once on screen.
             volume: last.volume,
             output: last.output,
@@ -177,18 +187,18 @@ impl Quick {
     #[cfg(test)]
     pub fn with(
         live: controls::State,
-        display: Option<u32>,
+        lights: Vec<Light>,
         volume: Option<Volume>,
         battery: Option<Battery>,
     ) -> Self {
-        Self::with_media(live, display, volume, battery, None, None)
+        Self::with_media(live, lights, volume, battery, None, None)
     }
 
     /// Shown with media and an output (tests).
     #[cfg(test)]
     pub fn with_media(
         live: controls::State,
-        display: Option<u32>,
+        lights: Vec<Light>,
         volume: Option<Volume>,
         battery: Option<Battery>,
         media: Option<super::player::Card>,
@@ -196,7 +206,8 @@ impl Quick {
     ) -> Self {
         Self {
             live: Some(live),
-            display,
+            each: lights.len() > 1,
+            lights,
             volume,
             output: output.map(Into::into),
             mixer_dirty: false,
@@ -411,6 +422,18 @@ impl Quick {
         f.hit(small.id, rect, role, small.name, enabled, small.on);
     }
 
+    /// The button beside the brightness of all screens, for that of each.
+    fn draw_fold(&self, f: &mut Frame, rect: Rect) {
+        let c = f.theme.color;
+        let radius = f.control_radius(rect.height());
+        f.fill(rect, radius, c.card);
+        f.wash(EACH, rect, radius, true);
+        f.icon(rect, if self.each { Icon::ChevronUp } else { Icon::ChevronDown }, 13.0, c.secondary);
+        f.focus_ring(EACH, rect, radius);
+        let says = if self.each { "All screens together" } else { "Each screen by itself" };
+        f.hit(EACH, rect, Role::Button, says, true, None);
+    }
+
     /// The battery at the left, what to do with the PC at the right.
     fn draw_footer(&self, f: &mut Frame, row: Rect) {
         let c = f.theme.color;
@@ -502,18 +525,29 @@ impl Panel for Quick {
             for (i, tile) in self.tiles().iter().enumerate() {
                 self.draw_tile(f, tile, layout::grid(tiles, 2, gap, height, i));
             }
-            if let Some(display) = self.display {
-                let value = display as f32 / 100.0;
-                let bar = column.next(f.px(LEVEL));
+            if let Some(all) = lights::level(&self.lights) {
+                let value = all as f32 / 100.0;
+                let mut bar = column.next(f.px(LEVEL));
+                if self.lights.len() > 1 {
+                    let (fold, rest) = bar.take_right(bar.height(), gap);
+                    self.draw_fold(f, fold);
+                    bar = rest;
+                }
                 let slider = (BRIGHTNESS, value, "Brightness", Icon::Brightness);
-                level(f, bar, slider, &percentage(value, false), None);
+                level(f, bar, slider, None, &percentage(value, false), None);
+                for (id, light) in (LIGHTS..).zip(self.lights.iter().filter(|_| self.each && self.lights.len() > 1)) {
+                    let value = light.level as f32 / 100.0;
+                    let bar = column.next(f.px(LEVEL));
+                    let slider = (id, value, &*light.name, Icon::Desktop);
+                    level(f, bar, slider, Some(&light.name), &percentage(value, false), None);
+                }
             }
             if let Some(volume) = self.volume {
                 let value = slider::level(volume);
                 let bar = column.next(f.px(LEVEL));
                 let slider = (VOLUME, value, "Volume", volume_icon(value, volume.muted));
                 let mute = if volume.muted { "Unmute" } else { "Mute" };
-                level(f, bar, slider, &percentage(value, volume.muted), Some((MUTE, mute)));
+                level(f, bar, slider, None, &percentage(value, volume.muted), Some((MUTE, mute)));
             }
             let small = self.small(f.theme.dark());
             let columns = match small.len() {
@@ -592,6 +626,10 @@ impl Panel for Quick {
                     .and_then(|a| a.change(None, Some(!muted), None));
                 Effect::Redraw
             }
+            EACH => {
+                self.each = !self.each;
+                Effect::Redraw
+            }
             _ if self.player.activate(id) => Effect::Redraw,
             _ => Effect::None,
         }
@@ -600,7 +638,8 @@ impl Panel for Quick {
     fn slider_current(&self, id: HitId) -> Option<f32> {
         match id {
             VOLUME => self.volume.map(slider::level),
-            BRIGHTNESS => self.display.map(|v| v as f32 / 100.0),
+            BRIGHTNESS => lights::level(&self.lights).map(|v| v as f32 / 100.0),
+            LIGHTS.. => self.lights.get((id - LIGHTS) as usize).map(|light| light.level as f32 / 100.0),
             _ => None,
         }
     }
@@ -612,17 +651,28 @@ impl Panel for Quick {
                 slider::master(cx.lanes, &mut self.volume, value, done);
                 Effect::Redraw
             }
-            BRIGHTNESS => {
+            BRIGHTNESS | LIGHTS.. => {
                 self.brightness_drag = !done;
                 let level = (value * 100.0).round() as u32;
                 self.brightness_read.request();
-                if self.display.replace(level) != Some(level)
-                    && let Some(latest) = self.brightness_writes.push(level)
-                {
-                    cx.lanes.quick(move |lane| match lane.set_brightness(latest()) {
-                        Ok(()) => Reply::Done,
-                        Err(e) => Reply::Failed(e),
-                    });
+                let mut lights = self.lights.clone();
+                if id == BRIGHTNESS {
+                    if lights::level(&lights) != Some(level) {
+                        lights = lights::linked(&lights, level);
+                    }
+                } else if let Some(light) = lights.get_mut((id - LIGHTS) as usize) {
+                    light.level = level;
+                }
+                if lights != self.lights {
+                    self.lights = lights;
+                    // All of them each time: the last value of one isn't lost when another
+                    // follows quickly.
+                    if let Some(latest) = self.brightness_writes.push(self.lights.clone()) {
+                        cx.lanes.quick(move |lane| match lane.lights.set(&latest()) {
+                            Ok(()) => Reply::Done,
+                            Err(e) => Reply::Failed(e),
+                        });
+                    }
                 }
                 Effect::Redraw
             }
@@ -636,8 +686,8 @@ impl Panel for Quick {
                 if !self.brightness_read.accept(*ticket) {
                     return false;
                 }
-                let changed = self.display != state.brightness;
-                self.display = state.brightness;
+                let changed = self.lights != state.lights;
+                self.lights.clone_from(&state.lights);
                 changed
             }
             Reply::QuickControl(live, error) => {

@@ -216,12 +216,14 @@ pub fn percentage(level: f32, muted: bool) -> String {
 }
 
 /// Control Center's slider: a bar as thick as `rect`, its icon on the fill and what it stands at
-/// (`says`) at the right (`slider`: id, value 0..=1, accessible name, icon). With `button`, a
-/// press on the icon is that button's (id, accessible label).
+/// (`says`) at the right (`slider`: id, value 0..=1, accessible name, icon). With `title`, its
+/// name stands beside the icon. With `button`, a press on the icon is that button's (id,
+/// accessible label).
 pub fn level(
     f: &mut Frame,
     rect: Rect,
     slider: (HitId, f32, &str, Icon),
+    title: Option<&str>,
     says: &str,
     button: Option<(HitId, &str)>,
 ) {
@@ -239,13 +241,19 @@ pub fn level(
     };
     let filled = Rect { right: rect.left + cap + (rect.width() - cap) * value, ..rect };
     f.fill(filled, radius, fill);
-    // Where the fill's edge runs through the text, each side keeps its own ink.
     let style = f.font(TextRole::Footnote);
-    let (w, h) = f.text.measure(says, &style);
-    let text = Rect { right: rect.right - f.px(12.0), ..rect }.place(w, h, Align::End, Align::Center);
+    let inner = Rect { left: rect.left + cap, right: rect.right - f.px(12.0), ..rect };
+    let (width, height) = f.text.measure(says, &style);
+    let mut texts = vec![(inner.place(width, height, Align::End, Align::Center), says.into())];
+    if let Some(title) = title {
+        let title = f.text.fit(title, &style, (inner.width() - width - f.px(10.0)).max(0.0));
+        let (width, height) = f.text.measure(&title, &style);
+        texts.push((inner.place(width, height, Align::Start, Align::Center), title));
+    }
+    // Where the fill's edge runs through a text, each side keeps its own ink.
     for (part, color) in [(filled, ink), (Rect { left: filled.right, ..rect }, c.secondary)] {
-        if part.intersects(&text) {
-            let text = Op::Text { rect: text, text: says.into(), style: style.clone(), color };
+        for (at, text) in texts.iter().filter(|(at, _)| part.intersects(at)) {
+            let text = Op::Text { rect: *at, text: text.clone(), style: style.clone(), color };
             f.push(Op::Clipped { rect: part, ops: vec![text].into() });
         }
     }

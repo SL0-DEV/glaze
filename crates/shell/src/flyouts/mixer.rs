@@ -211,7 +211,7 @@ impl Panel for Mixer {
                 let says = percentage(level, volume.muted);
                 let mute = if volume.muted { "Unmute" } else { "Mute" };
                 let icon = volume_icon(level, volume.muted);
-                kit::level(f, bar, (MASTER, level, "Volume", icon), &says, Some((MUTE, mute)));
+                kit::level(f, bar, (MASTER, level, "Volume", icon), None, &says, Some((MUTE, mute)));
             }
 
             match &self.state {

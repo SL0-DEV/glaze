@@ -323,6 +323,7 @@ impl Desk {
                 Ok(on_shelf(&shelf))
             }
             "sound" => sound(&read(tool, input)?),
+            "brightness" => brightness(&read(tool, input)?),
             "open" => open(&read(tool, input)?),
             "windows" => {
                 let Nothing {} = read(tool, input)?;
@@ -515,6 +516,32 @@ fn sound(ask: &Sound) -> Result<Value> {
         "outputs": state.devices.iter().map(|d| json!({"name": d.name, "used": d.default})).collect::<Vec<_>>(),
         "programs": state.sessions.iter().map(|s| json!({"name": s.name, "level": percent(s.level), "muted": s.muted, "plays": s.active})).collect::<Vec<_>>(),
     }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Brightness {
+    level: Option<u32>,
+    screen: Option<String>,
+}
+
+/// Changes what is asked for, and says how bright each screen is then.
+fn brightness(ask: &Brightness) -> Result<Value> {
+    use glaze_bars::flyouts::{lights::linked, quick::QuickLane};
+    let mut lane = QuickLane::new();
+    let mut lights = lane.lights.read();
+    if let Some(level) = ask.level.map(|level| level.min(100)) {
+        match &ask.screen {
+            Some(name) => {
+                let names = lights.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
+                let own = lights.iter_mut().find(|l| l.name.to_lowercase() == name.to_lowercase());
+                own.with_context(|| format!("There is no screen {name:?} to change, only {names}."))?.level = level;
+            }
+            None => lights = linked(&lights, level),
+        }
+        lane.lights.set(&lights).map_err(|e| anyhow!(e))?;
+    }
+    Ok(json!({"screens": lights.iter().map(|l| json!({"name": l.name, "level": l.level})).collect::<Vec<_>>()}))
 }
 
 fn on_shelf(shelf: &Shelf) -> Value {
