@@ -85,10 +85,13 @@ it ends (`logon\state`), and starts core and the startup programs (`startup.rs`)
   reserve at the screen's edges.
 - `store_apps.rs`, `bands.rs`: Windows' immersive shell, without which Store apps don't start, and with which
   snapping, virtual desktops and the volume keys' helper come. Undocumented: it may stop working with an
-  update of Windows, and then the rules above apply.
+  update of Windows, and then the rules above apply. Windows sizes these apps' windows with a hidden frame it
+  makes in this process, and leaves maximized ones to the shell when a screen's free part changes;
+  `store_apps::fit_maximized` does that.
 
 A Store-app host that doesn't say it was tested with Windows 11 gets an older variant of it that crashes with the first
 virtual desktop; the `maxversiontested` entry in the manifest is there for that.
 
 New notifications: Windows keeps the list but shows none, and its change event needs a package. `arrivals.rs`
-waits for the signal behind Windows' own count of them instead.
+looks twice a second whether Windows wrote to the file it keeps them in, by its size and time (40 µs), and
+then reads the list. Windows' own signals (WNF) say nothing of the second message of an app.

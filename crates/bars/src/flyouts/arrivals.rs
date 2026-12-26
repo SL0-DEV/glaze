@@ -1,16 +1,17 @@
 //! Tells of each notification as it arrives, where Windows itself shows none (it needs Explorer
 //! for that, docs/no-explorer.md). Windows' list has them all the same, but its change event
-//! wants package identity (see `notifications`). So this waits for the signal behind Windows' own
-//! count of them, a WNF state, and then reads the list; without the signal, every few seconds.
+//! wants package identity (see `notifications`), and its undocumented signals (WNF) are silent for
+//! the second one of an app. So this looks at the file Windows writes each of them to: at its size
+//! and time, never into it.
 
 use std::collections::HashSet;
-use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::core::{s, w};
+use windows::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use super::notifications::{Notification, NotificationList, NotificationsLane};
 use super::toast;
@@ -18,19 +19,14 @@ use super::toggles::dnd;
 use crate::flyouts::Done;
 use crate::wake::{Msg, Waker};
 
-/// `WNF_SHEL_NOTIFICATIONS`: how many there are, published with every change.
-const COUNT: u64 = 0x0D83_063E_A3BC_1035;
+/// Between two looks at the file, which take some 40 µs each.
+const LOOK: Duration = Duration::from_millis(500);
+/// Between two of the whole list, where there is no such file.
 const POLL: Duration = Duration::from_secs(3);
 /// An app often sends a few at once.
 const SETTLE: Duration = Duration::from_millis(40);
 
-type Changed = unsafe extern "system" fn(u64, u32, *const c_void, *const Sender<Wake>, *const c_void, u32) -> i32;
-type Subscribe =
-    unsafe extern "system" fn(*mut *mut c_void, u64, u32, Changed, *const Sender<Wake>, *const c_void, u32, u32) -> i32;
-type Unsubscribe = unsafe extern "system" fn(*mut c_void) -> i32;
-
 enum Wake {
-    Changed,
     Dismiss(u32),
     Stop,
 }
@@ -43,31 +39,24 @@ impl Arrivals {
     /// those that come while do not disturb is on.
     pub fn watch(waker: Waker, icons: PathBuf) -> std::io::Result<Self> {
         let (wake, woken) = mpsc::channel();
-        let changed = wake.clone();
         std::thread::Builder::new().name("arrivals".into()).spawn(move || {
             let mut lane = NotificationsLane::new(icons);
+            let mut book = Book::windows();
             let mut seen = Seen::default();
+            book.changed();
             seen.new_in(lane.list());
-            let signal = Signal::subscribe(changed);
             loop {
-                let wait = if signal.is_some() { Duration::MAX } else { POLL };
-                let first = match woken.recv_timeout(wait) {
-                    Ok(wake) => Some(wake),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                };
-                if matches!(first, Some(Wake::Changed)) {
-                    std::thread::sleep(SETTLE);
-                }
-                for wake in first.into_iter().chain(woken.try_iter()) {
-                    match wake {
-                        Wake::Changed => {}
-                        Wake::Dismiss(id) => {
-                            let _ = lane.dismiss(id).inspect_err(|e| log::warn!("notification {id}: {e}"));
-                        }
-                        Wake::Stop => return,
+                match woken.recv_timeout(if book.state.is_some() { LOOK } else { POLL }) {
+                    Ok(Wake::Dismiss(id)) => {
+                        let _ = lane.dismiss(id).inspect_err(|e| log::warn!("notification {id}: {e}"));
                     }
+                    Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
+                if !book.changed() {
+                    continue;
+                }
+                std::thread::sleep(SETTLE);
                 let mut new = seen.new_in(lane.list());
                 if !new.is_empty() && dnd::read() != Some(true) {
                     new.iter_mut().for_each(|note| note.offer = toast::offer(note.id));
@@ -90,6 +79,31 @@ impl Drop for Arrivals {
     }
 }
 
+/// Where Windows writes them down: a database, and the log its changes go to first.
+struct Book {
+    files: [PathBuf; 2],
+    /// Size and time of the last write.
+    state: Option<(u64, u64)>,
+}
+
+impl Book {
+    fn windows() -> Self {
+        let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Microsoft/Windows/Notifications");
+        Self { files: ["wpndatabase.db-wal", "wpndatabase.db"].map(|name| folder.join(name)), state: None }
+    }
+
+    /// Whether something was written since the last call. Without a file nobody knows: always.
+    fn changed(&mut self) -> bool {
+        // Opened, as a folder's own list has old numbers of a file that is in use.
+        let state = |file: &PathBuf| {
+            let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).open(file).ok()?.metadata().ok()?;
+            Some((file.file_size(), file.last_write_time()))
+        };
+        let now = self.files.iter().find_map(state);
+        std::mem::replace(&mut self.state, now) != now || now.is_none()
+    }
+}
+
 #[derive(Default)]
 struct Seen(HashSet<(u32, u64)>);
 
@@ -106,55 +120,6 @@ impl Seen {
         let before = std::mem::replace(&mut self.0, now);
         list.into_iter().filter(|n| !before.contains(&(n.id, n.at))).rev().collect()
     }
-}
-
-/// The subscription, and what it calls back with.
-struct Signal {
-    handle: *mut c_void,
-    unsubscribe: Unsubscribe,
-    _to: Box<Sender<Wake>>,
-}
-
-impl Signal {
-    fn subscribe(to: Sender<Wake>) -> Option<Self> {
-        let to = Box::new(to);
-        // SAFETY: ntdll's own functions, with the signatures every caller in Windows uses. The
-        // box outlives the subscription, which ends (and waits for running calls) in `drop`.
-        unsafe {
-            let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
-            let subscribe: Subscribe =
-                std::mem::transmute(GetProcAddress(ntdll, s!("RtlSubscribeWnfStateChangeNotification"))?);
-            let unsubscribe: Unsubscribe =
-                std::mem::transmute(GetProcAddress(ntdll, s!("RtlUnsubscribeWnfNotificationWaitForCompletion"))?);
-            let mut handle = std::ptr::null_mut();
-            let status = subscribe(&mut handle, COUNT, 0, changed, &raw const *to, std::ptr::null(), 0, 0);
-            if status < 0 {
-                log::info!("new notifications: no signal ({status:#x}); looking every {POLL:?}");
-                return None;
-            }
-            Some(Self { handle, unsubscribe, _to: to })
-        }
-    }
-}
-
-impl Drop for Signal {
-    fn drop(&mut self) {
-        // SAFETY: the subscription made above, ended once.
-        unsafe { (self.unsubscribe)(self.handle) };
-    }
-}
-
-unsafe extern "system" fn changed(
-    _: u64,
-    _: u32,
-    _: *const c_void,
-    to: *const Sender<Wake>,
-    _: *const c_void,
-    _: u32,
-) -> i32 {
-    // SAFETY: the sender `subscribe` was given, alive until the subscription ends.
-    let _ = unsafe { &*to }.send(Wake::Changed);
-    0
 }
 
 #[cfg(test)]
@@ -187,12 +152,20 @@ mod tests {
         assert_eq!(seen.new_in(list(vec![note(4, 50)])), [note(4, 50)], "the same id with something new");
     }
 
-    /// Windows' own signal, on this PC; nothing is shown or changed.
     #[test]
-    fn windows_has_the_signal() {
-        let (tx, rx) = mpsc::channel();
-        let signal = Signal::subscribe(tx).expect("subscribed");
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Wake::Changed)), "the current state comes at once");
-        drop(signal);
+    fn a_write_is_noticed_while_the_file_is_in_use() {
+        use std::io::Write;
+        let folder = std::env::temp_dir().join(format!("glaze-arrivals-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut book = Book { files: ["log", "book"].map(|name| folder.join(name)), state: None };
+        assert!(book.changed() && book.changed(), "nothing to go by");
+        std::fs::write(&book.files[1], "one").unwrap();
+        assert!(book.changed() && !book.changed());
+        let mut log = std::fs::File::create(&book.files[0]).unwrap();
+        assert!(book.changed() && !book.changed());
+        log.write_all(b"two").unwrap();
+        assert!(book.changed() && !book.changed());
+        drop(log);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }
