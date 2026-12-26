@@ -215,7 +215,7 @@ impl Folder {
             self.pictures.insert(path.clone(), None);
             cx.lanes.pictures(move || {
                 let picture = wanted.load(Ordering::Relaxed).then(|| super::launcher::preview(&path.to_string_lossy(), side, icon)).flatten();
-                Reply::FolderPicture(path, picture)
+                Reply::FilePicture(path, picture)
             });
         }
         true
@@ -247,12 +247,7 @@ impl Folder {
 
     fn picture(&self, f: &mut Frame, rect: Rect, thing: &Thing, glyph: f32) {
         match self.pictures.get(&thing.path).cloned().flatten() {
-            Some(image) => {
-                let (w, h) = (image.width as f32, image.height as f32);
-                let fit = (rect.width() / w).min(rect.height() / h).min(1.0);
-                let rect = rect.place((w * fit).round(), (h * fit).round(), Align::Center, Align::Center);
-                f.push(Op::Image { rect, image, opacity: 1.0, source: None });
-            }
+            Some(image) => whole(f, rect, image),
             None => f.icon(rect, if thing.folder { Icon::Folder } else { Icon::File }, glyph, f.theme.color.tertiary),
         }
     }
@@ -295,6 +290,14 @@ impl Folder {
         f.focus_ring(id, rect, radius);
         f.hit(id, rect, Role::Button, &name, true, None);
     }
+}
+
+/// All of a file's picture, in the middle of `rect` and never larger than it is.
+pub(super) fn whole(f: &mut Frame, rect: Rect, image: Arc<Image>) {
+    let (w, h) = (image.width as f32, image.height as f32);
+    let fit = (rect.width() / w).min(rect.height() / h).min(1.0);
+    let rect = rect.place((w * fit).round(), (h * fit).round(), Align::Center, Align::Center);
+    f.push(Op::Image { rect, image, opacity: 1.0, source: None });
 }
 
 impl Panel for Folder {
@@ -427,7 +430,7 @@ impl Panel for Folder {
     fn reply(&mut self, reply: &Reply, cx: &mut Cx) -> bool {
         match reply {
             Reply::Folder(path, found) if *path == self.path => self.take(found.clone(), cx),
-            Reply::FolderPicture(path, picture) if picture.is_some() => {
+            Reply::FilePicture(path, picture) if picture.is_some() => {
                 self.pictures.insert(path.clone(), picture.clone()).is_some()
             }
             Reply::Failed(why) => {

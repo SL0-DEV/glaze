@@ -233,6 +233,8 @@ pub struct Launcher {
     scroll: Scroll,
     /// Icon files of the rows on screen and a few around them.
     icons: HashMap<String, Option<Arc<Image>>>,
+    /// The files that were on screen as Windows shows them, once it did.
+    files_seen: HashMap<PathBuf, Option<Arc<Image>>>,
     /// The emoji around those on screen that are drawn; `None` where nothing draws them ahead.
     faces: Option<HashMap<&'static str, Arc<Image>>>,
     /// A row of them is being drawn.
@@ -299,6 +301,7 @@ impl Launcher {
             chosen: 0,
             scroll: Scroll::default(),
             icons: HashMap::new(),
+            files_seen: HashMap::new(),
             faces: None,
             drawing: false,
             details: None,
@@ -660,6 +663,7 @@ impl Launcher {
     fn search_files(&mut self, cx: &mut Cx) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.files = None;
+        self.files_seen.retain(|_, picture| picture.is_some());
         self.inside.clear();
         self.searched = true;
         self.index_again = None;
@@ -719,7 +723,32 @@ impl Launcher {
         let range = self.list.on_screen(view::list_width(self.width, self.pane()) * cx.scale, cx.scale, self.scroll.offset(Instant::now()));
         let paths: Vec<_> = self.list.items[range].iter().filter_map(|item| item.picture()).map(str::to_owned).collect();
         self.icons = paths.into_iter().map(|path| (path.clone(), cx.image(Some(&path)))).collect();
+        self.picture_files(cx);
         self.draw_emoji(cx);
+    }
+
+    /// Asks how Windows shows the files on screen.
+    fn picture_files(&mut self, cx: &mut Cx) {
+        if self.files_seen.len() > 256 {
+            self.files_seen.clear();
+        }
+        let range = self.list.on_screen(view::list_width(self.width, self.pane()) * cx.scale, cx.scale, self.scroll.offset(Instant::now()));
+        let side = (view::ART * cx.scale).round() as u32;
+        let generation = self.generation.load(Ordering::Relaxed);
+        for item in &self.list.items[range] {
+            let Some(path) = item.unseen().map(PathBuf::from) else { continue };
+            if self.files_seen.contains_key(&path) {
+                continue;
+            }
+            self.files_seen.insert(path.clone(), None);
+            let latest = self.generation.clone();
+            cx.lanes.pictures(move || {
+                // Something else was typed: those are asked for again if they are still there.
+                let wanted = latest.load(Ordering::Relaxed) == generation;
+                let picture = wanted.then(|| preview(&path.to_string_lossy(), side, side)).flatten();
+                Reply::FilePicture(path, picture)
+            });
+        }
     }
 
     /// Has the emoji on screen and around it drawn, a row at a time.
@@ -1442,6 +1471,10 @@ impl Panel for Launcher {
                     return false;
                 }
                 self.inside = met.iter().map(|met| Rc::new(item::inside(met))).collect();
+            }
+            Reply::FilePicture(path, picture) => {
+                let shown = self.files_seen.get_mut(path).filter(|_| picture.is_some());
+                return shown.map(|shown| shown.clone_from(picture)).is_some();
             }
             Reply::Files(files) => {
                 self.recent_files = files.iter().map(|f| Rc::new(item::recent(f))).collect();

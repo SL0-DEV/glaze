@@ -244,7 +244,8 @@ pub enum Reply {
     },
     /// What is in a folder; `None`: the same as before.
     Folder(PathBuf, Result<Option<folder::Found>, String>),
-    FolderPicture(PathBuf, Option<Arc<Image>>),
+    /// A file as Windows shows it: what is in it, or its icon.
+    FilePicture(PathBuf, Option<Arc<Image>>),
     /// Batteries that run low, each said once.
     Low(Vec<batteries::Low>),
     NotificationIcons(Vec<(String, Option<String>)>),

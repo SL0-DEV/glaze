@@ -3,6 +3,7 @@
 //! Lengths here are design px unless a function takes the scale `s`.
 
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ use super::actions::Action;
 use super::details::Details;
 use super::item::{Art, Item, Run};
 use super::{ACTION, ACTIONS, APART, BESIDE, CANCEL, CLEAR, HOLD, LEAVE, Launcher, Over, POWER, PRIMARY, Prompt, SETTINGS, SURE, Scope, TAB};
-use crate::flyouts::LIST;
+use crate::flyouts::{LIST, folder};
 use crate::flyouts::kit::{Kit, header_button};
 
 /// The search text's size (Spotlight's large field).
@@ -34,7 +35,7 @@ const TABS: f32 = 26.0;
 const FOOTER: f32 = 32.0;
 const HEADER: f32 = 26.0;
 /// A row's icon.
-const ART: f32 = 26.0;
+pub const ART: f32 = 26.0;
 
 /// The field's row, and in it the rectangle of its text, at scale `s`.
 pub fn field_rects(s: f32, width: f32) -> (Rect, Rect) {
@@ -512,8 +513,12 @@ impl Launcher {
             f.fill(at, radius, c.fill);
             f.icon(at, icon, (side / f.s * 0.58).round(), c.label);
         };
+        let seen = item.unseen().and_then(|path| self.files_seen.get(Path::new(path))?.clone());
         match &item.art {
-            Art::Icon(icon) => glyph(f, *icon),
+            Art::Icon(icon) => match seen {
+                Some(image) => folder::whole(f, at, image),
+                None => glyph(f, *icon),
+            },
             Art::Picture(path) => match path.as_ref().and_then(|p| self.icons.get(p)).and_then(Option::as_ref) {
                 Some(image) => f.push(Op::Image { rect: at, image: image.clone(), opacity: 1.0, source: None }),
                 None if matches!(item.run, Run::File { .. }) => glyph(f, Icon::File),

@@ -163,6 +163,14 @@ impl Item {
         }
     }
 
+    /// The path of a file that has only a glyph so far. Folders keep theirs.
+    pub fn unseen(&self) -> Option<&str> {
+        match (&self.run, &self.art) {
+            (Run::File { path, directory: false }, Art::Icon(_)) => Some(path),
+            _ => None,
+        }
+    }
+
     /// The path, address or text behind it, for copying.
     pub fn text(&self) -> Option<String> {
         match &self.run {
