@@ -2092,8 +2092,14 @@ impl App {
             return Ok(());
         };
         self.asked.clear();
-        if let (Operation::Return(items), Some(here)) = (&operation, &self.location) {
-            let back = items.iter().map(|(_, was)| was).filter(|was| shell::same_parent(was, &here.path));
+        // What comes back here is selected.
+        let back = match &operation {
+            Operation::Return(items) => items.iter().map(|(_, was)| was).collect(),
+            Operation::Restore(trash::Which::Undo { paths, .. }) => paths.iter().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(here) = &self.location {
+            let back = back.into_iter().filter(|was| shell::same_parent(was, &here.path));
             self.asked.extend(back.enumerate().map(|(i, was)| (was.clone(), i > 0)));
         }
         let redo = std::mem::take(&mut self.redo);
@@ -4386,7 +4392,8 @@ pub(super) mod tests {
     fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done(app) {
-            assert!(Instant::now() < end, "Files did not answer in time");
+            let shows = || app.shown.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>();
+            assert!(Instant::now() < end, "no answer in time: {} {:?} {:?}", app.status, shows(), app.selected_paths());
             std::thread::sleep(Duration::from_millis(5));
             app.replies().unwrap();
         }
