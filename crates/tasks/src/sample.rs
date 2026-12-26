@@ -464,7 +464,7 @@ impl Sampler {
             );
             // SAFETY: aligned record in the kernel snapshot. The name is owned by that same buffer.
             let e = unsafe { &*self.buf.as_ptr().add(offset / 8).cast::<Entry>() };
-            // Windows SDK leaves CreateTime, UserTime, KernelTime and I/O fields reserved.
+            // Windows SDK leaves WorkingSetPrivateSize, CreateTime, UserTime, KernelTime and I/O fields reserved.
             let time = |i: usize| u64::from_ne_bytes(e.Reserved1[i..i + 8].try_into().unwrap());
             let id = Id(e.UniqueProcessId.0 as u32, time(24));
             if id.0 != 0 {
@@ -476,8 +476,14 @@ impl Sampler {
                 });
                 let ticks = time(32) + time(40);
                 let (read, written) = (e.Reserved7[3] as u64, e.Reserved7[4] as u64);
+                // Its own memory, as Windows' Task Manager counts it: what it shares would count
+                // again for every program that has it. Where Windows doesn't say, all it holds.
+                let own = match time(0) {
+                    0 => e.WorkingSetSize as u64,
+                    own => own,
+                };
                 let mut usage = Usage {
-                    memory: e.WorkingSetSize as u64,
+                    memory: own,
                     ..Default::default()
                 };
                 if let Some(p) = prior.filter(|_| delta > 0 && seconds > 0.) {

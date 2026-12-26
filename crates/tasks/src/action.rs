@@ -127,7 +127,7 @@ pub fn perform(t: &Task, action: Action) -> Result<String> {
     if matches!(action, Copy) {
         use glaze_app::glaze_ui::el::{Clipboard, SystemClipboard};
         SystemClipboard.set(&format!(
-            "{}  PID {}\r\n{}\r\n{}\r\n{}\r\n{} threads, {} handles, {} resident, {} private",
+            "{}  PID {}\r\n{}\r\n{}\r\n{}\r\n{} threads, {} handles, {} memory, {} committed",
             info.name,
             t.id.0,
             info.user,

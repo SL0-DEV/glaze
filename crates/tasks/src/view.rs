@@ -1170,7 +1170,7 @@ fn inspector(m: &App, r: &Row) -> View {
                 t.info.name.clone(),
                 format!("PID {}", t.id.0),
                 t.info.user.to_string(),
-                format!("{} private", size(t.private)),
+                format!("{} committed", size(t.private)),
                 place.to_string(),
             ]
             .into_iter()

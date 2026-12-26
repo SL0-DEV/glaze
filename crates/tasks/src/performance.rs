@@ -1565,8 +1565,8 @@ pub fn glaze(m: &App) -> El<App> {
         row()
             .gap(20.)
             .child(chart("Glaze CPU", format!("{:.2}%", v.cpu), DeviceColor::Cpu, 2.0))
-            .child(chart("Resident", size(v.resident), DeviceColor::Memory, 1024.0))
-            .child(big_metric("Private", size(v.private))),
+            .child(chart("Memory", size(v.resident), DeviceColor::Memory, 1024.0))
+            .child(big_metric("Committed", size(v.private))),
     );
     let label = if let Some(r) = &m.measurement {
         format!("Measuring · {} s", 10usize.saturating_sub(r.readings.len()))
@@ -1614,7 +1614,7 @@ pub fn glaze(m: &App) -> El<App> {
     for (i, r) in m.reports.iter().enumerate() {
         panel = panel.child(
             text(format!(
-                "{}    PC {:.2}%    Glaze {:.2}%    {} resident    {} private    {} hosts {:.2}%",
+                "{}    PC {:.2}%    Glaze {:.2}%    {} memory    {} committed    {} hosts {:.2}%",
                 ["First", "Next"][i],
                 r.pc,
                 r.cpu,
@@ -1631,7 +1631,7 @@ pub fn glaze(m: &App) -> El<App> {
         let sign = if b.private >= a.private { "+" } else { "−" };
         panel = panel.child(
             text(format!(
-                "Change    Glaze {:+.2} pp    Private {sign}{}    Services {:+.2} pp",
+                "Change    Glaze {:+.2} pp    Committed {sign}{}    Services {:+.2} pp",
                 b.cpu - a.cpu,
                 size(b.private.abs_diff(a.private)),
                 b.service - a.service

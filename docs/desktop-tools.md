@@ -122,8 +122,8 @@ What Glaze records in between are numbers for the processor, memory, disks, netw
 
 ### What Glaze uses
 
-1. On the **Glaze** page, choose **Measure 10 s** with a steady workload. The measurement counts Task Manager itself. Resident memory includes shared pages, and private memory includes what's paged out. The service measurement counts each readable shared host once, and can't attribute cost to one service inside it.
-2. Change one thing, then measure again to see the difference in private memory and CPU. Repeat before drawing conclusions.
+1. On the **Glaze** page, choose **Measure 10 s** with a steady workload. The measurement counts Task Manager itself. Memory is what each process has for itself, without shared pages, and committed memory includes what's paged out. The service measurement counts each readable shared host once, and can't attribute cost to one service inside it.
+2. Change one thing, then measure again to see the difference in committed memory and CPU. Repeat before drawing conclusions.
 3. **Review efficiency** proposes a 24 FPS cap, pauses on battery, during games and in full screen, and the efficient power mode. Undo it there, or through the [CLI history](agent-control.md), as long as the values still match.
 4. **Reduce indexing** reviews one folder and up to 2,048 files directly in it, then sets the Windows [not-content-indexed attribute](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesw) on them. Their contents may disappear from Windows Search, so use it for generated files. Subfolders, existing exclusions, links and system files are skipped, and the service itself is left alone.
 5. **Restore indexing** reads the journal in `%LOCALAPPDATA%\glaze\performance\indexing.json` and restores only files that are still the same ones in the same place. Restore before you move the folder or uninstall. After a failed write the journal stays for another try.
