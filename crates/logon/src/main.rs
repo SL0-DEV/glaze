@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
 use windows::Win32::System::Threading::{
     EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
@@ -76,11 +78,30 @@ fn host(store_apps: bool) -> Result<()> {
             let _ = CloseHandle(ready);
         }
     }
+    std::thread::spawn(give_back);
     let _ = icons.join();
     // An ordinary end can hang in what Windows' parts leave behind.
     // SAFETY: this process.
     let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
     Ok(())
+}
+
+/// Gives back the memory that only the start needed: the shell's own parts and the graphics driver
+/// they load fill many times what the desktop uses afterwards. Every hour once more, for what Task
+/// View or a new screen took since; what is needed again comes back by itself.
+fn give_back() {
+    let mut wait = Duration::from_secs(3 * 60);
+    loop {
+        std::thread::sleep(wait);
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: version 1, no flags.
+        let how = [1u32, 0];
+        // SAFETY: documented requests for this process alone; the struct is a local of the size given.
+        unsafe {
+            let _ = HeapSetInformation(None, HeapOptimizeResources, Some((&raw const how).cast()), size_of_val(&how));
+            let _ = EmptyWorkingSet(GetCurrentProcess());
+        }
+        wait = Duration::from_secs(60 * 60);
+    }
 }
 
 /// Runs a part of Windows on a thread of its own; the desktop goes on without one that fails.
