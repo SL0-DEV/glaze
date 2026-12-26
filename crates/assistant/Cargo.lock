@@ -216,8 +216,17 @@ name = "glaze-config"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "glaze-tiling",
  "serde",
  "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "glaze-tiling"
+version = "0.7.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -947,15 +956,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "stillkit"
-version = "0.0.1"
-
-[[patch.unused]]
-name = "stillkit-glass"
-version = "0.0.1"
-
-[[patch.unused]]
-name = "stillkit-kit"
-version = "0.0.1"

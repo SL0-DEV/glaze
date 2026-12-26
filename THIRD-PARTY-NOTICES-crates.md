@@ -4,15 +4,15 @@ Every Rust crate compiled into Glaze's shipped programs and plugins, with the li
 ships under. Build-only and test-only dependencies are not included. Glaze's own crates are not
 listed; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Generated 2026-12-23 by `scripts/release/notices.ts` (cargo-about 0.9.3) from the lockfiles at this
+Generated 2026-12-26 by `scripts/release/notices.ts` (cargo-about 0.9.3) from the lockfiles at this
 commit. Where a crate offers a choice of licences (for example `MIT OR Apache-2.0`), Glaze uses it
 under any one of them.
 
-## Summary (351 crates)
+## Summary (366 crates)
 
 | Licence expression | Crates |
 |---|---:|
-| MIT OR Apache-2.0 | 176 |
+| MIT OR Apache-2.0 | 191 |
 | MIT | 39 |
 | Apache-2.0 OR MIT | 27 |
 | Apache-2.0 WITH LLVM-exception | 26 |
@@ -205,6 +205,7 @@ under any one of them.
 | [notify-types](https://github.com/notify-rs/notify.git) | 2.2.0 | MIT OR Apache-2.0 |
 | [num-derive](https://github.com/rust-num/num-derive) | 0.4.2 | MIT OR Apache-2.0 |
 | [num-traits](https://github.com/rust-num/num-traits) | 0.2.19 | MIT OR Apache-2.0 |
+| [num_cpus](https://github.com/seanmonstar/num_cpus) | 1.17.0 | MIT OR Apache-2.0 |
 | [object](https://github.com/gimli-rs/object) | 0.40.0 | Apache-2.0 OR MIT |
 | [once_cell](https://github.com/matklad/once_cell) | 1.21.4 | MIT OR Apache-2.0 |
 | [once_cell_polyfill](https://github.com/polyfill-rs/once_cell_polyfill) | 1.70.2 | MIT OR Apache-2.0 |
@@ -248,6 +249,15 @@ under any one of them.
 | [rgb](https://github.com/kornelski/rust-rgb) | 0.8.53 | MIT |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.20.0 | MIT OR Apache-2.0 |
+| [rten](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-base](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-gemm](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-onnx](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-parallel](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-shape-inference](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-simd](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-tensor](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
+| [rten-vecmath](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 |
 | [rustc-hash](https://github.com/rust-lang-nursery/rustc-hash) | 1.1.0 | Apache-2.0 OR MIT |
 | [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.3 | Apache-2.0 OR MIT |
 | [rustix](https://github.com/bytecodealliance/rustix) | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -304,6 +314,7 @@ under any one of them.
 | [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.36 | MIT |
 | [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.37 | MIT |
 | [try-lock](https://github.com/seanmonstar/try-lock) | 0.2.5 | MIT |
+| [typeid](https://github.com/dtolnay/typeid) | 1.0.3 | MIT OR Apache-2.0 |
 | [typenum](https://github.com/paholg/typenum) | 1.20.1 | MIT OR Apache-2.0 |
 | [unicase](https://github.com/seanmonstar/unicase) | 2.10.0 | MIT OR Apache-2.0 |
 | [unicode-ident](https://github.com/dtolnay/unicode-ident) | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -325,6 +336,10 @@ under any one of them.
 | [walkdir](https://github.com/BurntSushi/walkdir) | 2.5.0 | Unlicense OR MIT |
 | [want](https://github.com/seanmonstar/want) | 0.3.2 | MIT |
 | [wasi](https://github.com/bytecodealliance/wasi) | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| [wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen) | 0.2.130 | MIT OR Apache-2.0 |
+| [wasm-bindgen-macro](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro) | 0.2.130 | MIT OR Apache-2.0 |
+| [wasm-bindgen-macro-support](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support) | 0.2.130 | MIT OR Apache-2.0 |
+| [wasm-bindgen-shared](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared) | 0.2.130 | MIT OR Apache-2.0 |
 | [wasm-encoder](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder) | 0.247.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasm-encoder](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder) | 0.261.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasm-metadata](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-metadata) | 0.247.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -398,7 +413,7 @@ under any one of them.
 
 ### Apache License 2.0 (Apache-2.0)
 
-Used by: accesskit 0.25.2, accesskit_consumer 0.39.2, accesskit_windows 0.35.2, allocator-api2 0.2.21, anyhow 1.0.104, anyhow 1.0.105, arbitrary 1.5.0, arrayvec 0.7.8, async-trait 0.1.92, atomic-waker 1.1.2, base64 0.13.1, base64 0.22.1, base64 0.23.1, bit-set 0.10.0, bit-vec 0.9.1, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.3, bstr 1.13.1, bumpalo 3.20.3, bytemuck 1.25.2, bytemuck_derive 1.12.1, cfg-if 1.0.5, chacha20 0.10.2, cmov 0.5.4, codespan-reporting 0.13.1, const-oid 0.10.3, core_detect 1.0.0, cpufeatures 0.2.17, cpufeatures 0.3.1, cpufeatures 0.3.2, cranelift-assembler-x64 0.137.1, cranelift-bitset 0.137.1, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, crypto-common 0.1.7, crypto-common 0.2.2, ctutils 0.4.9, data-url 0.3.2, digest 0.10.7, digest 0.11.3, displaydoc 0.2.7, document-features 0.2.12, either 1.19.0, encoding_rs 0.8.44, equivalent 1.0.3, errno 0.3.14, fdeflate 0.3.7, flate2 1.1.10, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, form_urlencoded 1.2.3, gimli 0.33.0, gltf 1.4.1, gltf-derive 1.4.1, gltf-json 1.4.1, half 2.7.1, hashbrown 0.16.1, hashbrown 0.17.1, hashbrown 0.17.2, heck 0.5.0, hmac 0.13.0, httparse 1.10.1, httpdate 1.0.4, hybrid-array 0.4.16, id-arena 2.3.0, idna 1.1.0, idna_adapter 1.2.2, image 0.25.10, indexmap 2.14.2, indexmap 2.15.0, itertools 0.14.0, itoa 1.0.18, itoa 1.0.19, kurbo 0.11.3, lazy_static 1.5.1, leb128fmt 0.1.0, libc 0.2.191, litrs 1.0.1, lock_api 0.4.14, log 0.4.35, miniz_oxide 0.8.9, miniz_oxide 0.9.1, multiversion_no_op 1.0.0, naga 30.0.1, naga-types 30.0.1, num-derive 0.4.2, num-traits 0.2.19, object 0.40.0, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, pin-project-lite 0.2.17, pin-project-lite 0.2.19, png 0.17.16, png 0.18.1, pollster 0.4.0, postcard 1.1.3, presser 0.3.1, prettyplease 0.2.37, proc-macro2 1.0.107, profiling 1.0.18, pulley-interpreter 50.0.1, pulley-macros 50.0.1, quote 1.0.47, rand 0.10.3, range-alloc 0.1.5, raw-window-handle 0.6.2, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, resvg 0.45.1, ring 0.17.14, roxmltree 0.20.0, rustc-hash 1.1.0, rustc-hash 2.1.3, rustix 1.1.6, rustls 0.23.46, scopeguard 1.2.0, semver 1.0.28, serde 1.0.229, serde 1.0.230, serde_core 1.0.229, serde_core 1.0.230, serde_derive 1.0.229, serde_derive 1.0.230, serde_json 1.0.154, serde_json 1.0.157, serde_path_to_error 0.1.20, sha2 0.10.9, sha2 0.11.3, simdutf8 0.1.5, simplecss 0.2.2, siphasher 1.0.4, smallvec 1.16.4, smallvec 1.16.7, socket2 0.6.5, stable_deref_trait 1.2.1, static_assertions 1.1.0, svgtypes 0.15.3, syn 2.0.119, syn 3.0.10, syn 3.0.9, sync_wrapper 1.0.3, thiserror 2.0.21, thiserror-impl 2.0.21, unicase 2.10.0, unicode-ident 1.0.27, unicode-segmentation 1.13.3, unicode-width 0.2.3, unicode-xid 0.2.6, ureq 3.5.1, ureq-proto 0.7.1, url 2.5.8, url 2.5.9, usvg 0.45.1, utf8-zero 0.8.1, utf8_iter 1.1.0, utf8parse 0.2.2, utf_types 1.0.0, uuid 1.29.0, wasi 0.11.1+wasi-snapshot-preview1, wasm-encoder 0.247.0, wasm-encoder 0.261.0, wasm-metadata 0.247.0, wasm-metadata 0.261.0, wasmparser 0.247.0, wasmparser 0.261.0, wasmprinter 0.261.0, wasmtime-internal-component-macro 50.0.1, wasmtime-internal-component-util 50.0.1, wasmtime-internal-core 50.0.1, wasmtime-internal-jit-icache-coherence 50.0.1, wasmtime-internal-versioned-export-macros 50.0.1, wasmtime-internal-wit-bindgen 50.0.1, wasmtime-wasi-io 50.0.1, wgpu 30.0.1, wgpu-core 30.0.1, wgpu-core-deps-windows-linux-android 30.0.1, wgpu-hal 30.0.1, wgpu-naga-bridge 30.0.1, wgpu-types 30.0.1, wit-bindgen 0.57.1, wit-bindgen-core 0.57.1, wit-bindgen-rust 0.57.1, wit-bindgen-rust-macro 0.57.1, wit-component 0.247.0, wit-component 0.261.0, wit-parser 0.247.0, wit-parser 0.261.0, zeroize 1.9.1, zune-core 0.5.3, zune-jpeg 0.5.15
+Used by: accesskit 0.25.2, accesskit_consumer 0.39.2, accesskit_windows 0.35.2, allocator-api2 0.2.21, anyhow 1.0.104, anyhow 1.0.105, arbitrary 1.5.0, arrayvec 0.7.8, async-trait 0.1.92, atomic-waker 1.1.2, base64 0.13.1, base64 0.22.1, base64 0.23.1, bit-set 0.10.0, bit-vec 0.9.1, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.3, bstr 1.13.1, bumpalo 3.20.3, bytemuck 1.25.2, bytemuck_derive 1.12.1, cfg-if 1.0.5, chacha20 0.10.2, cmov 0.5.4, codespan-reporting 0.13.1, const-oid 0.10.3, core_detect 1.0.0, cpufeatures 0.2.17, cpufeatures 0.3.1, cpufeatures 0.3.2, cranelift-assembler-x64 0.137.1, cranelift-bitset 0.137.1, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, crypto-common 0.1.7, crypto-common 0.2.2, ctutils 0.4.9, data-url 0.3.2, digest 0.10.7, digest 0.11.3, displaydoc 0.2.7, document-features 0.2.12, either 1.19.0, encoding_rs 0.8.44, equivalent 1.0.3, errno 0.3.14, fdeflate 0.3.7, flate2 1.1.10, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, form_urlencoded 1.2.3, gimli 0.33.0, gltf 1.4.1, gltf-derive 1.4.1, gltf-json 1.4.1, half 2.7.1, hashbrown 0.16.1, hashbrown 0.17.1, hashbrown 0.17.2, heck 0.5.0, hmac 0.13.0, httparse 1.10.1, httpdate 1.0.4, hybrid-array 0.4.16, id-arena 2.3.0, idna 1.1.0, idna_adapter 1.2.2, image 0.25.10, indexmap 2.14.2, indexmap 2.15.0, itertools 0.14.0, itoa 1.0.18, itoa 1.0.19, kurbo 0.11.3, lazy_static 1.5.1, leb128fmt 0.1.0, libc 0.2.191, litrs 1.0.1, lock_api 0.4.14, log 0.4.35, miniz_oxide 0.8.9, miniz_oxide 0.9.1, multiversion_no_op 1.0.0, naga 30.0.1, naga-types 30.0.1, num-derive 0.4.2, num-traits 0.2.19, num_cpus 1.17.0, object 0.40.0, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, pin-project-lite 0.2.17, pin-project-lite 0.2.19, png 0.17.16, png 0.18.1, pollster 0.4.0, postcard 1.1.3, presser 0.3.1, prettyplease 0.2.37, proc-macro2 1.0.107, profiling 1.0.18, pulley-interpreter 50.0.1, pulley-macros 50.0.1, quote 1.0.47, rand 0.10.3, range-alloc 0.1.5, raw-window-handle 0.6.2, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, resvg 0.45.1, ring 0.17.14, roxmltree 0.20.0, rten 0.28.0, rten-base 0.28.0, rten-gemm 0.28.0, rten-onnx 0.28.0, rten-parallel 0.28.0, rten-shape-inference 0.28.0, rten-simd 0.28.0, rten-tensor 0.28.0, rten-vecmath 0.28.0, rustc-hash 1.1.0, rustc-hash 2.1.3, rustix 1.1.6, rustls 0.23.46, scopeguard 1.2.0, semver 1.0.28, serde 1.0.229, serde 1.0.230, serde_core 1.0.229, serde_core 1.0.230, serde_derive 1.0.229, serde_derive 1.0.230, serde_json 1.0.154, serde_json 1.0.157, serde_path_to_error 0.1.20, sha2 0.10.9, sha2 0.11.3, simdutf8 0.1.5, simplecss 0.2.2, siphasher 1.0.4, smallvec 1.16.4, smallvec 1.16.7, socket2 0.6.5, stable_deref_trait 1.2.1, static_assertions 1.1.0, svgtypes 0.15.3, syn 2.0.119, syn 3.0.10, syn 3.0.9, sync_wrapper 1.0.3, thiserror 2.0.21, thiserror-impl 2.0.21, typeid 1.0.3, unicase 2.10.0, unicode-ident 1.0.27, unicode-segmentation 1.13.3, unicode-width 0.2.3, unicode-xid 0.2.6, ureq 3.5.1, ureq-proto 0.7.1, url 2.5.8, url 2.5.9, usvg 0.45.1, utf8-zero 0.8.1, utf8_iter 1.1.0, utf8parse 0.2.2, utf_types 1.0.0, uuid 1.29.0, wasi 0.11.1+wasi-snapshot-preview1, wasm-bindgen 0.2.130, wasm-bindgen-macro 0.2.130, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, wasm-encoder 0.247.0, wasm-encoder 0.261.0, wasm-metadata 0.247.0, wasm-metadata 0.261.0, wasmparser 0.247.0, wasmparser 0.261.0, wasmprinter 0.261.0, wasmtime-internal-component-macro 50.0.1, wasmtime-internal-component-util 50.0.1, wasmtime-internal-core 50.0.1, wasmtime-internal-jit-icache-coherence 50.0.1, wasmtime-internal-versioned-export-macros 50.0.1, wasmtime-internal-wit-bindgen 50.0.1, wasmtime-wasi-io 50.0.1, wgpu 30.0.1, wgpu-core 30.0.1, wgpu-core-deps-windows-linux-android 30.0.1, wgpu-hal 30.0.1, wgpu-naga-bridge 30.0.1, wgpu-types 30.0.1, wit-bindgen 0.57.1, wit-bindgen-core 0.57.1, wit-bindgen-rust 0.57.1, wit-bindgen-rust-macro 0.57.1, wit-component 0.247.0, wit-component 0.261.0, wit-parser 0.247.0, wit-parser 0.261.0, zeroize 1.9.1, zune-core 0.5.3, zune-jpeg 0.5.15
 
 ````text
 Apache License
