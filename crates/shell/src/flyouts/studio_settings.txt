@@ -45,7 +45,7 @@ record_sound	Record PC sound	Capture	screen recording video system audio record
 record_mic	Record the microphone	Capture	screen recording video audio voice mic record
 record_pointer	Record the pointer	Capture	screen recording video mouse cursor record
 record_gif	Also save a GIF	Capture	screen recording video animation record
-dictation_shortcut	Dictate with Win+H	Capture	speech voice typing speak text microphone write words whisper talk
+dictation_shortcut	Dictate with Win+H	Capture	dictation speech voice typing speak text microphone write words whisper talk
 dictation_language	Spoken language	Capture	dictation speech voice
 dictation_model	Understanding	Capture	dictation speech voice model quality whisper
 dictation_tidy	Leave out “um” and repeats	Capture	dictation speech voice filler words tidy clean

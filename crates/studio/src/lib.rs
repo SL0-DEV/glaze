@@ -456,6 +456,7 @@ fn widget_argument(mut args: impl Iterator<Item = String>) -> Option<String> {
 }
 
 fn open_widget(app: &mut App, instance: String) {
+    app.overlay = None;
     app.run(actions::Action::SelectWidget(Some(instance)));
 }
 

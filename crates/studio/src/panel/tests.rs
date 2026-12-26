@@ -1294,7 +1294,10 @@ fn the_launcher_opens_one_setting() {
     let asked = |id: &str| crate::setting_index(["--no-activate".into(), "--setting".into(), id.into()].into_iter());
     assert_eq!(asked("no-such-setting"), None);
     let id = crate::settings::SETTINGS[asked("dock_size").unwrap()].id;
+    // Also before the first steps are done, and it stays there.
+    super::run(&mut app, Command::Open(Page::FirstRun));
     super::editors::open_setting(&mut app, id);
+    super::after_action(&mut app);
     assert_eq!(super::current_page(&app), Page::Dock);
     crate::view::build(&app, &mut ui);
     assert!(app.anchors.borrow().contains_key(id));

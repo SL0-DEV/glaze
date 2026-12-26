@@ -762,6 +762,8 @@ pub fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::setti
 /// Opens the page a setting is on and scrolls to it.
 pub fn open_setting(app: &mut App, id: &'static str) {
     let Some(s) = crate::settings::Setting::get(id) else { return };
+    // Asked for by name: the first steps wait for the next time Studio opens.
+    app.overlay = None;
     app.reveal(s);
     let page = match s.place {
         crate::settings::Place::Look { windows } => {

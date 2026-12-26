@@ -520,7 +520,7 @@ pub static SETTINGS: &[Setting] = &[
     sw("record_gif", "Also save a GIF", "The first 15 seconds, without sound", C, "/capture/recording/gif", false, CAPTURE)
         .words("screen recording video animation record"),
     sw("dictation_shortcut", "Dictate with Win+H", "Speak, and the words appear where you type. Hold it, or press it again to end", C, "/dictation/shortcut", false, CAPTURE)
-        .words("speech voice typing speak text microphone write words whisper talk"),
+        .words("dictation speech voice typing speak text microphone write words whisper talk"),
     sel("dictation_language", "Spoken language", "", C, "/dictation/language",
         &[("null", "Heard each time"), (r#""en""#, "English"), (r#""ar""#, "Arabic"), (r#""zh""#, "Chinese"), (r#""cs""#, "Czech"),
             (r#""nl""#, "Dutch"), (r#""fr""#, "French"), (r#""de""#, "German"), (r#""el""#, "Greek"), (r#""he""#, "Hebrew"),
