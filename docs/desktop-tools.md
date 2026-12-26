@@ -230,7 +230,7 @@ Turning a switch off gives it back to Windows, and so does removing Glaze. Butto
 
 ## Moving windows
 
-**Studio → Settings → Desktop → Moving windows** has two switches, both off at first. Without them these keys do what they do in Windows.
+**Studio → Settings → Desktop → Moving windows** has two switches and a choice, all off at first. Without them these keys do what they do in Windows.
 
 - **Win and the mouse.** Hold Win and drag a window from anywhere inside it, no title bar needed. The right button changes its size from the nearest side or corner. At a screen's edge a frame shows where the window lands: sides, corners, and the whole screen at the top.
 - **Win and the arrows.** A frame shows where the window goes. The same arrow again goes from a half to a third to two thirds, and up or down makes a corner of it. Letting go of Win puts the window there. Add Shift for the screen next to this one. Escape leaves the window where it was.
@@ -238,6 +238,23 @@ Turning a switch off gives it back to Windows, and so does removing Glaze. Butto
 - **Room between windows** leaves up to 32 px around windows placed this way.
 
 A window that can't be as small as its place gets the size it needs and stays on the screen. **Put windows back** in the launcher takes back the last move. Full-screen apps and games keep their keys and mouse: Glaze listens to the mouse only while Win is held.
+
+### Windows that arrange themselves
+
+At the top of the same page. **Share the screen** puts all windows side by side, and each new one makes the others smaller. **In a row** keeps their size in a row that goes on beside the screen, and the screen follows the window you use. **Off** puts every window back where it was.
+
+| Keys | |
+|---|---|
+| Win+W | All windows and workspaces from above. Click one to go there, drag a window to another place or workspace, scroll through the workspaces. The keys below work without Win there, and Escape goes back |
+| Win and an arrow | The window on that side |
+| Win+Shift and an arrow | Moves the window there |
+| Win+Page Up, Win+Page Down | The workspace above or below; with Shift the window comes along |
+| Win+Z, Win+Shift+Z | Another width, another height |
+| Win+F, Win+Shift+F | Full width, and maximized |
+| Win+Y | Lets the window float over the others, or takes it back |
+| Win+T | Shows windows that are above one another as tabs |
+
+Dragging works too: by the title bar to another place, or by a side to another size. To leave a program out, right-click it in the dock and switch off **Arrange its windows**. Dialogs float, and games pause all of it. [More about it](tiling.md).
 
 ## Your background
 

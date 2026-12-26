@@ -14,7 +14,8 @@
 //! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
 //! Win+X, Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
 //! and an arrow unless `arrange.keys` is on. Win+H
-//! writes what is said once that is set up (`dictation.shortcut`). With `arrange.drag` the mouse is followed for as long
+//! writes what is said once that is set up (`dictation.shortcut`). While windows arrange themselves
+//! (`tiling`), its keys come before all others. With `arrange.drag` the mouse is followed for as long
 //! as the Windows key is held ([`crate::drag`]). Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
@@ -39,10 +40,12 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use glaze_config::tiling::{Binding, Command, Settings as Tiling};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -115,6 +118,8 @@ pub enum Target {
     About,
     /// Win+H went down, and came up again: write what is said.
     Dictate(bool),
+    /// For the windows that arrange themselves.
+    Tile(Command),
 }
 
 /// What a key means to the window switcher. The first of `Next`, `Back`, `Same`, `SameBack` and
@@ -196,6 +201,8 @@ impl Wants {
     pub const TYPING: Self = Self(1 << 12);
     /// Win+H.
     pub const SPEECH: Self = Self(1 << 13);
+    /// What `tiling.keybindings` has.
+    pub const TILING: Self = Self(1 << 14);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -242,7 +249,7 @@ impl Target {
             b'B' => (Self::Tray, Wants::PANELS),
             b'E' => (Self::Files, Wants::FILES),
             b'I' => (Self::Settings, Wants::SETTINGS),
-            b'R' | b'S' | b'Q' => (Self::Launcher, Wants::SEARCH),
+            b'Q'..=b'S' => (Self::Launcher, Wants::SEARCH),
             b'V' => (Self::Clipboard, Wants::SEARCH),
             PERIOD | SEMICOLON => (Self::Emoji, Wants::SEARCH),
             TAB => (Self::Switch(Switch::Stay), Wants::ALONE),
@@ -259,6 +266,13 @@ impl Target {
     fn of_window_key(vk: u16, mods: Held, wants: Wants) -> Option<Self> {
         const D: VIRTUAL_KEY = VIRTUAL_KEY(b'D' as u16);
         const M: VIRTUAL_KEY = VIRTUAL_KEY(b'M' as u16);
+        if wants.has(Wants::TILING)
+            && !mods.win
+            && let Ok(keys) = TILING.try_read()
+            && let Some(command) = Tiling::command(&keys, vk, mods.ctrl, mods.shift, mods.alt)
+        {
+            return Some(Self::Tile(command));
+        }
         if mods.ctrl || mods.alt || mods.win {
             return None;
         }
@@ -366,6 +380,8 @@ pub struct Machine {
     swallowing: Option<u16>,
     /// That letter is the H of Win+H: its release says something too.
     speaking: bool,
+    /// The swallowed key goes along a row of windows for as long as it is held.
+    going: Option<Target>,
     /// The flyout that letter asked for, opened when Win comes up.
     panel: Option<Target>,
     /// The window switcher is open: every key is its own, until Alt comes up or it is left.
@@ -425,8 +441,11 @@ impl Machine {
             return if down { Action::Now(target) } else { Action::Swallow };
         }
         if self.swallowing == Some(vk) {
+            if let Some(target) = self.going.filter(|_| down) {
+                return Action::Now(target);
+            }
             if !down {
-                self.swallowing = None;
+                (self.swallowing, self.going) = (None, None);
                 if std::mem::take(&mut self.speaking) {
                     return Action::Now(Target::Dictate(false));
                 }
@@ -483,6 +502,7 @@ impl Machine {
                         self.panel = PUT;
                     }
                     self.speaking = matches!(target, Target::Dictate(_));
+                    self.going = matches!(target, Target::Tile(Command::Focus(_))).then_some(target);
                     return Action::Now(target);
                 }
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
@@ -587,6 +607,10 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU32 = AtomicU32::new(0);
 /// A window of the main loop: while it's hung, Start keeps the key (no launcher would open).
 static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// The keys of [`Wants::TILING`].
+static TILING: RwLock<Vec<Binding>> = RwLock::new(Vec::new());
+/// All the arranged windows are shown at once: Escape closes that.
+static OVERVIEW: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK: RefCell<(Machine, Option<Waker>)> = RefCell::new((Machine::default(), None));
@@ -658,6 +682,15 @@ impl WinKey {
         }
     }
 
+    pub fn set_tiling(keys: Vec<Binding>) {
+        *TILING.write().unwrap() = keys;
+    }
+
+    /// The overview of the workspaces is on the screen.
+    pub fn set_overview(open: bool) {
+        OVERVIEW.store(open, Ordering::Relaxed);
+    }
+
     /// Whether the Windows key is down.
     pub fn held() -> bool {
         // SAFETY: read-only queries of the keyboard's state.
@@ -710,6 +743,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         }
         let mut mods = modifiers_held();
         mods.win = is_win(vk) && other_win_held(vk);
+        if down && !ours && OVERVIEW.load(Ordering::Relaxed) && in_overview(vk, mods) {
+            return LRESULT(1);
+        }
         let action = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
                 return Action::Pass;
@@ -827,6 +863,26 @@ fn open(target: Target) {
             waker.send(Msg::Flyout(Done::WinKey(Instant::now(), target)));
         }
     });
+}
+
+/// Whether a key that went down is for the overview of the workspaces: the keys of windows that
+/// arrange themselves work in it without the Windows key too, and nothing is typed behind it.
+fn in_overview(vk: u16, mods: Held) -> bool {
+    let modifier = is_win(vk) || matches!(VIRTUAL_KEY(vk), VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU);
+    if modifier || mods.ctrl || mods.alt || mods.win || WinKey::held() {
+        return false;
+    }
+    let command = if [VK_ESCAPE.0, VK_RETURN.0, VK_SPACE.0].contains(&vk) {
+        Some(Command::Overview)
+    } else {
+        TILING.read().ok().and_then(|keys| Tiling::command(&keys, vk, false, mods.shift, false))
+    };
+    if let Some(command) = command {
+        // For the right to bring the chosen window to the front.
+        send_mask();
+        open(Target::Tile(command));
+    }
+    true
 }
 
 /// Is Shift, Ctrl or Alt (generic or left/right) physically down?
@@ -964,6 +1020,30 @@ mod tests {
         assert_eq!(machine.on_key(LWIN, false, false, alone, NONE), Action::Pass, "no launcher after it");
         machine.on_key(LWIN, true, false, PANELS, NONE);
         assert_eq!(machine.on_key(D, true, false, PANELS, NONE), Action::Pass, "Explorer's own");
+    }
+
+    #[test]
+    fn the_keys_of_windows_that_arrange_themselves_come_first_and_going_along_repeats() {
+        const RIGHT: u16 = VK_RIGHT.0;
+        const T: u16 = b'T' as u16;
+        let wants = PANELS.with(Wants::TILING, true).with(Wants::ARROWS, true);
+        WinKey::set_tiling(Tiling::default().keybindings);
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, wants, NONE);
+        let next = Action::Now(Target::Tile(Command::Focus(glaze_config::tiling::Direction::Right)));
+        assert_eq!(machine.on_key(RIGHT, true, false, wants, NONE), next);
+        assert_eq!(machine.on_key(RIGHT, true, false, wants, NONE), next, "held");
+        assert_eq!(machine.on_key(RIGHT, false, false, wants, NONE), Action::Swallow);
+        let shift = Held { shift: true, ..NONE };
+        let along = Action::Now(Target::Tile(Command::Move(glaze_config::tiling::Direction::Right)));
+        assert_eq!(machine.on_key(RIGHT, true, false, wants, shift), along);
+        assert_eq!(machine.on_key(RIGHT, true, false, wants, shift), Action::Swallow, "a window goes one place at a time");
+        assert_eq!(machine.on_key(RIGHT, false, false, wants, shift), Action::Swallow);
+        assert_eq!(machine.on_key(T, true, false, wants, NONE), Action::Now(Target::Tile(Command::Tabbed)));
+        machine.on_key(T, false, false, wants, NONE);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Pass, "no launcher after it");
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(RIGHT, true, false, PANELS, NONE), Action::Pass, "Windows' own");
     }
 
     #[test]

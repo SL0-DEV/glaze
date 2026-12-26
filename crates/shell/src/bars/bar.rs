@@ -54,6 +54,8 @@ pub(super) fn total_repaints() -> u64 {
 const FOLD_AFTER: Duration = Duration::from_secs(3);
 
 pub struct Bar {
+    /// Of the track that shows a row of windows.
+    row: u64,
     studio_active: bool,
     studio_base: Option<BarsConfig>,
     studio_band: Option<DesktopRect>,
@@ -236,6 +238,7 @@ impl Bar {
         let mut slide = Value::new(if autohide { 1.0 } else { 0.0 });
         slide.settings = slide_settings;
         let mut bar = Self {
+            row: 0,
             studio_active: false,
             studio_base: None,
             studio_band: None,
@@ -1100,6 +1103,8 @@ impl Bar {
         now: Instant,
         keep_open: bool,
     ) -> Result<bool> {
+        let row = crate::tiling::indicator::revision();
+        self.dirty |= std::mem::replace(&mut self.row, row) != row;
         if self.hidden || !self.enabled() {
             if self.reveal_snapshots.iter().any(Option::is_some) {
                 self.surface.release();
@@ -1270,6 +1275,10 @@ impl Bar {
             self.focus = self
                 .focus
                 .filter(|id| self.frame.list.hits.iter().any(|h| h.id == *id));
+            if self.kind == BarKind::Top {
+                let color = self.tokens.theme.color.label;
+                crate::tiling::indicator::draw(&mut self.frame, &self.monitor.device, scale, color);
+            }
             // The view drew the kit's focus ring for it (keyboard focus only).
             self.frame.list.focus = self.focus;
             self.dirty = false;

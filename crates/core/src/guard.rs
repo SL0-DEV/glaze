@@ -124,6 +124,7 @@ fn recover() -> Result<()> {
     if Taskbar::native()?.recover_orphaned()? {
         log::warn!("restored the Windows taskbar after core and shell exited");
     }
+    glaze_desktop::tiling_recovery::restore_pending();
     // Without Explorer there is no taskbar of Windows' to restore.
     if glaze_tweaks::sign_in::bring_explorer_back()? {
         log::warn!("brought Explorer back after core and shell exited");

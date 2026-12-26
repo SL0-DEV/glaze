@@ -2,7 +2,7 @@
 //! one was let go. The launcher's commands, the Windows key with the arrows, a preview that is
 //! dragged out of the dock and a window that is dragged itself put them there.
 
-use glaze_desktop::{Monitor, Rect};
+use glaze_desktop::{Monitor, Rect, bars_before};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -413,7 +413,7 @@ impl Shape {
     /// Puts what is seen of `window` at `to`, without bringing it to the front. One that can't be resized goes in
     /// the middle of it. The window does it when it gets to it, so one that hangs holds up nothing.
     /// Returns whether Windows allowed it: not for a window that runs as administrator.
-    pub(crate) fn go(&self, window: HWND, to: Rect) -> bool {
+    pub fn go(&self, window: HWND, to: Rect) -> bool {
         let to = if self.resizes { to } else { centered(to, (self.seen.width, self.seen.height)) };
         let [left, top, right, bottom] = self.border;
         let mut outer =
@@ -440,14 +440,6 @@ impl Shape {
         }
         true
     }
-}
-
-/// How far the work area begins from the left and the top of the display that `rect` is on.
-/// Windows counts the normal place of most windows from there.
-fn bars_before(rect: Rect) -> (i32, i32) {
-    let (x, y) = rect.center();
-    let displays = glaze_desktop::monitor_infos();
-    displays.iter().find(|m| m.rect.contains_point(x, y)).map_or((0, 0), |m| (m.work.x - m.rect.x, m.work.y - m.rect.y))
 }
 
 #[cfg(test)]

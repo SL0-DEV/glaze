@@ -89,6 +89,14 @@ pub fn monitor_infos() -> Vec<Monitor> {
     out
 }
 
+/// How far the work area begins from the left and the top of the display that `rect` is on.
+/// Windows counts the normal place of most windows from there.
+pub fn bars_before(rect: Rect) -> (i32, i32) {
+    let (x, y) = rect.center();
+    let displays = monitor_infos();
+    displays.iter().find(|m| m.rect.contains_point(x, y)).map_or((0, 0), |m| (m.work.x - m.rect.x, m.work.y - m.rect.y))
+}
+
 unsafe extern "system" fn push_info(monitor: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
     let mut info = MONITORINFOEXW {
         monitorInfo: MONITORINFO {

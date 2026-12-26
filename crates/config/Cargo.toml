@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+glaze-tiling.workspace = true
+
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -135,6 +135,7 @@ fn run() -> Result<()> {
     let mut wallpaper_enabled = config.wallpaper_enabled;
     bars::wait_for_shell();
     bars::stop_leftover()?;
+    glaze_desktop::tiling_recovery::restore_pending();
     // The shell paints before acquiring the taskbar journal and hiding Explorer. Start it
     // before the wallpaper and all of core's optional work.
     startup::ready("core", "shell_spawn_begin_ms");
@@ -263,6 +264,7 @@ fn run() -> Result<()> {
                 }
                 name if shell.as_ref().is_some_and(|s| s.name == name) => {
                     bars::recover_after_exit();
+                    glaze_desktop::tiling_recovery::restore_pending();
                     if let Some(child) = &mut shell {
                         if child.on_exit()? == Outcome::Stopped {
                             shell = None;
@@ -393,6 +395,7 @@ fn run() -> Result<()> {
     finish_worker(std::thread::spawn(move || {
         if let Some(child) = &mut shell {
             child.stop_gracefully(bars::ask_to_close, bars::GRACE);
+            glaze_desktop::tiling_recovery::restore_pending();
         }
         if let Ok(_lease) = glaze_bars::taskbar::JournalLease::acquire() {
             if bars::replay_journal() && let Some(guard) = taskbar_guard.take() {

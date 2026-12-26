@@ -23,6 +23,7 @@ replace_clock	Clock	In place of Windows	replace windows clock alarms timers stop
 replace_notes	Text and documents	In place of Windows	replace windows notepad notes txt markdown pdf word book default app
 replace_photos	Pictures	In place of Windows	replace windows photos image viewer default app
 replace_media	Music and video	In place of Windows	replace windows media player movies default app
+tiling	Windows that arrange themselves	Moving windows	tiling tile automatic arrange layout columns row stack scroll workspaces overview niri hyprland i3 komorebi
 arrange_drag	Win and the mouse	Moving windows	move resize window drag alt super linux modifier anywhere
 arrange_keys	Win and the arrows	Moving windows	move window half third corner tile snap keyboard shortcut rectangle
 arrange_gap	Room between windows	Moving windows	gap margin padding space tile snap window

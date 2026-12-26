@@ -471,6 +471,8 @@ pub static SETTINGS: &[Setting] = &[
     sw("replace_media", "Music and video", "Offers Media for them", C, "/replace/media", false, REPLACE)
         .words("replace windows media player movies default app"),
     // Moving windows
+    custom("tiling", "Windows that arrange themselves", "Every window finds its place, and none covers another", ARRANGE)
+        .words("tiling tile automatic arrange layout columns row stack scroll workspaces overview niri hyprland i3 komorebi"),
     sw("arrange_drag", "Win and the mouse", "Hold the Windows key and drag a window from anywhere in it. The right button resizes it", C, "/arrange/drag", false, ARRANGE)
         .words("move resize window drag alt super linux modifier anywhere"),
     sw("arrange_keys", "Win and the arrows", "A frame shows where the window goes. The same arrow again shows other sizes, letting go puts it there", C, "/arrange/keys", false, ARRANGE)

@@ -26,6 +26,7 @@ mod power;
 pub mod raw_input;
 pub mod startup;
 pub mod startup_programs;
+pub mod tiling_recovery;
 pub mod typing;
 pub mod usage_record;
 pub mod win_events;
@@ -36,7 +37,7 @@ pub use cover::{WindowEvents, covered_monitors};
 pub use explorer::DesktopEvents;
 pub use fullscreen::{fullscreen_app_in_front, fullscreen_app_monitor};
 pub use host::DesktopHost;
-pub use monitors::{Display, Monitor, Rect, display_paths, displays, monitor_infos, monitors};
+pub use monitors::{Display, Monitor, Rect, bars_before, display_paths, displays, monitor_infos, monitors};
 pub use power::{has_battery, on_battery};
 
 use std::sync::atomic::{AtomicU32, Ordering};

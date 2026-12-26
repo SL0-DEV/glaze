@@ -27,6 +27,8 @@ pub use rotation::{RotateFrom, Rotation};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
 pub use arrange::ArrangeConfig;
+/// Windows that arrange themselves.
+pub use glaze_tiling as tiling;
 pub use apps_options::{AgentsConfig, AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig, RecordingConfig};
 pub use look::Look;
 pub use time::TimeConfig;
@@ -111,6 +113,9 @@ pub struct Config {
     /// How windows are moved.
     #[serde(skip_serializing_if = "ArrangeConfig::is_default")]
     pub arrange: ArrangeConfig,
+    /// Whether windows share the screen by themselves, and how.
+    #[serde(skip_serializing_if = "tiling::Settings::is_default")]
+    pub tiling: tiling::Settings,
 }
 
 impl Default for Config {
@@ -140,6 +145,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             replace: Replace::default(),
             arrange: ArrangeConfig::default(),
+            tiling: tiling::Settings::default(),
         }
     }
 }
@@ -287,6 +293,7 @@ impl Config {
         config.look.validate()?;
         config.time.validate()?;
         config.arrange.validate()?;
+        config.tiling.validate().map_err(anyhow::Error::msg)?;
         Ok(config)
     }
 
@@ -326,6 +333,18 @@ mod tests {
         assert!(!serde_json::to_string(&config).unwrap().contains("recording"));
         config.capture.recording.mic = true;
         assert_eq!(config, Config::parse(&serde_json::to_string(&config).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn windows_arrange_themselves_only_when_asked_to() {
+        let config = Config::parse("{}").unwrap();
+        assert_eq!(config.tiling.style, tiling::Style::Off);
+        // An older version refuses keys it doesn't know, so only a change is written.
+        assert!(!serde_json::to_string(&config).unwrap().contains("tiling"));
+        let on = Config::parse(r#"{"tiling":{"style":"scroll","float":["calc.exe"]}}"#).unwrap();
+        assert_eq!((on.tiling.style, on.tiling.float.len()), (tiling::Style::Scroll, 1));
+        assert_eq!(on, Config::parse(&serde_json::to_string(&on).unwrap()).unwrap());
+        assert!(Config::parse(r#"{"tiling":{"style":"scroll","default_width":7}}"#).is_err());
     }
 
     #[test]

@@ -1,0 +1,15 @@
+[package]
+name = "glaze-tiling"
+description = "Where windows go when Glaze arranges them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

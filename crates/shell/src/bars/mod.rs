@@ -152,6 +152,8 @@ enum Command {
     CloseAll(Vec<isize>),
     /// A small live picture of a window on top.
     Live(isize),
+    /// Whether the windows of a program arrange themselves with the others.
+    Arrange { exe: String, on: bool },
     EndTask(system::EndTask),
     Launch(String),
     Pin(Pinned),
@@ -282,6 +284,8 @@ pub struct Bars {
     explorer: Option<(isize, u32)>,
     /// It started or ended since [`take_explorer_change`](Self::take_explorer_change).
     explorer_changed: bool,
+    /// The displays or what windows may cover of them did since [`take_display_change`](Self::take_display_change).
+    displays_changed: bool,
     rehide_due: Option<Instant>,
     asleep: bool,
     display_off: bool,
@@ -540,6 +544,7 @@ impl Bars {
             explorer_due: None,
             explorer: providers::taskbar::explorer_identity(),
             explorer_changed: false,
+            displays_changed: false,
             rehide_due: None,
             asleep: false,
             display_off: false,
@@ -647,6 +652,10 @@ impl Bars {
     /// Whether Explorer (or `glaze-logon` in its place) started anew since the last call.
     pub fn take_explorer_change(&mut self) -> bool {
         std::mem::take(&mut self.explorer_changed)
+    }
+
+    pub fn take_display_change(&mut self) -> bool {
+        std::mem::take(&mut self.displays_changed)
     }
     /// Win and a number: the dock's app at `place`. Its window comes to the front, then the next
     /// of its windows, and one alone goes away again.
@@ -1093,6 +1102,7 @@ impl Bars {
                 }
             }
             self.repair = true;
+            self.displays_changed = true;
         }
         self.repair |= services::take_due(&mut self.reservation_due, now);
         at = tick_spent("due", at);
@@ -2867,6 +2877,10 @@ impl Bars {
                                 }),
                             ).with_icon(glaze_ui::MenuIcon::Glyph('\u{E718}'))
                         });
+                        let arranged = item.windows.first().and_then(|w| crate::tiling::is_arranged(system::hwnd(w.hwnd)));
+                        if let Some((exe, on)) = arranged {
+                            entries.push(Entry::check("Arrange its windows", Command::Arrange { exe, on: !on }, on));
+                        }
                         if item.windows.len() == 1 {
                             entries.push(Entry::action("Keep it live on top", Command::Live(item.windows[0].hwnd))
                                 .with_icon(glaze_ui::MenuIcon::Glyph('\u{E7B3}')));
@@ -3074,6 +3088,18 @@ impl Bars {
             Command::EndTask(task) => task.run(),
             Command::Close(w) => system::close(system::hwnd(w)),
             Command::Live(w) => _ = system::open_app(glaze_config::programs::Program::Capture, &["--live", &w.to_string()]),
+            Command::Arrange { exe, on } => {
+                let changed = glaze_config::Config::load().and_then(|mut config| {
+                    config.tiling.float.retain(|e| *e != exe);
+                    if !on {
+                        config.tiling.float.push(exe);
+                    }
+                    config.save()
+                });
+                if let Err(e) = changed {
+                    log::warn!("which windows arrange themselves: {e:#}");
+                }
+            }
             Command::CloseAll(windows) => {
                 for w in windows {
                     system::close(system::hwnd(w));

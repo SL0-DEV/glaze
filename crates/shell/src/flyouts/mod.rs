@@ -1028,15 +1028,21 @@ impl Flyouts {
         self.toasts.follow(alone || live, &self.lanes.waker, &self.lanes.icons);
         let hidden = config.as_ref().is_some_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
         let ours = self.look.win_key && hidden;
-        let arrange = glaze_bars::arrange::chosen();
-        self.arranging.follow(!arrange.zones.is_empty(), &self.lanes.waker);
+        let (arrange, mut tiling) = glaze_config::Config::load().map(|c| (c.arrange, c.tiling)).unwrap_or_default();
+        // Windows that arrange themselves take the place of all that moves one by hand.
+        let tiles = tiling.style != glaze_config::tiling::Style::Off;
+        tiling.gaps = f64::from(arrange.gap);
+        WinKey::set_tiling(if tiles { tiling.keybindings.clone() } else { Vec::new() });
+        self.arranging.tile(tiling);
+        self.arranging.follow(!tiles && !arrange.zones.is_empty(), &self.lanes.waker);
         self.snippets = config.as_ref().map(|c| c.launcher.snippets.clone()).unwrap_or_default();
         // One without a text yet has nothing to turn into.
         providers::unfold::set(self.snippets.iter().map(|s| if s.text.is_empty() { String::new() } else { s.short.clone() }));
         let wants = wanted_keys(alone)
             .with(Wants::TYPING, self.snippets.iter().any(|s| !s.short.is_empty()))
-            .with(Wants::ARROWS, arrange.keys)
-            .with(Wants::DRAG, arrange.drag)
+            .with(Wants::ARROWS, arrange.keys && !tiles)
+            .with(Wants::DRAG, arrange.drag && !tiles)
+            .with(Wants::TILING, tiles)
             .with(Wants::PANELS, ours)
             .with(Wants::DOCK, (ours || alone) && config.is_some_and(|c| c.dock.enabled));
         WinKey::set_wants(wants);
@@ -1048,12 +1054,23 @@ impl Flyouts {
         }
     }
 
+    /// While a game is played no window is arranged.
+    pub fn set_game_activity(&mut self, active: bool) {
+        self.arranging.pause(active);
+    }
+
+    /// Windows that arranged themselves go back to where they were.
+    pub fn stop_arranging(&mut self) {
+        self.arranging = Default::default();
+    }
+
     /// Whether `id` is one of the flyouts' windows.
     pub fn owns(&self, id: SurfaceId) -> bool {
         self.surface.id() == id
             || self.menu.as_ref().is_some_and(|m| m.owns(id))
             || self.level.owns(id)
             || self.toasts.owns(id)
+            || self.arranging.owns(id)
     }
 
     /// Opens queued requests, takes provider results and worker news, ticks the panel and
@@ -1077,6 +1094,9 @@ impl Flyouts {
         self.toggle.settle(buttons_down);
         if bars.take_explorer_change() {
             self.follow_session();
+        }
+        if bars.take_display_change() {
+            self.arranging.displays_changed();
         }
         self.follow_fullscreen();
         self.follow_held(ui);
@@ -1424,6 +1444,7 @@ impl Flyouts {
             Target::ProgramSound(key) => self.program_sound(ui, bars, None, key),
             Target::Media(action) => self.level.media(action),
             Target::Arrange(step) => self.arranging.step(ui, &self.look, step),
+            Target::Tile(command) => self.arranging.command(command),
             Target::App(place) => bars.dock_app(place.into()),
             Target::Desk(what) => glaze_bars::system::desk(what),
             Target::Dictate(down) => self.dictate(down),
@@ -2105,6 +2126,9 @@ impl Flyouts {
     pub fn event(&mut self, ui: &mut Ui, bars: &mut Bars, id: SurfaceId, event: &Event) {
         if self.level.owns(id) {
             return self.level.event(ui, &self.look, event);
+        }
+        if self.arranging.owns(id) {
+            return self.arranging.event(ui, event);
         }
         if self.toasts.owns(id) {
             if let Some(monitor) = monitor_at(None) {

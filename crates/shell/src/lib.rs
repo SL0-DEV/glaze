@@ -26,6 +26,7 @@ pub mod reports;
 mod run;
 mod shelf;
 pub mod studio_pick;
+mod tiling;
 mod wakes;
 mod web;
 pub mod widgets;

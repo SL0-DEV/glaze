@@ -110,6 +110,7 @@ fn render_panel_pages() {
             (Page::About, "about"),
             (Page::DesktopMenu, "desktop-menu"),
             (Page::Arrange, "arrange"),
+            (Page::Arrange, "arrange-tiling"),
             (Page::History, "history"),
             (Page::Search, "search"),
             (Page::Search, "search-widgets"),
@@ -147,6 +148,11 @@ fn render_panel_pages() {
                 "capture" => {
                     for (path, value) in [("/dictation/shortcut", json!(true)), ("/dictation/language", json!("tr"))] {
                         app.run(Action::Set(crate::actions::Edit::new(DocId::Config, path, "Dictation"), value));
+                    }
+                }
+                "arrange-tiling" => {
+                    for (path, value) in [("/tiling/style", json!("scroll")), ("/tiling/float", json!(["spotify.exe"]))] {
+                        app.run(Action::Set(crate::actions::Edit::new(DocId::Config, path, "Tiling"), value));
                     }
                 }
                 "performance-custom" => {
@@ -1312,6 +1318,7 @@ fn settings_links_and_search_reach_their_controls() {
         ("files", Section::Files, "hidden files", "hidden"),
         ("replace", Section::Replace, "task manager", "replace_tasks"),
         ("arrange", Section::Arrange, "fancyzones", "arrange_zones"),
+        ("tiling", Section::Arrange, "hyprland", "tiling"),
         ("replace", Section::Replace, "replace windows apps", "replace_all"),
         ("extras", Section::Extras, "jiggle", "booby_mode"),
         ("assistant", Section::Assistant, "ollama", "assistant"),

@@ -319,9 +319,11 @@ fn run() -> Result<()> {
         bars,
         menu,
         widgets,
-        flyouts,
+        mut flyouts,
         ..
     } = shell;
+    flyouts.stop_arranging();
+    part("windows", &mut at);
     drop(bars);
     part("bars", &mut at);
     drop(menu);
@@ -429,6 +431,7 @@ impl Shell {
         log::info!("game background pause: {active}");
         integrations::set_game_activity(active);
         self.bars.set_game_activity(active);
+        self.flyouts.set_game_activity(active);
         if let Some(widgets) = &mut self.widgets {
             widgets.set_game_activity(active);
             widgets.poll(ui);

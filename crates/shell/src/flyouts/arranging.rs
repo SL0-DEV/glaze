@@ -1,6 +1,6 @@
 //! Choosing where a window goes: Win and an arrow show a frame there, the same arrow again goes
 //! on to the next place, and letting go of the Windows key puts the window in it. A window that
-//! is dragged shows its frame here too.
+//! is dragged shows its frame here too. Windows that arrange themselves live here as well.
 
 use std::time::{Duration, Instant};
 
@@ -11,24 +11,34 @@ use glaze_bars::flyouts::winkey::{Step, WinKey};
 use glaze_bars::wake::Waker;
 use glaze_bars::{apps, layouts, system};
 use glaze_desktop::{Monitor, Rect};
-use glaze_ui::Ui;
+use glaze_ui::{Event, SurfaceId, Ui};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use super::launcher::windows_work;
 use super::look::Look;
 use crate::landing::{Frame, Plate};
+use crate::tiling::Tiler;
+use glaze_config::tiling::{Command, Settings, Style};
 
 /// A shortcut that is only tapped moves the window at once, without a frame that flashes.
 const HELD: Duration = Duration::from_millis(120);
 /// How often it is made sure that the Windows key is still held.
 const CHECK: Duration = Duration::from_millis(300);
+/// Windows arrange themselves this long after that was switched on: a style that is only passed on
+/// the way to another moves nothing.
+const STARTS: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct Arranging {
     chosen: Option<Chosen>,
     plate: Plate,
     zones: Option<Zones>,
+    tiler: Option<Tiler>,
+    /// The tiler that is about to start.
+    starts: Option<(Settings, Instant)>,
+    /// A game is played.
+    paused: bool,
 }
 
 /// The window that was in front, and where it goes.
@@ -56,6 +66,72 @@ impl Arranging {
     pub fn follow(&mut self, zones: bool, waker: &Waker) {
         if zones != self.zones.is_some() {
             self.zones = zones.then(|| Zones::follow(waker.clone()));
+        }
+    }
+
+    /// Whether windows arrange themselves, and how.
+    pub fn tile(&mut self, settings: Settings) {
+        self.starts = None;
+        if settings.style == Style::Off {
+            if self.tiler.take().is_some() {
+                self.plate.hide();
+            }
+        } else if let Some(tiler) = &mut self.tiler {
+            tiler.update(settings);
+        } else {
+            self.starts = Some((settings, Instant::now() + STARTS));
+        }
+    }
+
+    /// While a game is played nothing here moves windows.
+    pub fn pause(&mut self, on: bool) {
+        self.paused = on;
+        if let Some(tiler) = &mut self.tiler {
+            tiler.pause(on);
+            self.plate.hide();
+        }
+    }
+
+    pub fn displays_changed(&mut self) {
+        if let Some(tiler) = &mut self.tiler {
+            tiler.displays_changed();
+        }
+    }
+
+    pub fn command(&mut self, command: Command) {
+        if let Some(tiler) = &mut self.tiler {
+            tiler.command(command);
+        }
+    }
+
+    /// The overview of the workspaces.
+    pub fn owns(&self, id: SurfaceId) -> bool {
+        self.tiler.as_ref().is_some_and(|t| t.owns(id))
+    }
+
+    pub fn event(&mut self, ui: &mut Ui, event: &Event) {
+        if let Some(tiler) = &mut self.tiler {
+            tiler.pointed(ui, event);
+        }
+    }
+
+    fn follow_tiler(&mut self, ui: &mut Ui, look: &Look, now: Instant) {
+        if let Some((settings, _)) = self.starts.take_if(|(_, at)| *at <= now && !self.paused) {
+            match Tiler::start(settings) {
+                Ok(tiler) => self.tiler = Some(tiler),
+                Err(e) => log::warn!("windows don't arrange themselves: {e:#}"),
+            }
+        }
+        let Some(tiler) = &mut self.tiler else { return };
+        tiler.slides = look.opening.enabled;
+        tiler.process(now);
+        tiler.show(ui, || look.theme());
+        let Some(landing) = tiler.landing() else { return self.plate.hide() };
+        let (area, scale) = (landing.area, landing.scale);
+        let frame = Frame { area, zones: Vec::new(), scale, accent: look.theme().color.accent };
+        let from = look.opening.enabled.then_some(area);
+        if let Err(e) = self.plate.show(ui, frame, Some(landing.window), from) {
+            log::warn!("where the window goes: {e:#}");
         }
     }
 
@@ -148,10 +224,14 @@ impl Arranging {
 
     pub fn due(&self) -> Option<Instant> {
         let chosen = self.chosen.as_ref();
-        [self.plate.due(), chosen.map(|c| c.check), chosen.and_then(|c| c.shows)].into_iter().flatten().min()
+        let starts = self.starts.as_ref().filter(|_| !self.paused).map(|(_, at)| *at);
+        let tiler = self.tiler.as_ref().and_then(Tiler::due);
+        let own = [self.plate.due(), chosen.map(|c| c.check), chosen.and_then(|c| c.shows)];
+        own.into_iter().chain([starts, tiler]).flatten().min()
     }
 
     pub fn tick(&mut self, ui: &mut Ui, look: &Look, now: Instant) {
+        self.follow_tiler(ui, look, now);
         self.plate.tick(ui, now);
         let Some(chosen) = &mut self.chosen else { return };
         if chosen.check <= now {

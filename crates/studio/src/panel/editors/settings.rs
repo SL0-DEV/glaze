@@ -68,6 +68,14 @@ pub fn frame_cap(app: &App, b: &mut B, c: &mut Col, path: &str, inherit: &str) {
 }
 
 pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
+    if edit.doc == DocId::Config && edit.path.as_ref() == "/tiling/style" {
+        // Windows side by side want some room between them, unless the person has chosen how much.
+        let gap = (!value.is_null() && app.get(DocId::Config, "/arrange/gap").is_none()).then(|| ("/arrange/gap", serde_json::json!(TILING_GAP)));
+        let ops = [("/tiling/style", value.clone())].into_iter().chain(gap);
+        let ops = ops.map(|(path, value)| crate::docs::Op { doc: DocId::Config, path: path.into(), value: (!value.is_null()).then_some(value) });
+        app.apply(&edit.label, ops.collect());
+        return true;
+    }
     if edit.doc != DocId::Studio {
         return false;
     }
@@ -92,6 +100,26 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         app.set(&Edit::new(DocId::Config, path, "Frame rate"), value.clone());
     }
     true
+}
+
+#[cfg(test)]
+mod tiling_tests {
+    use super::*;
+
+    #[test]
+    fn windows_side_by_side_get_room_between_them_once() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.panel = Some(crate::panel::State::default());
+        let style = |value: Value| Action::Set(Edit::new(DocId::Config, "/tiling/style", "Style"), value);
+        app.run(style("share".into()));
+        assert_eq!(app.get(DocId::Config, "/arrange/gap"), Some(&TILING_GAP.into()));
+        app.set(&Edit::new(DocId::Config, "/arrange/gap", "Room"), 0.into());
+        app.run(style("scroll".into()));
+        assert_eq!(app.get(DocId::Config, "/arrange/gap"), Some(&0.into()), "what the person chose stays");
+        app.run(style(Value::Null));
+        assert_eq!(app.get(DocId::Config, "/tiling/style"), None);
+    }
 }
 
 #[cfg(test)]
@@ -222,8 +250,105 @@ const ZONES: [(&str, &[[f32; 4]]); 8] = [
     ]),
 ];
 
+/// What windows that arrange themselves start with, in px.
+const TILING_GAP: u32 = 8;
+
+/// How windows can arrange themselves: the value, its name, what it does and a small picture. The
+/// last one goes on beside the screen.
+const STYLES: [(&str, &str, &str, &[[f32; 4]]); 3] = [
+    ("off", "Off", "", &[[0.06, 0.08, 0.6, 0.6], [0.24, 0.24, 0.6, 0.6], [0.4, 0.4, 0.54, 0.52]]),
+    (
+        "share",
+        "Share the screen",
+        "All windows share the screen, and each new one makes the others smaller.",
+        &[[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
+    ),
+    (
+        "scroll",
+        "In a row",
+        "Windows keep their size in a row that goes on beside the screen, and the screen follows the one you use.",
+        &[[-0.12, 0.0, 0.14, 1.0], [0.02, 0.0, 0.46, 1.0], [0.48, 0.0, 0.46, 1.0], [0.94, 0.0, 0.2, 1.0]],
+    ),
+];
+
+/// The keys that windows which arrange themselves have.
+const TILING_KEYS: [(&str, &str); 11] = [
+    ("All windows from above", "Win W"),
+    ("Go to another window", "Win + arrows"),
+    ("Move the window", "Win Shift + arrows"),
+    ("Workspace above or below", "Win PgUp / PgDn"),
+    ("Take the window there", "Win Shift PgUp / PgDn"),
+    ("Another width", "Win Z"),
+    ("Another height", "Win Shift Z"),
+    ("Full width", "Win F"),
+    ("Maximize", "Win Shift F"),
+    ("Let it float, or not any more", "Win Y"),
+    ("Show windows above one another as tabs", "Win T"),
+];
+
+/// The first choice of the page. True when windows arrange themselves.
+fn tiling(app: &App, b: &mut B, c: &mut Col) -> bool {
+    let s = crate::settings::Setting::get("tiling").unwrap();
+    crate::ui::anchor(app, s.id, c.view, c.y);
+    crate::panel::controls::section(b, c, s.label);
+    let now = app.get(DocId::Config, "/tiling/style").and_then(Value::as_str).unwrap_or("off");
+    let tiles: Vec<_> = STYLES
+        .iter()
+        .map(|(id, name, ..)| {
+            let value = if *id == "off" { Value::Null } else { Value::from(*id) };
+            (*name, now == *id, Action::Set(Edit::new(DocId::Config, "/tiling/style", s.label), value))
+        })
+        .collect();
+    crate::panel::choosers::tiles(app, b, c, key("panel-tiling"), 3, &tiles, &[], |b, i, picture| {
+        let inside = picture.inflate(-b.px(8.0));
+        let (gap, ink, ground) = (b.px(2.0), b.p.ink3, b.p.well);
+        for [x, y, w, h] in STYLES[i].3 {
+            let place = Rect::new(
+                inside.left + inside.width() * x,
+                inside.top + inside.height() * y,
+                inside.width() * w,
+                inside.height() * h,
+            );
+            let window = place.inflate(-gap);
+            // One that lies over another covers it.
+            b.fill(place, b.px(6.0), ground);
+            b.fill(window, b.px(4.0), ink.with_alpha(0.3));
+        }
+    });
+    let (.., what, _) = STYLES.iter().find(|s| s.0 == now).unwrap_or(&STYLES[0]);
+    notice(b, c, if what.is_empty() { s.hint } else { what });
+    now != "off"
+}
+
+/// What goes with windows that arrange themselves.
+fn tiling_details(app: &App, b: &mut B, c: &mut Col) {
+    group(b, c, "", |b, c| rows(app, b, c, &["arrange_gap", "arrange_drag"]));
+    let float: Vec<String> = app
+        .get(DocId::Config, "/tiling/float")
+        .and_then(|float| serde_json::from_value(float.clone()).ok())
+        .unwrap_or_default();
+    if !float.is_empty() {
+        group(b, c, "Left where they are", |b, c| {
+            for exe in &float {
+                let rest: Vec<&String> = float.iter().filter(|e| *e != exe).collect();
+                let value = if rest.is_empty() { Value::Null } else { serde_json::json!(rest) };
+                let edit = Edit::new(DocId::Config, "/tiling/float", "Arrange its windows");
+                action_row(b, c, exe.trim_end_matches(".exe"), "", "Arrange", true, Action::Set(edit, value));
+            }
+        });
+    }
+    notice(b, c, "To leave a program where it is, right-click it in the dock.");
+    if app.get(DocId::Config, "/tiling/keybindings").is_none() {
+        group(b, c, "Keys", |b, c| shortcuts(b, c, &TILING_KEYS));
+    }
+}
+
 pub fn arrange(app: &App, b: &mut B, c: &mut Col) {
     page_title(app, b, c, "Moving windows", "");
+    if tiling(app, b, c) {
+        // The arrows and the zones are for windows that the person places.
+        return tiling_details(app, b, c);
+    }
     group(b, c, "With the Windows key", |b, c| rows(app, b, c, &["arrange_drag", "arrange_keys"]));
     group(b, c, "", |b, c| rows(app, b, c, &["arrange_gap"]));
     let s = crate::settings::Setting::get("arrange_zones").unwrap();
@@ -599,33 +724,28 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
         ("Lists", &[("Move selected row", "Alt ↑ / Alt ↓")][..]),
     ];
     for (heading, shortcuts) in sections {
-        group(b, c, heading, |b, c| {
-            for (label, keys) in shortcuts {
-                let style = crate::panel::controls::font(b, 10.5, 500);
-                let key_w = b.measure(keys, &style).0;
-                let title = crate::panel::controls::font(b, 12.0, 400);
-                let room = c.w - key_w - b.px(12.0);
-                if room < b.px(96.0) {
-                    c.y += b.paragraph(c.x, c.y, c.w, label, &title, height(b, 18.0), b.p.ink1);
-                    c.y += b.paragraph(c.x, c.y, c.w, keys, &style, height(b, 18.0), b.p.ink3) + b.px(8.0);
-                    continue;
-                }
-                let line = height(b, 18.0);
-                let label_h = b.text.lines(label, &title, room, usize::MAX).len() as f32 * line;
-                let h = height(b, 36.0).max(label_h + b.px(6.0));
-                b.paragraph(c.x, c.y + (h - label_h) / 2.0, room, label, &title, line, b.p.ink1);
-                text(
-                    b,
-                    Rect::new(c.right() - key_w, c.y, key_w, h),
-                    keys,
-                    10.5,
-                    500,
-                    b.p.ink3,
-                    Align::End,
-                );
-                c.y += h;
-            }
-        });
+        group(b, c, heading, |b, c| self::shortcuts(b, c, shortcuts));
+    }
+}
+
+/// What keys do: the label and the keys of each.
+fn shortcuts(b: &mut B, c: &mut Col, list: &[(&str, &str)]) {
+    for (label, keys) in list {
+        let style = crate::panel::controls::font(b, 10.5, 500);
+        let key_w = b.measure(keys, &style).0;
+        let title = crate::panel::controls::font(b, 12.0, 400);
+        let room = c.w - key_w - b.px(12.0);
+        if room < b.px(96.0) {
+            c.y += b.paragraph(c.x, c.y, c.w, label, &title, height(b, 18.0), b.p.ink1);
+            c.y += b.paragraph(c.x, c.y, c.w, keys, &style, height(b, 18.0), b.p.ink3) + b.px(8.0);
+            continue;
+        }
+        let line = height(b, 18.0);
+        let label_h = b.text.lines(label, &title, room, usize::MAX).len() as f32 * line;
+        let h = height(b, 36.0).max(label_h + b.px(6.0));
+        b.paragraph(c.x, c.y + (h - label_h) / 2.0, room, label, &title, line, b.p.ink1);
+        text(b, Rect::new(c.right() - key_w, c.y, key_w, h), keys, 10.5, 500, b.p.ink3, Align::End);
+        c.y += h;
     }
 }
 

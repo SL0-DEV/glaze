@@ -1,0 +1,119 @@
+# What to know about windows of other programs that are arranged (docs/tiling.md).
+# float: it stays where its program puts it; force: it is arranged although it looks like a dialog;
+# layered: it is a normal window although it is a layered one.
+# Then what its program's file (exe), its class or its title is (=), has in it (~), begins (^) or
+# ends ($) with, or isn't (!); all of them, with tabs between.
+# From komorebi's application list: see APPLICATIONS.md.
+float	exe=1Password.exe
+float	class~AbletonVstPlugClass
+float	class~Vst3PlugWindow
+float	class=DroverLord - Window Class
+force	title=Affinity Designer 2
+float	exe=Designer.exe
+force	title=Affinity Photo 2
+float	exe=Photo.exe
+force	title=Affinity Publisher 2
+float	exe=Publisher.exe
+float	title$Meeting Controls
+float	class~Afx:	exe=acad.exe
+float	class^HwndWrapper[DefaultDomain	exe=acad.exe
+float	title^Window Spy
+float	exe=AutoHotkeyUX.exe
+float	exe=Bloxstrap.exe
+float	class=SunAwtDialog
+float	title=Calculator
+float	exe=SelfService.exe
+float	exe=Core Temp.exe
+float	exe=CredentialUIBroker.exe
+float	class~TApplication
+float	class~TWizardForm
+layered	exe=Discord.exe
+float	exe=Dropbox.exe
+float	exe=Elephicon.exe
+float	exe=Camera Hub.exe
+float	exe=ControlCenter.exe
+float	exe=WaveLink.exe
+force	class~EVERYTHING_(1.5a)
+force	exe=GalaxyClient.exe
+float	class~Chrome_RenderWidgetHostHWND
+float	exe=git-credential-manager.exe
+force	exe=GodotManager.exe
+float	exe=GoogleDriveFS.exe
+float	exe=Guitar Rig 7.exe
+float	exe=keyviz.exe
+float	exe=LogiBolt.exe
+float	exe=LogiTune.exe
+float	exe=LogiOptionsUI.exe
+force	exe=ManicTimeClient.exe
+float	class~#32770
+layered	exe=EXCEL.EXE
+float	class~_WwB
+layered	exe=OUTLOOK.EXE
+float	class=MsoSplash
+float	exe=MSPCManager.exe
+layered	exe=POWERPNT.EXE
+float	title~Microsoft Teams Notification
+float	title~Microsoft Teams Call
+layered	exe=WINWORD.EXE
+float	class~MozillaTaskbarPreviewClass
+float	title=Picture-in-Picture	exe=firefox.exe
+force	exe=nhm_app.exe
+float	exe=NohBoard.exe
+float	class~OneDriveReactNativeWin32WindowClass
+float	exe=Paradox Launcher.exe
+float	exe=Playnite.FullscreenApp.exe
+float	exe=PowerToys.ColorPickerUI.exe
+float	exe=PowerToys.CropAndLock.exe
+float	exe=PowerToys.ImageResizer.exe
+float	exe=PowerToys.Peek.UI.exe
+float	exe=PowerToys.PowerLauncher.exe
+float	exe=PowerToys.PowerAccent.exe
+float	exe=ProcessHacker.exe
+float	title~图片查看器
+float	title~群聊的聊天记录
+float	title~语音通话
+float	exe=QuickLook.exe
+float	exe=RepoZ.exe
+float	title~PopupMessageWindow
+float	exe=RoundedTB.exe
+float	exe=sideloadly.exe
+float	class~obj_App
+float	class~obj_Form
+float	exe=SnippingTool.exe
+float	exe=steamwebhelper.exe	title!Steam
+float	title~notificationtoasts_
+float	exe=SystemInformer.exe
+float	class~Shell_Dialog
+float	class~TaskManagerWindow
+float	class=TDLG2FILEACTIONMIN
+float	exe=tcconfig.exe
+float	exe=TranslucentTB.exe
+force	class=WeChatMainWndForPC
+float	class=WeChatLoginWndForPC
+float	class=FileListMgrWnd
+float	class=CWebviewControlHostWnd
+float	class=ChatWnd
+float	class=EmotionTipWnd
+float	class=ChatContactMenu
+float	exe=WeChatAppEx.exe
+float	exe=winzip32.exe
+float	exe=winzip64.exe
+force	class=ConsoleWindowClass
+float	class~OperationStatusWindow
+float	title~Control Panel
+float	exe=msiexec.exe
+float	class~android(splash)
+float	exe=wusa.exe
+float	title~Hotkey sink
+float	exe=zebar.exe
+float	title=Picture-in-Picture	exe=zen.exe
+float	exe=Zoom.exe
+float	exe=komorebi-gui.exe
+float	exe=paintdotnet.exe
+float	exe=pinentry.exe
+float	exe=ueli.exe
+force	class=VISIOA
+float	class=VISIOS
+float	class=VISIOQ
+float	title=Picture-in-Picture	exe=chrome.exe
+float	title=Picture-in-Picture	exe=msedge.exe

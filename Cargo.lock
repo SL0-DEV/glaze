@@ -1684,6 +1684,7 @@ name = "glaze-config"
 version = "0.6.15"
 dependencies = [
  "anyhow",
+ "glaze-tiling",
  "serde",
  "serde_json",
 ]
@@ -2115,6 +2116,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows",
+]
+
+[[package]]
+name = "glaze-tiling"
+version = "0.6.15"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -311,6 +311,13 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ```
 
+## Programs whose windows need care
+
+`crates/shell/src/tiling/applications.txt` is adapted from the list in
+[komorebi-application-specific-configuration](https://github.com/LGUG2Z/komorebi-application-specific-configuration),
+Copyright (c) 2024 Jade Iqbal, MIT ([licence](crates/shell/src/tiling/applications.LICENSE)). Nothing else of
+komorebi is in Glaze.
+
 ## Speech files, downloaded by the person
 
 Not part of Glaze's packages. Dictation gets them from where their makers publish them, once somebody

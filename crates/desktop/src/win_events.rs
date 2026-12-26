@@ -34,6 +34,10 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static SCOPES_DIRTY: AtomicBool = AtomicBool::new(true);
 static DELIVERED: AtomicU64 = AtomicU64::new(0);
 static HOOKS: AtomicUsize = AtomicUsize::new(0);
+/// The hook thread (0: none).
+static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+/// Programs whose windows arrange themselves: where those are is followed too.
+static ARRANGED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// A subscriber recorded something during the current batch.
 static NOTIFIED: AtomicBool = AtomicBool::new(false);
 /// The thread that installed the source (0: none), woken after a batch that [`notify`]d.
@@ -48,6 +52,31 @@ const BATCH: Duration = Duration::from_millis(25);
 /// (it is woken once, after the batch).
 pub fn notify() {
     NOTIFIED.store(true, Ordering::Relaxed);
+}
+
+/// Follows the windows of these programs, and no longer once that is dropped.
+#[derive(Default)]
+pub struct Arranged(Vec<u32>);
+impl Arranged {
+    pub fn follow(&mut self, processes: impl IntoIterator<Item = u32>) {
+        let mut processes: Vec<_> = processes.into_iter().collect();
+        processes.sort_unstable();
+        processes.dedup();
+        if processes != self.0 {
+            self.0.clone_from(&processes);
+            *ARRANGED.lock().unwrap() = processes;
+            SCOPES_DIRTY.store(true, Ordering::Relaxed);
+            // SAFETY: a stale thread id just fails; the message only wakes it.
+            let _ = unsafe {
+                PostThreadMessageW(HOOK_THREAD.load(Ordering::Relaxed), WM_NULL, WPARAM(0), LPARAM(0))
+            };
+        }
+    }
+}
+impl Drop for Arranged {
+    fn drop(&mut self) {
+        self.follow([]);
+    }
 }
 
 /// Dropping a subscription removes it without touching another thread's native hooks.
@@ -117,7 +146,7 @@ fn hook_thread(started: &std::sync::mpsc::Sender<u32>) {
     let mut hooks: Vec<HWINEVENTHOOK> = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART),
+        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
         (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
         (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -132,6 +161,7 @@ fn hook_thread(started: &std::sync::mpsc::Sender<u32>) {
     // SAFETY: messages of this thread's own queue; WM_QUIT ends the loop before unhooking.
     unsafe {
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        HOOK_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
         let _ = started.send(GetCurrentThreadId());
         'run: loop {
             MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -152,11 +182,12 @@ fn hook_thread(started: &std::sync::mpsc::Sender<u32>) {
             std::thread::sleep(BATCH);
         }
     }
+    HOOK_THREAD.store(0, Ordering::Relaxed);
     unhook(&mut hooks);
     unhook(&mut scopes.locations);
 }
 
-/// The location hooks, scoped to the foreground app's and Explorer's processes.
+/// The location hooks, scoped to the processes of the foreground app, of Explorer and of [`Arranged`].
 #[derive(Default)]
 struct Scopes {
     locations: Vec<HWINEVENTHOOK>,
@@ -175,6 +206,7 @@ impl Scopes {
         }
         let mut processes: Vec<_> = [front, explorer]
             .into_iter()
+            .chain(ARRANGED.lock().unwrap().iter().copied())
             .filter(|&pid| pid != 0 && pid != std::process::id())
             .collect();
         processes.sort_unstable();
