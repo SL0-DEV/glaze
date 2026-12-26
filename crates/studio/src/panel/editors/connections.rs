@@ -779,5 +779,9 @@ mod tests {
         assert_eq!(app.docs.undo_count(), 1);
         app.run(Action::Undo);
         assert_eq!(app.docs.doc(DocId::Bars).raw, bars);
+        // The live pill, which What's new offers, has the middle of the top bar.
+        app.nav.display = 0;
+        connection_module(&mut app, "live", crate::actions::Bar::Top, true);
+        assert_eq!(app.docs.doc(DocId::Bars).raw.pointer("/top/center"), Some(&json!(["live"])));
     }
 }
