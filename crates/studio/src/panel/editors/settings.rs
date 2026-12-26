@@ -1,5 +1,5 @@
 use glaze_config::desktop_menu::{Builtin, Entry, default_items};
-use glaze_config::dictation::{self, DictationConfig};
+use glaze_config::dictation::{self, DictationConfig, SpeechModel};
 use glaze_ui::Rect;
 use glaze_ui::controls::Align;
 use serde_json::Value;
@@ -596,7 +596,7 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
         crate::ui::anchor(app, "dictation_files", c.view, c.y);
         let label = crate::settings::Setting::get("dictation_files").unwrap().label;
         let size = glaze_theme::media::size_label;
-        let missing = if app.fixture { chosen.model.bytes() + dictation::ENGINE_BYTES } else { chosen.model.missing() };
+        let missing = if app.fixture { SpeechModel::Quick.bytes() + dictation::ENGINE_BYTES } else { chosen.model().missing() };
         if missing > 0 {
             let hint = format!("{}, once. What you say never leaves this PC", size(missing));
             action_row(b, c, label, &hint, "Download…", true, Action::Panel(Command::Dictation(true)));

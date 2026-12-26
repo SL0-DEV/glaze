@@ -17,7 +17,7 @@ replace_settings	Settings	In place of Windows	replace windows settings control p
 replace_tasks	Task Manager	In place of Windows	replace windows task manager processes shortcut
 replace_search	Search, Run, clipboard history and emoji	In place of Windows	replace windows launcher run box clipboard emoji shortcut
 replace_switcher	Window switcher	In place of Windows	replace windows alt tab task switch windows shortcut
-replace_volume	Volume keys	In place of Windows	replace windows volume keys sound osd popup overlay mute
+replace_volume	Volume and language keys	In place of Windows	replace windows volume keys sound osd popup overlay mute win space keyboard layout input switch
 replace_calculator	Calculator	In place of Windows	replace windows calculator key
 replace_clock	Clock	In place of Windows	replace windows clock alarms timers stopwatch
 replace_notes	Text and documents	In place of Windows	replace windows notepad notes txt markdown pdf word book default app
@@ -49,7 +49,7 @@ record_gif	Also save a GIF	Capture	screen recording video animation record
 dictation_shortcut	Dictate with Ctrl+Win	Capture	dictation speech voice typing speak text microphone write words whisper talk win h hands free
 dictation_pause	Stops by itself	Capture	dictation speech voice silence end hands free automatic
 dictation_language	Spoken language	Capture	dictation speech voice
-dictation_model	Understanding	Capture	dictation speech voice model quality whisper
+dictation_model	Understanding	Capture	dictation speech voice model quality whisper arabic
 dictation_tidy	Write it as if typed	Capture	dictation speech voice filler words tidy clean repeats format punctuation
 dictation_words	Your words	Capture	dictation speech voice spelling names dictionary vocabulary
 dictation_files	Speech files	Capture	dictation speech voice download remove space

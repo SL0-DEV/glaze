@@ -32,9 +32,9 @@ fn write_down(call: &Call, so_far: SoFar) -> Result<Answer> {
     ensure!(path.is_absolute() && path.is_file(), "Give the full path to a sound or video file.");
     let mut config = glaze_config::Config::load()?.dictation;
     ensure!(
-        config.model.is_here(),
+        config.model().is_here(),
         "The speech files aren’t on this PC yet ({}). Ask the person to open Dictate in Glaze’s launcher and download them.",
-        glaze_theme::media::size_label(config.model.missing()),
+        glaze_theme::media::size_label(config.model().missing()),
     );
     config.language = language.or(config.language);
     let parts = crate::transcript::write_down(&path, &config, &mut |done, of| {

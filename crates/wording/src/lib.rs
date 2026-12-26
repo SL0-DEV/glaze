@@ -1,7 +1,22 @@
 //! Makes dictated words read as if they had been typed (docs/dictation.md): the person's own
 //! spellings, without "um" and what was taken back, new lines and lists where they were spoken, and
 //! the marks of the script. All of it on this PC, by fixed rules; a small model helps with English.
+use regex::Regex;
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a fixed pattern")
+}
+
+/// A pattern that is read once.
+macro_rules! regex {
+    ($pattern:expr) => {{
+        static REGEX: std::sync::LazyLock<::regex::Regex> = std::sync::LazyLock::new(|| crate::regex($pattern));
+        &*REGEX
+    }};
+}
+
 mod cleaner;
+mod lists;
 mod rules;
 
 pub use cleaner::{Cleaner, FILES};

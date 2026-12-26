@@ -549,9 +549,9 @@ pub static SETTINGS: &[Setting] = &[
             (r#""fa""#, "Persian"), (r#""pl""#, "Polish"), (r#""pt""#, "Portuguese"), (r#""ro""#, "Romanian"), (r#""ru""#, "Russian"),
             (r#""es""#, "Spanish"), (r#""sv""#, "Swedish"), (r#""tr""#, "Turkish"), (r#""uk""#, "Ukrainian"), (r#""ur""#, "Urdu"),
             (r#""vi""#, "Vietnamese")], "null", CAPTURE).words("dictation speech voice"),
-    sel("dictation_model", "Understanding", "“Fewer mistakes” is best for Arabic and English in one sentence", C, "/dictation/model",
-        &[(r#""quick""#, "Quick (335 MB)"), (r#""accurate""#, "Fewer mistakes (1.4 GB)"), (r#""languages""#, "99 languages (172 MB)")],
-        r#""quick""#, CAPTURE).words("dictation speech voice model quality whisper"),
+    sel("dictation_model", "Understanding", "Automatic is the quick one, and “Fewer mistakes” with an Arabic keyboard", C, "/dictation/model",
+        &[("null", "Automatic"), (r#""quick""#, "Quick (335 MB)"), (r#""accurate""#, "Fewer mistakes (1.4 GB)"), (r#""languages""#, "99 languages (172 MB)")],
+        "null", CAPTURE).words("dictation speech voice model quality whisper arabic"),
     sw("dictation_tidy", "Write it as if typed", "Leaves out “um” and what you take back, and writes lists, numbers and “new line”", C, "/dictation/tidy", true, CAPTURE)
         .words("dictation speech voice filler words tidy clean repeats format punctuation"),
     txt("dictation_words", "Your words", C, "/dictation/words", WORDS_HINT, CAPTURE)

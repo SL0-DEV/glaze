@@ -344,7 +344,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/capture/recording/pointer": { "type": "boolean", "default": true },
                 "/capture/recording/gif": { "type": "boolean", "default": false },
                 "/dictation/shortcut": { "type": "boolean", "default": false },
-                "/dictation/model": { "type": "enum", "values": ["quick", "accurate", "languages"], "default": "quick" },
+                "/dictation/model": { "type": "enum", "values": ["quick", "accurate", "languages"], "nullable_or_remove": "absent is accurate with an Arabic keyboard on a fast PC, else quick" },
                 "/dictation/language": { "type": "string", "nullable_or_remove": "absent hears the language each time" },
                 "/dictation/tidy": { "type": "boolean", "default": true, "note": "written as if typed: no um, repeats or what was taken back; spoken new lines, lists, numbers" },
                 "/dictation/pause": { "type": "integer", "values": [0, 3, 5, 10, 30], "default": 5, "note": "seconds of silence that end it without the keys held; 0 never" },

@@ -28,7 +28,7 @@ program listens to Ctrl+Win too (Wispr Flow does), change it there or switch one
 | Choice | |
 |---|---|
 | Spoken language | *Heard each time* finds it by itself, and is right for two languages in one sentence. Say which one if you often speak only a word or two |
-| Understanding | *Quick*: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. *Fewer mistakes*: the same ones, for a fast PC; half as many as the quick one where Arabic and English are mixed. *99 languages*: all others too, with more mistakes |
+| Understanding | *Automatic* takes *Fewer mistakes* where Arabic is among the keyboard languages, on a PC with 8 GB and four cores, else *Quick*. *Quick*: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. *Fewer mistakes*: the same ones, for a fast PC. It understands how Arabic is spoken and not only how it is written, and makes half as many mistakes as the quick one where Arabic and English are mixed. *99 languages*: all others too, with more mistakes |
 | Stops by itself | After how much silence, when you don't hold the keys. Or never |
 | Write it as if typed | See below |
 | Your words | Names and words as you write them, one on each line: `useState` is then written where "use state" is heard. `cloud code = Claude Code` writes the second for the first |
@@ -42,7 +42,11 @@ What is said and what one would type are not the same. With *Write it as if type
 - "Um, let's meet on Monday, no wait, Tuesday" is *Let's meet on Tuesday*. "الأحد، لا قصدي الاثنين" is
   *الاثنين*.
 - "New line" and "new paragraph" ("سطر جديد", "فقرة جديدة") begin one, but not in "a new line of shoes".
-- "I need three things. First … second … third …" ("أولا … ثانيا … ثالثا …") is a list with numbers.
+- "I need three things. First … second … third …" is a list with numbers. So are "number one … number
+  two …", "one, … two, …", "the first thing is …", and in Arabic "أولا …", "رقم واحد …", "واحد …", "أول شي …"
+  and "النقطة الأولى …". "Bullet point …" ("نقطة جديدة") makes one without numbers, and so do "my shopping
+  list is milk, eggs and bread" and "three things: a, b and c" ("قائمة المشتريات حليب وبيض وخبز").
+  Counting to four isn't a list, nor is "I have two cats, a dog and three birds".
 - "john dot smith at example dot com", "source slash main dot rs" and "two hundred fifty dollars" are an
   address, a file and $250.
 - Arabic has its own marks (، ؛ ؟), a question ends with one, and dialect stays dialect.
@@ -71,7 +75,9 @@ noise, taken back, or part of a number, an address or code. Fixed rules then dec
 It takes 10 ms for a sentence and a fifth of a second to open, beside the last work of the speech model.
 
 Measured with the quick model on a Ryzen 7 7800X3D, without its graphics card: 11 s of English take
-0.6 s, the model opens in 0.1 s (0.6 s the first time after a restart).
+0.6 s, the model opens in 0.1 s (0.6 s the first time after a restart). *Fewer mistakes* takes 1.0 s for 7 s
+of Arabic. Of nine models tried on one recording of Levantine and Gulf Arabic, spoken fast, it alone wrote
+every word down: Whisper large v3, Voxtral Mini 4B, Qwen3-ASR 1.7B and Cohere's own Arabic model did not.
 
 The program that runs the models is [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp),
 which [Handy](https://github.com/cjpais/Handy) uses too. Each file has a fixed version and is checked

@@ -143,7 +143,8 @@ You can also keep Windows' taskbar. [More about bars](docs/bars.md).
   layouts, or windows that arrange themselves, side by side or in a row that scrolls.
   [More](docs/desktop-tools.md#moving-windows)
 - **Dictation:** hold **Ctrl+Win** and speak into any program. Your PC writes it down by itself, without
-  the ums and with the last thing you meant.
+  the ums, with the last thing you meant, and with lists where you count. English, Arabic as it is
+  spoken, and more.
 - **Snippets:** `;addr` becomes your address in any program.
 
 The first two stay off until you switch them on.

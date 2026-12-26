@@ -341,7 +341,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
         Stage::Hearing { done: 0, of: 0 }
     };
     let mut stage = match &file {
-        _ if !config.model.is_here() => Stage::Offer(config.model.missing()),
+        _ if !config.model().is_here() => Stage::Offer(config.model().missing()),
         Some(file) => read(file),
         None => {
             voice = listen(&handle, turn, &config);
@@ -350,7 +350,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
     };
     if file.is_none() {
         handle.spawn("escape", |h| on_escape(h));
-        if config.model.is_here() {
+        if config.model().is_here() {
             let helped = config.clone();
             handle.spawn("helpers", move |_| {
                 if let Err(error) = speech::get_helpers(&helped) {
@@ -375,8 +375,8 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
             Some(Act::Finish) => replies.push(Reply::Finish),
             Some(Act::Close) => replies.push(Reply::Cancel),
             Some(Act::Get) => {
-                stage = Stage::Getting { got: 0, of: config.model.missing() };
-                let (model, cancelled) = (config.model, cancelled.clone());
+                stage = Stage::Getting { got: 0, of: config.model().missing() };
+                let (model, cancelled) = (config.model(), cancelled.clone());
                 handle.spawn("speech-files", move |h| {
                     let mut told = Instant::now();
                     let done = speech::get(model, &mut |got| {
@@ -400,7 +400,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
                     stage = Stage::Writing;
                 }
                 (Reply::Key(Told::Forget), Stage::Listening) if since.elapsed() < BRIEF => stopped = true,
-                (Reply::Key(Told::Again), Stage::Note(..)) if file.is_none() && config.model.is_here() => {
+                (Reply::Key(Told::Again), Stage::Note(..)) if file.is_none() && config.model().is_here() => {
                     turn += 1;
                     voice = listen(&handle, turn, &config);
                     pill.update(|p| (p.so_far, p.levels, p.left) = (String::new(), [0; STEPS], 1.));
@@ -623,7 +623,7 @@ fn hear(voice: &Voice) -> Result<(), &'static str> {
 /// Writes down what is heard: all but the last sentence while it is still spoken, so that little is
 /// left to do once it is over.
 fn write(voice: &Voice, config: &DictationConfig, tell: &Handle<Reply>) -> Result<String> {
-    let mut engine = speech::Engine::open(config.model)?;
+    let mut engine = speech::Engine::open(config.model())?;
     let (mut done, mut words, mut finish) = (0, String::new(), None);
     loop {
         let over = voice.over.load(Relaxed);

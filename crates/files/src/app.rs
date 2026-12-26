@@ -1541,7 +1541,7 @@ impl App {
         if !file.is_absolute() || !glaze_app::media::is_media(file) {
             return None;
         }
-        glaze_config::Config::load().ok().filter(|config| config.dictation.model.is_here())?;
+        glaze_config::Config::load().ok().filter(|config| config.dictation.model().is_here())?;
         let capture = std::env::current_exe().ok()?.with_file_name("glaze-capture.exe");
         capture.is_file().then_some((capture, &entry.path))
     }

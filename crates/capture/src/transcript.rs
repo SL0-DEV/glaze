@@ -46,7 +46,7 @@ pub fn write_down(path: &Path, config: &DictationConfig, tell: &mut dyn FnMut(u3
 
 fn parts(path: &Path, config: &DictationConfig, tell: &mut dyn FnMut(u32, u32) -> bool) -> Result<Vec<Part>> {
     let mut source = Source::open(path)?;
-    let mut engine = Engine::open(config.model)?;
+    let mut engine = Engine::open(config.model())?;
     let (mut sound, mut done, mut more) = (Vec::new(), 0, true);
     let mut parts = Vec::new();
     let second = |samples: usize| (samples / RATE as usize) as u32;

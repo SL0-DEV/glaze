@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -10,7 +12,9 @@ pub struct DictationConfig {
     /// Ctrl and the Windows key listen for as long as they are held, and with Space until nothing
     /// more is said.
     pub shortcut: bool,
-    pub model: SpeechModel,
+    /// Unset: the one for what is written on this PC, see [`Self::model`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<SpeechModel>,
     /// What is spoken, as its two-letter code. Unset, or not known to the model: it is heard each
     /// time.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,7 +40,7 @@ fn is_usual(pause: &u8) -> bool {
 
 impl Default for DictationConfig {
     fn default() -> Self {
-        Self { shortcut: false, model: SpeechModel::default(), language: None, tidy: true, words: String::new(), pause: PAUSE }
+        Self { shortcut: false, model: None, language: None, tidy: true, words: String::new(), pause: PAUSE }
     }
 }
 
@@ -45,9 +49,19 @@ impl DictationConfig {
         *self == Self::default()
     }
 
+    /// The one that understands. The quick one knows Arabic from the news: of a dialect it makes
+    /// other words. Who has an Arabic keyboard gets the larger one, on a PC that keeps up with it.
+    pub fn model(&self) -> SpeechModel {
+        static USUAL: std::sync::LazyLock<SpeechModel> = std::sync::LazyLock::new(|| match writes_arabic() && is_fast() {
+            true => SpeechModel::Accurate,
+            false => SpeechModel::Quick,
+        });
+        self.model.unwrap_or_else(|| *USUAL)
+    }
+
     /// The language to tell the model.
     pub fn spoken(&self) -> Option<&str> {
-        self.language.as_deref().filter(|code| self.model.knows(code))
+        self.language.as_deref().filter(|code| self.model().knows(code))
     }
 
     /// Each of [`Self::words`]: what is heard, where that isn't nearly the same, and what is written.
@@ -57,13 +71,28 @@ impl DictationConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+fn writes_arabic() -> bool {
+    const ARABIC: usize = 0x01;
+    let mut layouts = [HKL::default(); 32];
+    // SAFETY: fills at most the slice it is given.
+    let count = unsafe { GetKeyboardLayoutList(Some(&mut layouts)) }.clamp(0, 32) as usize;
+    layouts[..count].iter().any(|layout| layout.0 as usize & 0x3ff == ARABIC)
+}
+
+/// It needs 1.6 GB while one speaks, and four cores to be done soon after.
+fn is_fast() -> bool {
+    let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a structure of the size it says.
+    let known = unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok();
+    known && memory.ullTotalPhys > 7 << 30 && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpeechModel {
     /// 14 languages, English and Arabic among them, faster than one speaks on any PC.
-    #[default]
     Quick,
-    /// The same languages with fewer mistakes, for a fast PC.
+    /// The same languages with fewer mistakes, and dialects of Arabic, for a fast PC.
     Accurate,
     /// 99 languages.
     Languages,
@@ -146,14 +175,14 @@ mod tests {
         assert!(config.dictation.shortcut && config.dictation.tidy);
         let words = DictationConfig { words: "Glaze\n\n cloud code = Claude Code\r\nx =\n".into(), ..Default::default() };
         assert_eq!(words.spellings().collect::<Vec<_>>(), [(None, "Glaze"), (Some("cloud code"), "Claude Code")]);
-        assert_eq!((config.dictation.model, config.dictation.language.as_deref()), (SpeechModel::Languages, Some("ar")));
+        assert_eq!((config.dictation.model, config.dictation.language.as_deref()), (Some(SpeechModel::Languages), Some("ar")));
     }
 
     #[test]
     fn a_language_the_model_was_not_taught_is_heard_instead() {
         let mut config = DictationConfig { language: Some("tr".into()), ..Default::default() };
         assert_eq!(config.spoken(), None);
-        config.model = SpeechModel::Languages;
+        config.model = Some(SpeechModel::Languages);
         assert_eq!(config.spoken(), Some("tr"));
     }
 }

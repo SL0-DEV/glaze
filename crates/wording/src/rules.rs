@@ -1,18 +1,9 @@
-//! What needs no model: spellings, spoken line breaks, lists, and Arabic.
+//! What needs no model: spellings, spoken line breaks, and Arabic.
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a fixed pattern")
-}
-
-macro_rules! regex {
-    ($pattern:expr) => {{
-        static REGEX: LazyLock<Regex> = LazyLock::new(|| regex($pattern));
-        &*REGEX
-    }};
-}
+use crate::regex;
 
 /// How the person writes something, and what is heard where that isn't nearly the same.
 #[derive(Debug, Clone, Copy)]
@@ -90,7 +81,7 @@ pub fn is_english(text: &str) -> bool {
 pub fn tidy(text: &str) -> String {
     let text = arabic_noise(text);
     let text = breaks(&text);
-    let text = list(&text).unwrap_or(text);
+    let text = crate::lists::list(&text).unwrap_or(text);
     arabic_marks(text.trim())
 }
 
@@ -176,68 +167,6 @@ fn breaks(text: &str) -> String {
     }
     out.push_str(&text[done..]);
     out
-}
-
-/// "First … second … third …" as a list, when there are three or it was announced ("I need two
-/// things: …"). `None` when it isn't one.
-fn list(text: &str) -> Option<String> {
-    const COUNTED: [&str; 8] = [
-        "first(?:ly)?|number one|أولا|أولاً|اولا|أولًا",
-        "second(?:ly)?|number two|ثانيا|ثانياً|ثانيًا",
-        "third(?:ly)?|number three|ثالثا|ثالثاً|ثالثًا",
-        "fourth(?:ly)?|number four|رابعا|رابعاً|رابعًا",
-        "fifth(?:ly)?|number five|خامسا|خامساً|خامسًا",
-        "sixth(?:ly)?|number six|سادسا|سادساً|سادسًا",
-        "seventh(?:ly)?|number seven|سابعا|سابعاً|سابعًا",
-        "eighth(?:ly)?|number eight|ثامنا|ثامناً|ثامنًا",
-    ];
-    static STARTS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-        let one = |words: &&str| regex(&format!(r"(?i)(?:^|[.,،:;؛!?؟\n])\s*(?:(?:and|then|and then)\s+|و)?(?:{words})(?:\s*[,،:]\s*|\s+)"));
-        COUNTED.iter().map(one).collect()
-    });
-    let mut starts: Vec<regex::Match> = Vec::new();
-    for start in STARTS.iter() {
-        match start.find_at(text, starts.last().map_or(0, |last| last.end())) {
-            Some(found) => starts.push(found),
-            None => break,
-        }
-    }
-    let first = starts.first()?;
-    // The mark before "first" belongs to what comes before it.
-    let opener = text[..first.start() + first.as_str().chars().next().filter(|ch| ".,،:;؛!?؟".contains(*ch)).map_or(0, char::len_utf8)].trim();
-    let announced = opener.ends_with(':')
-        || regex!(r"(?i)\b(?:things|steps|points|items|reasons|tasks|list|أشياء|اشياء|خطوات|نقاط|أسباب|أمور|مهام|قائمة)[.,،:]?$").is_match(opener);
-    if starts.len() < 3 && !(announced && starts.len() == 2) {
-        return None;
-    }
-    // The last thing ends with its sentence; more after it is text again.
-    let last = &text[starts.last()?.end()..];
-    let end = regex!(r"[.!?؟](?:\s|$)|\n").find(last).map_or(last.len(), |mark| mark.end());
-    let ends = starts[1..].iter().map(|next| next.start()).chain([starts.last()?.end() + end]);
-    let things: Vec<&str> = starts.iter().zip(ends).map(|(start, end)| text[start.end()..end.max(start.end())].trim()).collect();
-    const LONGEST: usize = 30;
-    if things.iter().any(|thing| thing.is_empty() || thing.split_whitespace().count() > LONGEST || thing.contains('\n')) {
-        return None;
-    }
-    let mut out = opener.trim_end_matches([',', '،', '.', ':']).to_owned();
-    if !out.is_empty() {
-        out.push_str(":\n");
-    }
-    for (n, thing) in things.iter().enumerate() {
-        out.push_str(&format!("{}. {}\n", n + 1, capital(thing.trim_end_matches(['.', ',', '،', ';', '؛']))));
-    }
-    let rest = last[end..].trim();
-    if !rest.is_empty() {
-        out.push('\n');
-        out.push_str(rest);
-    }
-    out.truncate(out.trim_end().len());
-    Some(out)
-}
-
-fn capital(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 fn is_arabic(ch: char) -> bool {
@@ -333,18 +262,6 @@ mod tests {
         assert_eq!(tidy("أرسل التقرير اليوم، سطر جديد، شكرا جزيلا."), "أرسل التقرير اليوم\nشكرا جزيلا.");
         assert_eq!(tidy("هذا سطر جديد في الملف"), "هذا سطر جديد في الملف");
         assert_eq!(tidy("New line."), "");
-    }
-
-    #[test]
-    fn things_counted_out_loud_are_a_list() {
-        assert_eq!(
-            tidy("I need three things. First, a new keyboard. Second, a longer cable, and third, a better chair. Thanks."),
-            "I need three things:\n1. A new keyboard\n2. A longer cable\n3. A better chair\n\nThanks."
-        );
-        assert_eq!(tidy("أحتاج ثلاثة أشياء. أولا، لوحة مفاتيح. ثانيا، كابل أطول. ثالثا كرسي مريح."), "أحتاج ثلاثة أشياء:\n1. لوحة مفاتيح\n2. كابل أطول\n3. كرسي مريح");
-        for text in ["First, thank you. Second, I will be late.", "The first one is good. The second one is not. The third is fine."] {
-            assert_eq!(tidy(text), text);
-        }
     }
 
     #[test]
