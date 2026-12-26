@@ -3507,6 +3507,7 @@ fn load_config(pins: &[Pinned]) -> Result<BarsConfig> {
         look::warn_dropped(&value);
     }
     config.resolve(|| pins.to_vec());
+    glaze_bars::clock::follow_bar(&config);
     Ok(config)
 }
 

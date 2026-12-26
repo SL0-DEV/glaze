@@ -14,7 +14,11 @@ use windows::{
 /// Reads the person's time settings. The window host does this at the start and on changes.
 pub(crate) fn follow() {
     if let Ok(config) = glaze_config::Config::load() {
+        let auto = config.time.hours == glaze_config::time::Hours::Auto;
         clock::set_preferences(config.time);
+        if auto && let Ok(bars) = glaze_bars::config::path().and_then(|p| glaze_bars::BarsConfig::load(&p)) {
+            clock::follow_bar(&bars);
+        }
     }
 }
 
@@ -62,6 +66,16 @@ pub fn date(at: &SYSTEMTIME) -> String {
 /// The time of day, in 12 or 24 hours.
 pub fn time(at: &SYSTEMTIME) -> String {
     clock::time_text(&clock::preferences(), at.wHour.into(), at.wMinute.into(), None)
+}
+
+/// Whether times count to 24, without AM and PM.
+pub fn whole_day() -> bool {
+    clock::uses_24_hours()
+}
+
+/// A time of day that belongs to no date, or with seconds.
+pub fn of_day(hour: u32, minute: u32, second: Option<u32>) -> String {
+    clock::time_text(&clock::preferences(), hour, minute, second)
 }
 
 fn format(at: &SYSTEMTIME, kind: ENUM_DATE_FORMATS_FLAGS, pattern: Option<&str>) -> String {

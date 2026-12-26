@@ -496,7 +496,7 @@ pub static SETTINGS: &[Setting] = &[
         .words("zones fancyzones grid columns ultrawide layout tile snap window"),
     // Time & calendar
     sel("hours", "Time format", "", C, "/time/hours",
-        &[(r#""auto""#, "Like Windows"), (r#""12""#, "12 hour"), (r#""24""#, "24 hour")], r#""auto""#, TIME)
+        &[(r#""auto""#, "Like the bar's clock"), (r#""12""#, "12 hour"), (r#""24""#, "24 hour")], r#""auto""#, TIME)
         .words("12 hour 24 hour am pm clock"),
     sel("hijri", "Hijri calendar", "", C, "/time/hijri",
         &[(r#""off""#, "Off"), (r#""beside""#, "Beside Gregorian"), (r#""primary""#, "Primary")], r#""off""#, TIME)

@@ -12,12 +12,14 @@ use glaze_app::{
     },
     kit::{Slider, Switch},
     parts::{self, TitleBar},
+    when,
 };
 
 type V = El<App>;
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// Minutes of the day as this person writes a time.
 pub fn hm(minute: u16) -> String {
-    format!("{:02}:{:02}", minute / 60, minute % 60)
+    when::of_day((minute / 60).into(), (minute % 60).into(), None)
 }
 fn duration(s: i64) -> String {
     if s >= 3600 {
@@ -39,6 +41,15 @@ fn note(s: impl Into<String>) -> V {
 }
 fn digits(s: String, size: f32) -> V {
     text(s).text_size(size).family("Segoe UI")
+}
+/// A time of day in large digits, its AM or PM small after them.
+fn time_of_day(said: String, size: f32) -> V {
+    let Some((time, half)) = said.split_once(' ') else { return digits(said, size) };
+    line()
+        .align(Align::End)
+        .gap(size / 10.)
+        .child(digits(time.into(), size))
+        .child(row().pad_y(size / 8.).child(digits(half.into(), (size * 0.42).max(12.)).color(token::SECONDARY)))
 }
 fn button(label: &str, action: impl Fn(&mut App) + 'static) -> V {
     row()
@@ -134,7 +145,7 @@ fn editing(m: &App, i: &Item, days: u8) -> V {
             line()
                 .child(
                     field(m, "Time")
-                        .w(105.)
+                        .w(if when::whole_day() { 105. } else { 132. })
                         .text_size(21.)
                         .select_all_on_focus(),
                 )
@@ -200,7 +211,7 @@ fn alarm(m: &App, i: &Item, minute: u16, days: u8) -> V {
         .w(0.)
         .grow(1.)
         .gap(14.)
-        .child(digits(hm(minute), 30.))
+        .child(time_of_day(hm(minute), 30.).min_w(if when::whole_day() { 0. } else { 98. }))
         .child(col().w(0.).grow(1.).child(text(i.name.clone())).child(note(when)));
     tile()
         .key(format!("alarm/{id}"))
@@ -239,8 +250,8 @@ fn alarms(m: &App) -> V {
                     .grow(1.)
                     .gap(14.)
                     .flow_wrap()
-                    .child(digits(
-                        here.map(|t| t.format("%H:%M:%S").to_string())
+                    .child(time_of_day(
+                        here.map(|t| when::of_day(t.hour(), t.minute(), Some(t.second())))
                             .unwrap_or_default(),
                         if m.window.size().0 < 660. { 36. } else { 56. },
                     ))
@@ -572,8 +583,8 @@ fn world(m: &App) -> V {
                     .child(text(name.clone()).font(TextRole::Headline))
                     .child(note(format!("{}  ·  {delta}", at.format("%a %d")))),
             )
-            .child(digits(
-                at.format("%H:%M:%S").to_string(),
+            .child(time_of_day(
+                when::of_day(at.hour(), at.minute(), Some(at.second())),
                 if m.window.size().0 < 660. { 23. } else { 35. },
             ));
         if j != 0 {
@@ -611,10 +622,11 @@ fn ring(m: &App) -> V {
                 m.finish(true, false)
             }))
         }
-        body = body
-            .child(icon(Icon::Bell).size(34.).color(token::ACCENT))
-            .child(section(&i.name).min_w(0.).max_w(315.))
-            .child(buttons)
+        body = body.child(icon(Icon::Bell).size(34.).color(token::ACCENT));
+        if let Kind::Alarm { minute, .. } = i.kind {
+            body = body.child(time_of_day(hm(minute), 34.));
+        }
+        body = body.child(section(&i.name).min_w(0.).max_w(315.)).child(buttons)
     } else if m.busy {
         body = body.child(note("Checking reminder…"))
     }

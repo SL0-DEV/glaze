@@ -141,7 +141,7 @@ renders every widget at every size on 96 and 75 DIP icon grids and fails on pain
 ## Hours and calendars
 
 Set `time.hours` in `config.json` to `"12"`, `"24"` or `"auto"`. Automatic mode follows the
-Windows regional clock and honors a clock widget’s own `format24` setting. The event editor
+clock in the bar, or Windows' regional one without any, and honors a clock widget’s own `format24` setting. The event editor
 accepts either style, including `9pm`, `9.30` and `21:30`. Saved event times stay in 24-hour
 format and event dates stay Gregorian.
 

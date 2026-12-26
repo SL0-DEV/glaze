@@ -68,7 +68,7 @@ pub const GROUPS: &[Group] = &[
                 detail: "In Windows and its apps.",
                 words: "12 am pm time format",
                 kind: Kind::Switch(
-                    || Some(clock::uses_24_hours_with(&Default::default())),
+                    || Some(clock::windows_uses_24_hours()),
                     |on| {
                         let (short, long) = if on { ("HH:mm", "HH:mm:ss") } else { ("h:mm tt", "h:mm:ss tt") };
                         set_locale(LOCALE_SSHORTTIME, short)?;

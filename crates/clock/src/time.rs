@@ -120,16 +120,28 @@ pub fn next(now: i64, minute: u16, days: u8, zone: &Zone) -> Result<i64> {
     bail!("Choose a day and time in the next two weeks.")
 }
 
+/// `19:30`, `7:30 pm` or `7pm`, as minutes of the day.
 pub fn alarm(input: &str) -> Result<u16> {
-    let (h, m) = input
-        .trim()
-        .split_once(':')
+    let input = input.trim().to_lowercase();
+    let half = |words: [&str; 3]| words.into_iter().find_map(|w| input.strip_suffix(w));
+    let (time, noon) = match (half([" am", "am", "a.m."]), half([" pm", "pm", "p.m."])) {
+        (Some(time), _) => (time, Some(0)),
+        (_, Some(time)) => (time, Some(12)),
+        _ => (input.as_str(), None),
+    };
+    let time = time.trim_end();
+    let (h, m) = time
+        .split_once([':', '.'])
+        .or(noon.map(|_| (time, "00")))
         .context("Enter a time like 7:30.")?;
-    let h = h
-        .parse::<u16>()
-        .ok()
-        .filter(|h| *h < 24)
-        .context("Use hours from 0 to 23.")?;
+    let h = h.parse::<u16>().ok();
+    let h = match noon {
+        Some(noon) => h
+            .filter(|h| (1..=12).contains(h))
+            .map(|h| h % 12 + noon)
+            .context("Use hours from 1 to 12 with am and pm.")?,
+        None => h.filter(|h| *h < 24).context("Use hours from 0 to 23.")?,
+    };
     let m = m
         .parse::<u16>()
         .ok()
@@ -198,7 +210,12 @@ mod tests {
             assert!(timer(s).is_err());
         }
         assert!(alarm("24:30").is_err());
-        assert_eq!(alarm("7:30").unwrap(), 450);
+        for (typed, minute) in [("7:30", 450), ("7:30 PM", 1170), ("7pm", 1140), ("12 am", 0), ("12.05 p.m.", 725)] {
+            assert_eq!(alarm(typed).unwrap(), minute, "{typed}");
+        }
+        for typed in ["7", "13 pm", "0:10 am", "pm"] {
+            assert!(alarm(typed).is_err(), "{typed}");
+        }
     }
     #[test]
     fn local_days_and_clock_changes() {

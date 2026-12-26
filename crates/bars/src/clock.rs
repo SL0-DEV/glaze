@@ -6,6 +6,7 @@ use glaze_ui::calendar::{
     Date,
     hijri::{HijriDate, Method},
 };
+use crate::config::{Module, ModuleRef};
 use std::borrow::Cow;
 use std::sync::{LazyLock, RwLock};
 use windows::Win32::Globalization::{LOCALE_S1159, LOCALE_S2359, LOCALE_SISO639LANGNAME};
@@ -19,6 +20,8 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::{HSTRING, PCWSTR};
 
 static TIME: LazyLock<RwLock<TimeConfig>> = LazyLock::new(Default::default);
+/// The hours the bar's own clock shows (see [`follow_bar`]).
+static BAR: RwLock<Option<bool>> = RwLock::new(None);
 
 pub fn set_preferences(time: TimeConfig) {
     *TIME.write().unwrap() = time;
@@ -26,6 +29,22 @@ pub fn set_preferences(time: TimeConfig) {
 
 pub fn preferences() -> TimeConfig {
     TIME.read().unwrap().clone()
+}
+
+/// Automatic hours are those of the clock in the bar: a design's `HH:mm` beside panels that say
+/// "7:14 AM" would be two ways to tell the time on one desktop.
+pub fn follow_bar(config: &crate::BarsConfig) {
+    *BAR.write().unwrap() = bar_hours(config);
+}
+
+fn bar_hours(config: &crate::BarsConfig) -> Option<bool> {
+    let shown = |modules: &[&Vec<ModuleRef>], clock: &crate::config::ClockConfig| {
+        let there = modules.iter().any(|m| m.contains(&ModuleRef::Builtin(Module::Clock)));
+        there.then(|| full_hours(clock.format.as_deref()?)).flatten()
+    };
+    let (top, dock) = (&config.top, &config.dock);
+    let hours = top.enabled.then(|| shown(&[&top.left, &top.center, &top.right], &top.clock)).flatten();
+    hours.or_else(|| dock.enabled.then(|| shown(&[&dock.left, &dock.right], &dock.clock)).flatten())
 }
 
 pub fn uses_24_hours() -> bool {
@@ -36,18 +55,22 @@ pub fn uses_24_hours_with(time: &TimeConfig) -> bool {
     match time.hours {
         Hours::TwentyFour => true,
         Hours::Twelve => false,
-        Hours::Auto => pattern(LOCALE_SSHORTTIME).is_none_or(|fmt| {
-            let mut quoted = false;
-            for c in fmt.to_string_lossy().chars() {
-                match c {
-                    '\'' => quoted = !quoted,
-                    'H' | 'h' if !quoted => return c == 'H',
-                    _ => {}
-                }
-            }
-            true
-        }),
+        Hours::Auto => BAR.read().unwrap().unwrap_or_else(windows_uses_24_hours),
     }
+}
+
+/// Windows' own setting, for its apps.
+pub fn windows_uses_24_hours() -> bool {
+    pattern(LOCALE_SSHORTTIME).and_then(|f| full_hours(&f.to_string_lossy())).unwrap_or(true)
+}
+
+/// Whether a format shows 24 hours; `None` without an hour in it.
+fn full_hours(format: &str) -> Option<bool> {
+    let mut quoted = false;
+    format.chars().find_map(|c| {
+        quoted ^= c == '\'';
+        (matches!(c, 'H' | 'h') && !quoted).then_some(c == 'H')
+    })
 }
 
 pub fn day_period(hour: u32) -> String {
@@ -438,6 +461,16 @@ mod tests {
         );
         assert_eq!(effective_pattern("h:mm tt", true), "h:mm:ss tt");
         assert_eq!(effective_pattern("HH:mm:ss", true), "HH:mm:ss");
+    }
+
+    #[test]
+    fn automatic_hours_are_those_of_a_clock_in_the_bar() {
+        let hours = |text: &str| bar_hours(&crate::BarsConfig::parse(text).unwrap());
+        let top = |format: &str| format!(r#"{{"top": {{"left": [], "center": [], "right": ["clock"], "clock": {{"format": "{format}"}}}}}}"#);
+        assert_eq!(hours(&top("HH:mm")), Some(true));
+        assert_eq!(hours(&top("'Heure' h:mm tt")), Some(false));
+        assert_eq!(hours(&top("ddd d MMM")), None);
+        assert_eq!(hours(r#"{"top": {"left": [], "center": [], "right": [], "clock": {"format": "HH:mm"}}}"#), None);
     }
 
     #[test]

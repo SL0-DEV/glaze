@@ -536,7 +536,7 @@ the limit's time has passed, from 10% used and 5% of the time on. Agents have th
 
 ### Hours and calendars
 
-In `config.json`, `time.hours` accepts `"auto"` (Windows regional short time), `"12"` or `"24"`.
+In `config.json`, `time.hours` accepts `"auto"` (as the bar's own clock shows it: its format decides, and Windows' regional short time where it names no hour), `"12"` or `"24"`.
 An explicit bar format keeps its hour tokens in automatic mode. A forced setting switches
 the hour tokens and adds or removes the localized AM/PM marker. Date tokens and quoted
 literals stay intact. Use `iD`, `iM`, `iMMMM` and `iYYYY` for the Hijri day, month number,
