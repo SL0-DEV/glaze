@@ -1008,9 +1008,20 @@ pub fn reset_mark(b: &mut B, c: &Col, top: f32, line: f32, label: &str, reset: A
     b.focus_ring(k, r, b.control_radius(r));
 }
 
+/// An outline, for a moment, around the row that was looked for by name. It runs from `top` to
+/// where the page goes on.
+pub fn found(app: &App, b: &mut B, c: &Col, id: &str, top: f32) {
+    if app.flash.is_some_and(|(shown, _)| shown == id) {
+        let side = b.px(8.0);
+        let r = Rect::new(c.x - side, top + b.px(1.0), c.w + 2.0 * side, c.y - top - b.px(3.0));
+        b.stroke(r, b.px(radius::CONTROL), b.px(2.0), b.p.ink2);
+    }
+}
+
 pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = Setting::get(id).expect("panel uses known settings");
     crate::ui::anchor(app, id, c.view, c.y);
+    let top = c.y;
     // The stored key, not the Studio-side alias Windows' fields edit through. The first run and
     // What's new only offer things, so there is nothing to put back there.
     let offers = matches!(app.overlay, Some(crate::app::Overlay::FirstRun { .. }));
@@ -1024,6 +1035,7 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             Edit::new(s.doc, s.path, s.label),
             value.as_str().unwrap_or(""),
         );
+        found(app, b, c, id, top);
         return;
     }
 
@@ -1113,6 +1125,7 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
     if matches!(s.kind, Kind::Text { .. }) {
         b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
     }
+    found(app, b, c, id, top);
 }
 
 pub fn search(app: &App, b: &mut B, c: &mut Col) {

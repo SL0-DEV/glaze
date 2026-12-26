@@ -187,6 +187,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
             setting(app, b, c, "corners", "Corners", "");
             setting(app, b, c, "edge", "Edge line", "");
         });
+        crate::ui::anchor(app, "different", c.view, c.y);
         group(b, c, "Different for", |b, c| {
             for (family, name) in [
                 ("bars", "Bars"),
@@ -481,6 +482,7 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
     let selected = looks
         .iter()
         .position(|(_, preset)| windows_matches(&layer, preset));
+    crate::ui::anchor(app, "windows_look", c.view, c.y);
     crate::panel::controls::cards_section(b, c, "Look", |b, c| {
         let choices: Vec<_> = looks
             .iter()
@@ -507,6 +509,7 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
             let s = crate::settings::Setting::get(id).unwrap();
             setting(app, b, c, id, s.label, "");
         }
+        crate::ui::anchor(app, "windows_accent", c.view, c.y);
         text(
             b,
             Rect::new(c.x, c.y, c.w, height(b, 28.0)),
@@ -528,6 +531,7 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
             &COLORS,
         );
     });
+    crate::ui::anchor(app, "pointer", c.view, c.y);
     group(b, c, "Pointer", |b, c| {
         let current = layer.get("cursors").and_then(Value::as_str);
         for (id, name) in [
@@ -556,11 +560,12 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
     });
     {
         group(b, c, "Edges and title bars", |b, c| {
-            for (key, label) in [
-                ("border", "Window edge"),
-                ("caption", "Title bar"),
-                ("caption_text", "Title text"),
+            for (id, key, label) in [
+                ("window_edge", "border", "Window edge"),
+                ("title_bar", "caption", "Title bar"),
+                ("title_text", "caption_text", "Title text"),
             ] {
+                crate::ui::anchor(app, id, c.view, c.y);
                 let edit = Edit::new(DocId::Config, format!("/look/windows/{key}"), label);
                 text(
                     b,

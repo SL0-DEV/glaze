@@ -99,8 +99,8 @@ pointer	Pointer	Windows	cursor mouse pointer dark light
 window_edge	Window edge	Windows	border edge
 title_bar	Title bar	Windows	caption
 title_text	Title text	Windows	caption text
-top_enabled	Top bar	Bars	menu bar
-dock_enabled	Dock	Bars	taskbar
+top_enabled	Show the top bar	Top bar	menu bar
+dock_enabled	Show the dock	Dock	taskbar
 preset	Presets	Bars	pairing macos windows chromeos islands
 taskbar_mode	Windows taskbar	Bars	hide taskbar
 taskbar_alignment	Taskbar icons	Bars	alignment
@@ -114,7 +114,7 @@ top_maximized	When a window fills the screen	Top bar	maximized full screen trans
 top_edge	Edge	Top bar	
 top_height	Height	Top bar	
 top_shape	Shape	Top bar	
-top_width	Width	Top bar	
+top_width	Bar width	Top bar	
 top_margin	Margin	Top bar	
 top_padding	Padding	Top bar	
 top_spacing	Spacing	Top bar	

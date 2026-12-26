@@ -1303,6 +1303,30 @@ fn the_launcher_opens_one_setting() {
     assert!(app.anchors.borrow().contains_key(id));
 }
 
+/// Found by name, a setting scrolls into view: its page says where it is.
+#[test]
+fn every_setting_has_a_place_to_scroll_to() {
+    use crate::settings::{SETTINGS, Setting};
+    let mut ui = Ui::new().unwrap();
+    let mut app = crate::goldens::window_app(true, &ui, (1000, 700));
+    let mut missing = Vec::new();
+    for (i, first) in SETTINGS.iter().enumerate() {
+        if SETTINGS[..i].iter().any(|s| s.place == first.place) {
+            continue;
+        }
+        app.anchors.borrow_mut().clear();
+        super::editors::open_setting(&mut app, first.id);
+        super::after_action(&mut app);
+        crate::view::build(&app, &mut ui);
+        let anchors = app.anchors.borrow();
+        let shown = |id: &str| anchors.contains_key(id) || Setting::waits_for(id).is_some_and(|id| anchors.contains_key(id));
+        missing.extend(SETTINGS.iter().filter(|s| s.place == first.place && !shown(s.id)).map(|s| s.id));
+    }
+    // These two have no row in a build that can't send reports.
+    missing.retain(|id| glaze_telemetry::available() || !matches!(*id, "reports" | "forget"));
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 #[test]
 fn settings_links_and_search_reach_their_controls() {
     use crate::actions::{FieldId, Section};

@@ -696,7 +696,8 @@ pub fn run(app: &mut App, command: Command) {
         }
     }
     if !keep_focus {
-        app.input.focus = None;
+        // Only a field that takes the typing, so Tab goes on from there.
+        app.input.focus = app.field.as_ref().map(|f| crate::app::field_key(&f.id));
     }
     app.input.hover = None;
     app.dirty = true;

@@ -232,6 +232,7 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
         return;
     }
     crate::ui::anchor(app, id, c.view, c.y);
+    let top = c.y;
     let value = setting_value(app, s).unwrap_or_else(|| app.value(s));
     let edit = Edit::new(DocId::Bars, bar_path(app, s.path), s.label);
     // A value of the bar's own (this display's, with several) goes back to the design's.
@@ -246,6 +247,7 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
     crate::panel::controls::with_reset(b, c, label, s.kind, own, |b, c| {
         bar_control(app, b, c, id, s, label, caption, value, edit);
     });
+    crate::panel::controls::found(app, b, c, id, top);
 }
 
 /// The value of `full_window`'s row that hides the bar.
@@ -495,6 +497,10 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
         crate::panel::controls::setting(app, b, c, "taskbar_alignment", "Icons", "All displays");
     });
     group(b, c, "Design", |b, c| {
+        // In a window the presets themselves are on the stage.
+        if !app.panel.as_ref().is_some_and(|state| state.windowed) {
+            crate::ui::anchor(app, "preset", c.view, c.y);
+        }
         row(
             b,
             c,
@@ -1069,6 +1075,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         if !split(app) && app.monitors.len() > 1 {
             setting(app, b, c, displays, "Show on", "");
         }
+        crate::ui::anchor(app, if bar == Bar::Top { "top_design" } else { "dock_design" }, c.view, c.y);
         row(
             b, c, None, "Design", &design_name(app, Some(bar)), "", None,
             Action::Panel(Command::Design(Some(bar))),
@@ -1098,6 +1105,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         let path = format!("/{}/look/shadow/rest", bar.key());
         let shadow = bar_value(app, &path).unwrap_or(Value::Null);
         let on = shadow.get("color").and_then(Value::as_str) != Some("transparent");
+        crate::ui::anchor(app, if bar == Bar::Top { "top_shadow" } else { "dock_shadow" }, c.view, c.y);
         toggle(
             b,
             c,
@@ -1133,6 +1141,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         pinned_apps(app, b, c, Pins::Dock);
         group(b, c, "After the apps", |b, c| setting(app, b, c, "dock_extras", "Show", ""));
     }
+    crate::ui::anchor(app, if bar == Bar::Top { "top_modules" } else { "dock_modules" }, c.view, c.y);
     super::group_action(
         b,
         c,
@@ -1969,6 +1978,7 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
         }
         if panel == Panel::Calendar {
             row(b, c, Some(glyph::CALENDAR), "Time & calendar", "", "Week starts, hours and Hijri dates", None, open(Page::Time));
+            crate::ui::anchor(app, "calendar_zones", c.view, c.y);
             let zones = app
                 .get(DocId::Bars, "/calendar/zones")
                 .and_then(Value::as_array)
@@ -2021,6 +2031,7 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
 }
 
 fn pinned_apps(app: &App, b: &mut B, c: &mut Col, which: Pins) {
+    crate::ui::anchor(app, if which == Pins::Dock { "dock_pinned" } else { "start_pinned" }, c.view, c.y);
     group(b, c, "Pinned apps · All displays", |b, c| {
         let own = app
             .get(DocId::Bars, which.path())

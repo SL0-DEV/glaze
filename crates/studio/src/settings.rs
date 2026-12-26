@@ -109,6 +109,19 @@ impl Setting {
     pub fn get(id: &str) -> Option<&'static Setting> {
         SETTINGS.iter().find(|s| s.id == id)
     }
+
+    /// The setting that has to be changed before `id` has a row at all: found by name, that one
+    /// is shown instead.
+    pub fn waits_for(id: &str) -> Option<&'static str> {
+        Some(match id {
+            "hijri_method" | "hijri_offset" => "hijri",
+            "dictation_language" | "dictation_model" | "dictation_tidy" => "dictation_shortcut",
+            "dock_align" | "dock_titles" | "dock_button" | "dock_clock_seconds" => "dock_style",
+            "dock_magnify_scale" | "dock_magnify_range" | "dock_motion_magnify" => "dock_magnify",
+            "top_align" => "top_width",
+            _ => return None,
+        })
+    }
 }
 
 const fn sw(
@@ -893,8 +906,8 @@ pub static SETTINGS: &[Setting] = &[
         .more("Edges and title bars")
         .words("caption text"),
     // --- Bars -----------------------------------------------------------------------------------
-    sw("top_enabled", "Top bar", "", B, "/top/enabled", true, BARS).words("menu bar"),
-    sw("dock_enabled", "Dock", "", B, "/dock/enabled", true, BARS).words("taskbar"),
+    sw("top_enabled", "Show the top bar", "", B, "/top/enabled", true, TOP).words("menu bar"),
+    sw("dock_enabled", "Show the dock", "", B, "/dock/enabled", true, DOCK).words("taskbar"),
     custom("preset", "Presets", "macOS, Windows 11, ChromeOS…", BARS)
         .words("pairing macos windows chromeos islands"),
     ch(
@@ -971,7 +984,23 @@ pub static SETTINGS: &[Setting] = &[
         r#""strip""#,
         TOP,
     ),
-    custom("top_width", "Width", "", TOP).more("Layout"),
+    sel(
+        "top_width",
+        "Bar width",
+        "",
+        B,
+        "/top/width",
+        &[
+            (r#""full""#, "Whole edge"),
+            (r#""90%""#, "90 %"),
+            (r#""75%""#, "75 %"),
+            (r#""60%""#, "60 %"),
+            (r#""auto""#, "As its modules need"),
+        ],
+        r#""full""#,
+        TOP,
+    )
+    .more("Layout"),
     sl(
         "top_margin",
         "Margin",

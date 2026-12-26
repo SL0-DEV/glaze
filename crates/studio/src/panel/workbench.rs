@@ -1203,6 +1203,9 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
     };
     let head_h = height(b, 20.0);
     let head = Rect::new(left, y, content_w, head_h);
+    if target_bar.is_none() {
+        crate::ui::anchor(app, "preset", key("window-stage"), y);
+    }
     text(b, head, heading, 13.0, 600, p.ink1, Align::Start);
     let hint = "Hover to preview · Click to apply";
     if b.measure(heading, &font(b, 13.0, 600)).0 + b.measure(hint, &font(b, 12.0, 400)).0 + b.px(16.0) <= content_w {

@@ -933,6 +933,7 @@ pub fn desktop_menu(app: &App, b: &mut B, outer: &mut Col) {
         .get(DocId::Config, "/desktop_menu/items")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_else(default_items);
+    crate::ui::anchor(app, "desktop_menu_items", c.view, c.y);
     // "Add": the built-in items that aren't in the menu, your own program, or a reset.
     let mut add = Vec::new();
     let mut shown = Vec::new();

@@ -10,6 +10,8 @@ use crate::docs::Op;
 use crate::panel::SortList;
 
 const PATH: &str = "/launcher/snippets";
+/// The last snippet's place on the page.
+const NEWEST: &str = "snippets-newest";
 
 fn snippets(app: &App) -> Vec<Snippet> {
     app.get(DocId::Bars, PATH).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
@@ -25,7 +27,7 @@ pub fn is_text(id: &FieldId) -> bool {
     matches!(id, FieldId::Text(DocId::Bars, path) if path.starts_with(PATH) && path.ends_with("/text"))
 }
 
-/// Adds an empty one and opens it.
+/// Adds an empty one and opens it, with its name ready to be typed over.
 pub fn add(app: &mut App) {
     let mut list = snippets(app);
     let name = (1..)
@@ -37,6 +39,11 @@ pub fn add(app: &mut App) {
     let Ok(value) = serde_json::to_value(list) else { return };
     app.set(&Edit::new(DocId::Bars, PATH, "Add snippet"), value);
     app.nav.more.insert(open_key(at));
+    app.focus_field(FieldId::Text(DocId::Bars, format!("{PATH}/{at}/name").into()));
+    if let Some(name) = &app.field {
+        name.field.select_all();
+    }
+    app.pending_reveal = Some(NEWEST);
 }
 
 pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
@@ -73,11 +80,13 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
 
 pub fn section(app: &App, b: &mut B, c: &mut Col) {
     let list = snippets(app);
+    crate::ui::anchor(app, "start_snippets", c.view, c.y);
     group_action(b, c, "Snippets", "Add", Action::Panel(Command::AddSnippet), |b, c| {
         if list.is_empty() {
             notice(b, c, "Texts you use often. Pick one in the launcher, or type its short form in any program and it unfolds there.");
         }
         for (i, snippet) in list.iter().enumerate() {
+            crate::ui::anchor(app, NEWEST, c.view, c.y);
             let line = snippet.text.lines().next().unwrap_or_default();
             let detail = [snippet.short.as_str(), line].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
             crate::panel::lists::row_detail(app, b, c, &SortList::Snippets, i, &snippet.name, &detail, false, None, None);

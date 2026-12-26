@@ -94,6 +94,8 @@ struct Glide {
 
 /// How fast a glide closes in: 90 % of the way after about 125 ms.
 const GLIDE: f32 = 18.0;
+/// How long a setting that was looked for by name keeps its outline.
+const FLASH: Duration = Duration::from_millis(1500);
 
 /// The overlay over the page (one at a time).
 #[derive(Debug, Clone, PartialEq)]
@@ -964,10 +966,24 @@ impl App {
         }
     }
 
-    /// Focuses target `i` from the keyboard, scrolling it into view.
+    /// Focuses target `i` from the keyboard, scrolling it into view. A field takes the typing at
+    /// once, with its text selected, and one that is left keeps what was typed.
     fn focus_target(&mut self, i: usize) {
         let t = &self.frame.targets[i];
         let (key, rect, scroll) = (t.key, t.rect, t.scroll);
+        let field = match &t.action {
+            Action::Field(id) if matches!(t.behavior, Behavior::Field) => Some(id.clone()),
+            _ => None,
+        };
+        if field.is_none() || field != self.field.as_ref().map(|f| f.id.clone()) {
+            self.blur_field_soft();
+        }
+        if let Some(id) = field {
+            self.focus_field(id);
+            if let Some(f) = &self.field {
+                f.field.select_all();
+            }
+        }
         self.glide = None;
         self.input.focus = Some(key);
         self.input.focus_visible = true;
@@ -1106,6 +1122,10 @@ impl App {
         match glaze_ui::TextField::new(hwnd, Rect::new(-1000.0, -1000.0, 10.0, 10.0), several_lines(&id), size, color) {
             Ok(field) => {
                 let _ = field.set_text(&initial);
+                // Code has its own use for Tab.
+                if !matches!(id, FieldId::ShaderCode) {
+                    field.leave_on_tab();
+                }
                 field.focus();
                 self.field = Some(Field { id: id.clone(), field });
                 self.input.focus = Some(field_key(&id));
@@ -1579,7 +1599,14 @@ impl App {
 
     /// After a frame, scroll a revealed setting into view (its row's place is known now).
     pub fn settle_reveal(&mut self) {
-        let Some(id) = self.pending_reveal.take() else { return };
+        let Some(mut id) = self.pending_reveal.take() else { return };
+        if !self.frame.anchors.contains_key(id)
+            && let Some(first) = Setting::waits_for(id)
+        {
+            id = first;
+            self.flash = Some((id, Instant::now()));
+            self.dirty = true;
+        }
         if let Some(&(view, y)) = self.frame.anchors.get(id)
             && let Some(area) = self.frame.scrolls.iter().find(|a| a.key == view).copied()
         {
@@ -1605,7 +1632,7 @@ impl App {
 
     /// When the loop must wake next (a toast or flash ending), if any.
     pub fn deadline(&self) -> Option<Instant> {
-        let flash = self.flash.map(|(_, at)| at + Duration::from_millis(900));
+        let flash = self.flash.map(|(_, at)| at + FLASH);
         let toast = self.toast.as_ref().map(|t| t.until);
         let saved = match self.docs.saved {
             Saved::Done(at) => Some(at + Duration::from_secs(2)),
@@ -1659,7 +1686,7 @@ impl App {
             self.toast = None;
             self.dirty = true;
         }
-        if self.flash.is_some_and(|(_, at)| at + Duration::from_millis(900) <= now) {
+        if self.flash.is_some_and(|(_, at)| at + FLASH <= now) {
             self.flash = None;
             self.dirty = true;
         }
@@ -1945,12 +1972,12 @@ impl Frame {
     }
 }
 
-/// The key a text field's frame uses (focus survives the field coming and going).
 /// The fields where Enter starts a new line.
 fn several_lines(id: &FieldId) -> bool {
     matches!(id, FieldId::ShaderCode) || crate::panel::editors::snippets::is_text(id)
 }
 
+/// The key a text field's frame uses (focus survives the field coming and going).
 pub fn field_key(id: &FieldId) -> Key {
     key(("field", format!("{id:?}")))
 }
