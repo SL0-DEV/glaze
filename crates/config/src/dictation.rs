@@ -7,20 +7,36 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DictationConfig {
-    /// Win+H starts it, instead of Windows' voice typing.
+    /// Ctrl and the Windows key listen for as long as they are held, and with Space until nothing
+    /// more is said.
     pub shortcut: bool,
     pub model: SpeechModel,
     /// What is spoken, as its two-letter code. Unset, or not known to the model: it is heard each
     /// time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Leaves out "um", repeated words and false starts, with a model that can.
+    /// Written as if typed: without "um", repeated words and what was taken back, with new lines,
+    /// lists and numbers where they are spoken.
     pub tidy: bool,
+    /// How the person writes names and words, one on each line; "cloud code = Claude Code" writes
+    /// the second where the first is heard.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    /// Without the keys held it ends by itself after this many seconds without a voice; 0 never.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub pause: u8,
+}
+
+const PAUSE: u8 = 5;
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks with a reference")]
+fn is_usual(pause: &u8) -> bool {
+    *pause == PAUSE
 }
 
 impl Default for DictationConfig {
     fn default() -> Self {
-        Self { shortcut: false, model: SpeechModel::default(), language: None, tidy: true }
+        Self { shortcut: false, model: SpeechModel::default(), language: None, tidy: true, words: String::new(), pause: PAUSE }
     }
 }
 
@@ -32,6 +48,12 @@ impl DictationConfig {
     /// The language to tell the model.
     pub fn spoken(&self) -> Option<&str> {
         self.language.as_deref().filter(|code| self.model.knows(code))
+    }
+
+    /// Each of [`Self::words`]: what is heard, where that isn't nearly the same, and what is written.
+    pub fn spellings(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        let lines = self.words.lines().map(|line| line.split_once('=').map_or((None, line), |(heard, written)| (Some(heard.trim()), written)));
+        lines.map(|(heard, written)| (heard, written.trim())).filter(|(_, written)| !written.is_empty())
     }
 }
 
@@ -122,6 +144,8 @@ mod tests {
         assert!(!serde_json::to_string(&config).unwrap().contains("dictation"));
         let config = crate::Config::parse(r#"{"dictation":{"shortcut":true,"model":"languages","language":"ar"}}"#).unwrap();
         assert!(config.dictation.shortcut && config.dictation.tidy);
+        let words = DictationConfig { words: "Glaze\n\n cloud code = Claude Code\r\nx =\n".into(), ..Default::default() };
+        assert_eq!(words.spellings().collect::<Vec<_>>(), [(None, "Glaze"), (Some("cloud code"), "Claude Code")]);
         assert_eq!((config.dictation.model, config.dictation.language.as_deref()), (SpeechModel::Languages, Some("ar")));
     }
 

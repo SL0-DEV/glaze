@@ -203,7 +203,7 @@ pub fn page(m: &App) -> View {
 }
 
 fn rail(m: &App, wide: bool) -> View {
-    let width = if wide { 184. } else { 46. };
+    let width = if wide { 204. } else { 52. };
     let toggle_label = if wide {
         "Collapse navigation (Ctrl+B)"
     } else {
@@ -212,10 +212,10 @@ fn rail(m: &App, wide: bool) -> View {
     let mut toggle = line()
         .key("rail-toggle")
         .w_full()
-        .h(32.)
-        .pad_x(if wide { 8. } else { 0. })
-        .gap(10.)
-        .radius(6.)
+        .h(parts::ROW)
+        .pad_x(if wide { 10. } else { 0. })
+        .gap(12.)
+        .radius(8.)
         .role(Role::Button)
         .label(toggle_label)
         .tooltip(toggle_label)
@@ -234,9 +234,9 @@ fn rail(m: &App, wide: bool) -> View {
     let mut side = col()
         .w(width)
         .h_full()
-        .pad_x(4.)
-        .pad_y(6.)
-        .gap(2.)
+        .pad_x(if wide { 10. } else { 6. })
+        .pad_y(10.)
+        .gap(3.)
         .scroll(el::Axis::Vertical)
         .child(toggle)
         .child(el::el().h(4.));
@@ -255,8 +255,8 @@ fn rail(m: &App, wide: bool) -> View {
         let mut item = line()
             .key(format!("nav/{}", to.slug()))
             .w_full()
-            .h(32.)
-            .radius(6.)
+            .h(parts::ROW)
+            .radius(8.)
             .role(Role::Button)
             .label(to.title())
             .tooltip(hint)
@@ -265,7 +265,7 @@ fn rail(m: &App, wide: bool) -> View {
         if wide {
             item = item
                 .pad_x(4.)
-                .gap(8.)
+                .gap(10.)
                 .child(bar)
                 .child(glyph)
                 .child(
@@ -302,7 +302,7 @@ fn rail(m: &App, wide: bool) -> View {
 
 /// Which programs the list shows. With little room the row scrolls sideways.
 fn filters(m: &App) -> View {
-    let mut chips = line().w(0.).grow(1.).h(28.).gap(2.).scroll(el::Axis::Horizontal);
+    let mut chips = line().w(0.).grow(1.).h(32.).gap(4.).scroll(el::Axis::Horizontal);
     for (filter, label) in [
         (Filter::All, "All"),
         (Filter::Apps, "Apps"),
@@ -313,9 +313,9 @@ fn filters(m: &App) -> View {
     ] {
         chips = chips.child(parts::chosen(
             line()
-                .pad_x(9.)
-                .h(28.)
-                .radius(6.)
+                .pad_x(11.)
+                .h(32.)
+                .radius(8.)
                 .key(format!("filter/{label}"))
                 .label(label)
                 .role(Role::Button)
@@ -336,12 +336,12 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
         .w(0.)
         .grow(1.)
         .h_full()
-        .pad_x(10.)
-        .pad_y(4.)
-        .gap(4.);
+        .pad_x(if compact { 12. } else { 20. })
+        .pad_y(14.)
+        .gap(10.);
 
     // Page heading + page-specific tools at the right
-    let mut head = line().h(30.).gap(6.).child(
+    let mut head = line().h(34.).gap(8.).child(
         text(m.page.title())
             .font(TextRole::Title2)
             .role(Role::Heading),
@@ -684,7 +684,7 @@ fn columns(m: &App) -> Vec<(Column, f32)> {
 }
 
 fn cell(c: Column, w: f32) -> View {
-    let cell = line().pad_x(5.).w(w).min_w(0.).justify(if c.numeric() {
+    let cell = line().pad_x(8.).w(w).min_w(0.).justify(if c.numeric() {
         Justify::End
     } else {
         Justify::Start
@@ -821,14 +821,17 @@ fn name(m: &App, r: &Row) -> View {
         if m.page == Page::Processes {
             let id = p.id;
             leading = leading.child(if m.table.tree && r.depth > 0 {
+                let deep = 16. + (r.depth.min(6) as f32) * 14.;
                 line()
-                    .w(16. + (r.depth.min(6) as f32) * 14.)
+                    .w(deep)
+                    .min_w(deep)
                     .justify(Justify::End)
                     .child(icon(Icon::ChevronRight).size(11.).color(token::TERTIARY))
             } else if r.members.len() > 1 {
                 let open = m.table.expanded.contains(&id);
                 line()
                     .size(28.)
+                    .min_w(28.)
                     .justify(Justify::Center)
                     .key(format!("expand/{}", id.0))
                     .role(Role::Button)
@@ -845,7 +848,8 @@ fn name(m: &App, r: &Row) -> View {
                         .color(token::SECONDARY),
                     )
             } else {
-                el::el().w(if r.child { 42. } else { 28. })
+                let deep = if r.child { 42. } else { 28. };
+                el::el().w(deep).min_w(deep)
             });
         }
         let glyph = if p.info.glaze {
@@ -856,8 +860,8 @@ fn name(m: &App, r: &Row) -> View {
             Icon::Settings
         };
         leading = leading.child(m.icon(&p.info.path).map_or_else(
-            || icon(glyph).size(15.).color(token::SECONDARY),
-            |img| el::image(img).size(16.),
+            || icon(glyph).size(16.).min_w(16.).color(token::SECONDARY),
+            |img| el::image(img).size(16.).min_w(16.),
         ));
     } else if m.page == Page::Users {
         leading = leading.child(icon(Icon::User).size(16.).color(token::SECONDARY));
@@ -889,7 +893,8 @@ fn name(m: &App, r: &Row) -> View {
             text(count_str)
                 .font(TextRole::Caption)
                 .color(token::SECONDARY)
-                .w(w),
+                .w(w)
+                .min_w(w),
         );
     }
     if m.page == Page::Processes {
@@ -931,10 +936,10 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
         let open = !m.table.collapsed_groups.contains(&group);
         return line()
             .key(r.key.clone())
-            .h(28.)
-            .pad_x(6.)
-            .gap(6.)
-            .radius(5.)
+            .h(super::app::ROW_HEIGHT)
+            .pad_x(8.)
+            .gap(8.)
+            .radius(7.)
             .role(Role::Button)
             .label(format!("{} ({})", r.title, r.count))
             .expanded(open)
@@ -1201,10 +1206,10 @@ fn inspector(m: &App, r: &Row) -> View {
         detail.clone()
     };
     line()
-        .h(34.)
-        .pad_x(8.)
-        .gap(8.)
-        .radius(6.)
+        .h(42.)
+        .pad_x(14.)
+        .gap(10.)
+        .radius(9.)
         .fill(parts::SIDE)
         .child(
             text(detail)

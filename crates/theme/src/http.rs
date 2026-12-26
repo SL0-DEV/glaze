@@ -1,6 +1,13 @@
-//! One plain HTTPS download.
+//! Plain HTTPS downloads.
+
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use windows::Win32::Networking::WinHttp::*;
 use windows::core::{Error, HSTRING, PCWSTR, w};
 
@@ -31,6 +38,51 @@ fn said(error: Error) -> anyhow::Error {
         }
         _ => anyhow::Error::new(error).context("The download failed"),
     }
+}
+
+/// A file to download, as it was when it was tried here.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub host: &'static str,
+    pub path: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+/// Downloads `part` to `file`, going on where an earlier try ended, and checks it.
+pub fn fetch(part: &Part, file: &Path, tell: &mut dyn FnMut(u64) -> bool) -> Result<()> {
+    let (mut hash, mut got) = (Sha256::new(), 0);
+    let mut out = File::options().read(true).write(true).create(true).truncate(false).open(file)?;
+    let mut piece = vec![0; 1 << 20];
+    if out.metadata()?.len() > part.bytes {
+        out.set_len(0)?;
+    }
+    loop {
+        let read = out.read(&mut piece)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&piece[..read]);
+        got += read as u64;
+    }
+    if got < part.bytes {
+        get(part.host, part.path, got, &mut |piece| {
+            got += piece.len() as u64;
+            ensure!(got <= part.bytes, "The download is larger than expected");
+            hash.update(piece);
+            out.write_all(piece)?;
+            ensure!(tell(got), "Stopped");
+            Ok(())
+        })?;
+        out.flush()?;
+    }
+    drop(out);
+    ensure!(got == part.bytes, "The download is incomplete");
+    if format!("{:x}", hash.finalize()) != part.sha256 {
+        let _ = fs::remove_file(file);
+        bail!("The download is damaged");
+    }
+    Ok(())
 }
 
 /// Hands the body of `https://{host}{path}` to `sink`, piece by piece, without its first `from`

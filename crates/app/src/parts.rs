@@ -15,9 +15,9 @@ pub const MAXIMIZE: &str = "caption/maximize";
 pub const CLOSE: &str = "caption/close";
 
 /// The title band's height.
-pub const TITLE: f32 = 40.0;
-/// One line of a list, a table or a sidebar.
-pub const ROW: f32 = 30.0;
+pub const TITLE: f32 = 44.0;
+/// One line of a list, a table or a sidebar, with air above and below its words.
+pub const ROW: f32 = 36.0;
 /// What a band full of tabs keeps free to drag the window by.
 const GRIP: f32 = 36.0;
 /// A quiet well for panels that come and go: one step from the window's surface. (The columns and
@@ -133,7 +133,7 @@ impl<M: Model> TitleBar<M> {
             .w_full()
             .h(TITLE)
             .align(Align::Center)
-            .child(start.pad_x(12.0))
+            .child(start.pad_x(14.0))
             .children(self.centre)
             .child(end.pad_x(8.0))
             .child(caption_button(MINIMIZE, Icon::Remove, "Minimize", |m: &mut M| {
@@ -161,7 +161,7 @@ fn caption_button<M: Model>(
 ) -> El<M> {
     row()
         .key(key)
-        .w(44.0)
+        .w(46.0)
         .h(TITLE)
         .align(Align::Center)
         .justify(Justify::Center)
@@ -183,10 +183,10 @@ pub fn tool<M: 'static>(
     let label = label.into();
     row()
         .key(format!("tool/{label}"))
-        .size(30.0)
+        .size(32.0)
         .align(Align::Center)
         .justify(Justify::Center)
-        .radius(7.0)
+        .radius(8.0)
         .role(Role::Button)
         .label(label.clone())
         .tooltip(label)
@@ -281,21 +281,22 @@ pub fn sidebar<M>(width: f32) -> El<M> {
     col()
         .w(width)
         .h_full()
-        .pad(8.0)
-        .gap(1.0)
+        .pad(10.0)
+        .gap(2.0)
         .scroll(el::Axis::Vertical)
 }
 
 /// A heading over sidebar rows or a group of controls.
 pub fn heading<M>(title: impl Into<Arc<str>>) -> El<M> {
     let title = title.into();
-    row().h(26.0).pad_x(10.0).align(Align::Center).child(
+    // Nearer to what it names than to what is above it.
+    col().h(40.0).pad_x(12.0).justify(Justify::End).gap(6.0).child(
         text(title.clone())
             .font(TextRole::Subheadline)
             .color(token::SECONDARY)
             .role(Role::Heading)
             .label(title),
-    )
+    ).child(el::el().h(1.0))
 }
 
 /// A place in a sidebar.
@@ -311,10 +312,10 @@ pub fn place<M: 'static>(
     let mut line = row()
         .key(format!("place/{title}"))
         .h(ROW)
-        .pad_x(10.0)
-        .gap(9.0)
+        .pad_x(12.0)
+        .gap(12.0)
         .align(Align::Center)
-        .radius(7.0)
+        .radius(8.0)
         .role(Role::Button)
         .label(title.clone())
         .selected(here)

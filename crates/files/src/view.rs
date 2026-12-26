@@ -269,13 +269,13 @@ pub(crate) fn compose_scaled(
         f.fill(bounds, radius, glaze_app::parts::ground(theme.dark(), color.surface));
     }
     let (title, rest) = bounds.take_top(px(glaze_app::parts::TITLE), 0.0);
-    let (navigation, rest) = rest.take_top(px(40.0), 0.0);
+    let (navigation, rest) = rest.take_top(px(48.0), 0.0);
     let picking = app.picker.is_some();
     let (status, body) = rest.take_bottom(
         px(match &app.picker {
             Some(p) if p.save() => 104.,
             Some(_) => 60.,
-            None => 28.,
+            None => 34.,
         }),
         0.,
     );
@@ -283,9 +283,9 @@ pub(crate) fn compose_scaled(
     let show_preview = app.preferences.preview && (!picking || width as f32 >= px(890.));
     let (sidebar, main) = body.take_left(
         px(if bounds.width() < px(950.) {
-            164.
+            176.
         } else {
-            188.
+            212.
         }),
         0.0,
     );
@@ -537,7 +537,7 @@ pub(crate) fn compose_scaled(
             );
         }
     }
-    let nav = navigation.inset(Insets::xy(px(16.0), px(5.0)));
+    let nav = navigation.inset(Insets::xy(px(16.0), px(7.0)));
     let (moves, nav) = nav.take_left(px(156.0), px(12.0));
     for (index, id, icon, label, enabled) in [
         (
@@ -689,9 +689,9 @@ pub(crate) fn compose_scaled(
 
     // The places lie on the window itself, down to its end: no lines and no panel of their own.
     let sidebar = if picking { sidebar } else { Rect { bottom: bounds.bottom, ..sidebar } };
-    let side_list = sidebar.inset(Insets { left: px(8.0), top: px(6.0), right: px(4.0), bottom: px(8.0) });
+    let side_list = sidebar.inset(Insets { left: px(10.0), top: px(8.0), right: px(8.0), bottom: px(10.0) });
     let side_h = if app.preferences.density == model::Density::Compact {
-        px(28.0)
+        px(30.0)
     } else {
         px(glaze_app::parts::ROW)
     };
@@ -715,16 +715,16 @@ pub(crate) fn compose_scaled(
                 || (trash::is(path) && trash::is(current));
             let id = SIDEBAR + index as u32;
             if selected {
-                f.fill(rect, px(7.0), color.fill);
+                f.fill(rect, px(8.0), color.fill);
             }
-            f.wash(id, rect, px(7.0), true);
-            let inner = rect.inset(Insets::xy(px(10.0), 0.0));
+            f.wash(id, rect, px(8.0), true);
+            let inner = rect.inset(Insets::xy(px(11.0), 0.0));
             let inner = if *icon == tabs::DRIVE {
                 inner.take_left(px(13.0), 0.0).1
             } else {
                 inner
             };
-            let (symbol, label) = inner.take_left(px(24.0), px(9.0));
+            let (symbol, label) = inner.take_left(px(24.0), px(10.0));
             location_icon(f, symbol, *icon, 17.0);
             f.text_in(
                 label,
@@ -1642,7 +1642,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         } else {
             0.0
         };
-        let height = if p.density == model::Density::Compact { 28.0 } else { 34.0 };
+        let height = if p.density == model::Density::Compact { 30.0 } else { 38.0 };
         (px(height).max(f.line(TextRole::Body) + subtitle + px(4.0)), 1)
     } else {
         let tile_w = px((p.icon_dip + 48.0).max(88.0));
@@ -1660,7 +1660,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         p.shown.len(),
         columns,
         row_height,
-        px(30.0),
+        px(40.0),
         labels.unwrap_or_default(),
     );
     let old_offset = p.scroll.offset(p.now);
@@ -1754,7 +1754,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             let group = &list.groups[index];
             let line = Rect::new(
                 origin.x + px(10.0),
-                (origin.y + top).round() + px(8.0),
+                (origin.y + top).round() + px(13.0),
                 content.width() - px(20.0),
                 px(24.0),
             );

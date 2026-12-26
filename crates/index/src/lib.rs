@@ -31,8 +31,16 @@ pub enum Request {
     Tree { path: String, depth: usize, limit: usize },
     Largest { path: String, limit: usize },
     /// The person's own files with one of these endings, the newest first and `skip` of them left
-    /// out: a page of all pictures, say. Files under `least` bytes don't count.
-    Newest { endings: Vec<String>, least: u64, skip: usize, limit: usize },
+    /// out: a page of all pictures, say. Files under `least` bytes don't count, nor those of
+    /// programs and projects, nor those in the folders `without`.
+    Newest {
+        endings: Vec<String>,
+        least: u64,
+        skip: usize,
+        limit: usize,
+        #[serde(default)]
+        without: Vec<String>,
+    },
     Status,
     Rescan,
 }
@@ -77,6 +85,9 @@ pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<SizeTree>,
     pub hits: Vec<Hit>,
+    /// How many files a [`Request::Newest`] has in all its pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
     pub entries: usize,
     pub scanning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -19,7 +19,7 @@ glaze-config.workspace = true
 glaze-desktop.workspace = true
 glaze-telemetry = { path = "../telemetry" }
 glaze-theme = { workspace = true, features = ["get"] }
-sha2 = "0.10"
+glaze-wording.workspace = true
 
 [dependencies.windows]
 workspace = true

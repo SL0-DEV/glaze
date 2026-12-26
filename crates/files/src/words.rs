@@ -172,7 +172,7 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
     let text = if !is_pdf(path) {
         let image = picture::open_within(path, PIXELS)?.image;
         // Windows' recognition has nothing to say about a few pixels.
-        if image.width.min(image.height) < 16 { String::new() } else { ocr::text(&ocr::recognize(&image)?) }
+        if image.width.min(image.height) < 16 { String::new() } else { ocr::text(&ocr::quick(&image)?) }
     } else {
         // A PDF this reader can't take may still be drawn.
         let written = pdf::written(path, MOST).unwrap_or_default();
@@ -183,7 +183,7 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
-                scanned.push_str(&ocr::text(&ocr::recognize(&document.draw(page, pdf::READ_AT)?)?));
+                scanned.push_str(&ocr::text(&ocr::quick(&document.draw(page, pdf::READ_AT)?)?));
                 scanned.push('\n');
             }
             scanned

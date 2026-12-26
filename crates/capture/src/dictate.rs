@@ -1,14 +1,15 @@
 //! Writes what is said into whichever program has the keyboard (docs/dictation.md).
-//! `glaze-capture --dictate` listens at once; the shell starts it with Win+H and ends it through an
-//! event ([`glaze_desktop::typing::Listening`]). Nothing said is kept or sent anywhere, and the
-//! process is gone once the words are written. `--write-down <file>` shows the same pill while a
+//! `glaze-capture --dictate` listens at once; the shell starts it with Ctrl and the Windows key and
+//! tells it what becomes of them through events ([`glaze_desktop::typing::Listening`]). Without
+//! those keys held it ends by itself once nobody speaks. Nothing said is kept or sent anywhere, and
+//! the process is gone once the words are written. `--write-down <file>` shows the same pill while a
 //! sound or video file is written down beside it.
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed},
         mpsc::Receiver,
     },
     time::{Duration, Instant},
@@ -29,7 +30,7 @@ use glaze_app::{
     parts,
 };
 use glaze_config::{Config, DictationConfig};
-use glaze_desktop::typing::{self, Listening};
+use glaze_desktop::typing::{self, Listening, Told};
 use windows::Win32::{
     Foundation::RECT,
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
@@ -48,6 +49,14 @@ const STEP: Duration = Duration::from_millis(60);
 const NOTE: Duration = Duration::from_secs(5);
 /// Longer than this is not one thought any more, but a forgotten microphone.
 const LONGEST: Duration = Duration::from_secs(15 * 60);
+/// Who has said nothing yet may still be thinking.
+const BEFORE: Duration = Duration::from_secs(10);
+/// The keys were for something else, or touched by accident.
+const BRIEF: Duration = Duration::from_millis(1500);
+/// The last word is still on its way when the key is pressed: the microphone goes on for this long.
+const LAST: Duration = Duration::from_millis(120);
+/// A pause as long as this is part of speaking.
+const BREATH: Duration = Duration::from_secs(1);
 
 /// What the microphone's thread, the engine's and the picture share.
 #[derive(Default)]
@@ -55,19 +64,26 @@ struct Voice {
     /// [`speech::RATE`], one channel.
     heard: Mutex<Vec<f32>>,
     level: AtomicU8,
+    /// Milliseconds since the last word, or since the start.
+    quiet: AtomicU32,
+    /// Somebody has spoken.
+    spoke: AtomicBool,
     /// Nothing more is said.
     over: AtomicBool,
+    /// All of it was searched for a voice, after that.
+    searched: AtomicBool,
 }
 
 enum Reply {
-    /// The key again, or its release after it was held.
+    Key(Told),
     Finish,
     Cancel,
     /// Why nothing is heard.
     Deaf(&'static str),
     /// What was said so far, for the picture.
     SoFar(String),
-    Written(Result<String>),
+    /// What the listening with this number has heard.
+    Written(u32, Result<String>),
     /// Bytes of the download that are there.
     Got(u64),
     Ready(Result<()>),
@@ -101,6 +117,8 @@ pub struct Pill {
     window: Window,
     stage: Stage,
     levels: [u8; STEPS],
+    /// How much of the pause that ends it is left, from 1 to 0.
+    left: f32,
     so_far: String,
     act: Option<Act>,
 }
@@ -111,7 +129,7 @@ impl Pill {
     const ROOM: f32 = 24.;
 
     fn new(stage: Stage) -> Self {
-        Self { window: Window::default(), stage, levels: [0; STEPS], so_far: String::new(), act: None }
+        Self { window: Window::default(), stage, levels: [0; STEPS], left: 1., so_far: String::new(), act: None }
     }
 
     /// One for the headless pictures.
@@ -125,8 +143,11 @@ impl Pill {
             _ => Stage::Listening,
         });
         pill.levels = std::array::from_fn(|i| ((i * 37 + i * i * 11) % 90) as u8);
-        if name == "words" {
-            pill.so_far = "so we could meet on Thursday, and bring the plans for the second floor".into();
+        match name {
+            "words" => pill.so_far = "so we could meet on Thursday, and bring the plans for the second floor".into(),
+            "arabic" => pill.so_far = "طيب خلينا نلتقي يوم الخميس ونراجع الـ dashboard قبل ما نرسل التقرير".into(),
+            "pause" => pill.left = 0.4,
+            _ => {}
         }
         pill
     }
@@ -174,10 +195,16 @@ impl Pill {
         };
         match &self.stage {
             Stage::Listening => {
+                let left = self.left;
+                let ring = el::paint(move |f, r, _| {
+                    if left < 1. {
+                        f.ring(r.center(), r.width() / 2. - 1., 2., left, None);
+                    }
+                });
                 let finish = row()
                     .key("finish")
-                    .size(30.)
-                    .radius(15.)
+                    .size(28.)
+                    .radius(14.)
                     .align(Align::Center)
                     .justify(Justify::Center)
                     .fill(token::ACCENT)
@@ -185,12 +212,18 @@ impl Pill {
                     .tooltip("Write it")
                     .on_press(Self::act(Act::Finish))
                     .child(el::icon(Icon::Check).size(16.).color(token::ON_ACCENT));
+                let finish = el::el()
+                    .size(36.)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .child(ring.absolute(0., 0.).size(36.))
+                    .child(finish);
                 let voice = line(Icon::Mic, token::ACCENT)
                     .child(el::el().grow(1.).h(26.).child(self.wave().w_full().h_full()))
                     .child(close("Forget it (Esc)"))
                     .child(finish);
                 // The end of what was said: the beginning was read already.
-                let tail = self.so_far.char_indices().rev().nth(54).map_or(self.so_far.as_str(), |(at, _)| {
+                let tail = self.so_far.char_indices().rev().nth(46).map_or(self.so_far.as_str(), |(at, _)| {
                     self.so_far[at..].split_once(' ').map_or("", |(_, rest)| rest)
                 });
                 let words = (!tail.is_empty())
@@ -210,7 +243,7 @@ impl Pill {
                     .child(line(Icon::Mic, token::ACCENT).child(text("Write what you say").font(TextRole::Headline)))
                     .child(
                         text(format!(
-                            "Speak, and the words appear where you type. This PC does it alone: nothing you say leaves it. The speech files are a {size} download, once. After that, Win+H starts it."
+                            "Speak, and the words appear where you type. This PC does it alone: nothing you say leaves it. The speech files are a {size} download, once. After that, hold Ctrl and the Windows key to speak."
                         ))
                         .color(token::SECONDARY)
                         .w_full()
@@ -263,13 +296,13 @@ impl Model for Pill {
 pub fn main() -> ExitCode {
     // Another one listens already: that one is to write.
     let Some(ours) = Listening::begin() else {
-        typing::finish_listening();
+        typing::tell_listener(Told::Again);
         return ExitCode::SUCCESS;
     };
     glaze_app::overlays(glaze_app::Process::Capture, |handle, inbox| {
-        ours.on_finish({
+        ours.on_keys({
             let handle = handle.clone();
-            move || handle.send(Reply::Finish)
+            move |told| handle.send(Reply::Key(told))
         });
         run(handle, &inbox, None)
     })
@@ -298,7 +331,9 @@ fn place() -> Place {
 /// Listens to the person, or to `file`.
 fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) -> Result<()> {
     let config = Config::load().map(|c| c.dictation).unwrap_or_default();
-    let voice = Arc::new(Voice::default());
+    let mut voice = Arc::new(Voice::default());
+    let mut turn = 0;
+    let pause = (config.pause > 0).then(|| Duration::from_secs(config.pause.into()));
     let cancelled = Arc::new(AtomicBool::new(false));
     let read = |file: &Path| {
         let (file, config, cancelled) = (file.to_owned(), config.clone(), cancelled.clone());
@@ -309,11 +344,22 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
         _ if !config.model.is_here() => Stage::Offer(config.model.missing()),
         Some(file) => read(file),
         None => {
-            listen(&handle, &voice, &config);
+            voice = listen(&handle, turn, &config);
             Stage::Listening
         }
     };
-    let mut stopped = false;
+    if file.is_none() {
+        handle.spawn("escape", |h| on_escape(h));
+        if config.model.is_here() {
+            let helped = config.clone();
+            handle.spawn("helpers", move |_| {
+                if let Err(error) = speech::get_helpers(&helped) {
+                    log::info!("dictation: what helps it: {error:#}");
+                }
+            });
+        }
+    }
+    let (mut stopped, mut brief) = (false, false);
     let mut since = Instant::now();
     let mut pill = Overlay::new("Dictation", false, Pill::new(stage.clone()), place())?;
     glaze_telemetry::used(glaze_telemetry::Feature::Capture);
@@ -348,31 +394,43 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
         for reply in replies {
             match (reply, &mut stage) {
                 (Reply::Cancel, _) => stopped = true,
-                (Reply::Finish, Stage::Listening) => {
+                (Reply::Finish | Reply::Key(Told::Again | Told::Up), Stage::Listening) => {
                     voice.over.store(true, Relaxed);
+                    brief = since.elapsed() < BRIEF;
                     stage = Stage::Writing;
                 }
-                // The key once more puts the offer or the note away; a download goes on.
-                (Reply::Finish, Stage::Offer(_) | Stage::Note(..)) => stopped = true,
-                (Reply::Deaf(why), Stage::Listening) => stage = Stage::Note(why.into(), true),
+                (Reply::Key(Told::Forget), Stage::Listening) if since.elapsed() < BRIEF => stopped = true,
+                (Reply::Key(Told::Again), Stage::Note(..)) if file.is_none() && config.model.is_here() => {
+                    turn += 1;
+                    voice = listen(&handle, turn, &config);
+                    pill.update(|p| (p.so_far, p.levels, p.left) = (String::new(), [0; STEPS], 1.));
+                    stage = Stage::Listening;
+                }
+                (Reply::Deaf(why), Stage::Listening) => {
+                    voice.over.store(true, Relaxed);
+                    stage = Stage::Note(why.into(), true);
+                }
                 (Reply::SoFar(words), _) => pill.update(|p| p.so_far = words),
                 (Reply::Got(got), Stage::Getting { got: shown, .. }) => *shown = got,
                 (Reply::Ready(done), Stage::Getting { .. }) => {
                     stage = match (done.and_then(|()| if file.is_some() { Ok(()) } else { switch_on() }), &file) {
                         (Ok(()), Some(file)) => read(file),
-                        (Ok(()), None) => Stage::Note("Ready. Press Win+H, speak, and press it again.".into(), false),
+                        (Ok(()), None) => Stage::Note("Ready. Hold Ctrl and the Windows key while you speak.".into(), false),
                         (Err(error), _) => Stage::Note(format!("{error}. Try again later."), true),
                     };
                 }
                 (Reply::Heard(done, of), Stage::Hearing { .. }) => stage = Stage::Hearing { done, of },
                 (Reply::Saved(Ok(_)), _) => stopped = true,
                 (Reply::Saved(Err(error)), Stage::Hearing { .. }) => stage = Stage::Note(error.to_string(), true),
-                (Reply::Written(done), Stage::Writing | Stage::Listening) => match done {
+                (Reply::Written(of, done), Stage::Writing | Stage::Listening) if of == turn => match done {
+                    // Let go as soon as they were held: it was nothing.
+                    Ok(words) if words.is_empty() && brief => stopped = true,
                     Ok(words) if words.is_empty() => stage = Stage::Note("Nothing was heard".into(), true),
                     Ok(words) => {
                         pill.visible(false);
                         // A space after it, so the next one goes on from here.
-                        if typing::insert(&format!("{words} "), 0, 0) {
+                        let space = if words.ends_with('\n') { "" } else { " " };
+                        if typing::insert(&format!("{words}{space}"), 0, 0) {
                             stopped = true;
                         } else {
                             pill.visible(true);
@@ -398,11 +456,22 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, file: Option<PathBuf>) ->
         let mut wake = pill.frame()?;
         let next = match &stage {
             Stage::Listening => {
-                if since.elapsed() > LONGEST {
+                let left = match pause {
+                    _ if typing::talk_keys_held() => 1.,
+                    None => 1.,
+                    Some(pause) => {
+                        let pause = if voice.spoke.load(Relaxed) { pause } else { pause.max(BEFORE) };
+                        let quiet = Duration::from_millis(voice.quiet.load(Relaxed).into());
+                        // The first second is a breath, and not shown.
+                        1. - quiet.saturating_sub(BREATH).as_secs_f32() / pause.saturating_sub(BREATH).as_secs_f32().max(0.1)
+                    }
+                };
+                if since.elapsed() > LONGEST || left <= 0. {
                     handle.send(Reply::Finish);
                 }
                 let level = voice.level.load(Relaxed);
                 pill.update(|p| {
+                    p.left = left.clamp(0., 1.);
                     p.levels.rotate_left(1);
                     p.levels[STEPS - 1] = level;
                 });
@@ -443,37 +512,93 @@ fn text_of(file: &Path, config: &DictationConfig, cancelled: &AtomicBool, tell: 
     Ok(saved)
 }
 
-/// Win+H is ours from here on: the person has just asked for it.
+/// Ctrl and the Windows key listen from here on: the person has just asked for it.
 fn switch_on() -> Result<()> {
     let mut config = Config::load()?;
     config.dictation.shortcut = true;
     config.save()
 }
 
-/// Starts the microphone, the engine, and the Escape key that ends both.
-fn listen(handle: &Handle<Reply>, voice: &Arc<Voice>, config: &DictationConfig) {
+/// Escape ends it all.
+fn on_escape(tell: &Handle<Reply>) {
+    // SAFETY: a hot key of this thread, whose messages come to it; it goes with the thread.
+    unsafe {
+        if RegisterHotKey(None, 1, MOD_NOREPEAT, VK_ESCAPE.0.into()).is_err() {
+            return;
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.message == WM_HOTKEY {
+                tell.send(Reply::Cancel);
+            }
+        }
+    }
+}
+
+/// Starts the microphone, the search for a voice, and the engine.
+fn listen(handle: &Handle<Reply>, turn: u32, config: &DictationConfig) -> Arc<Voice> {
+    let voice = Arc::new(Voice::default());
     let to = voice.clone();
     handle.spawn("microphone", move |h| {
         if let Err(why) = hear(&to) {
             h.send(Reply::Deaf(why));
         }
     });
+    let to = voice.clone();
+    handle.spawn("voice", move |_| search(&to));
     let (from, config) = (voice.clone(), config.clone());
-    handle.spawn("speech", move |h| h.send(Reply::Written(write(&from, &config, h))));
-    handle.spawn("escape", |h| {
-        // SAFETY: a hot key of this thread, whose messages come to it; it goes with the thread.
-        unsafe {
-            if RegisterHotKey(None, 1, MOD_NOREPEAT, VK_ESCAPE.0.into()).is_err() {
-                return;
-            }
-            let mut message = MSG::default();
-            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                if message.message == WM_HOTKEY {
-                    h.send(Reply::Cancel);
+    handle.spawn("speech", move |h| h.send(Reply::Written(turn, write(&from, &config, h))));
+    voice
+}
+
+/// Keeps up with where somebody speaks in `voice` until it is over.
+fn search(voice: &Voice) {
+    /// Shorter than this is a click or a cough: three frames.
+    const LEAST: usize = 3;
+    let mut ear = speech::Ear::open().ok();
+    let (mut done, mut run, mut last, mut loud) = (0, 0, 0, 0_f32);
+    loop {
+        let over = voice.over.load(Relaxed);
+        if over {
+            std::thread::sleep(LAST + Duration::from_millis(30));
+        }
+        let new = {
+            let heard = voice.heard.lock().unwrap_or_else(PoisonError::into_inner);
+            heard[done..done + (heard.len() - done) / speech::Ear::FRAME * speech::Ear::FRAME].to_vec()
+        };
+        let speaks: Vec<bool> = match ear.as_mut().map(|ear| ear.hear(&new).map(<[f32]>::to_vec)) {
+            Some(Ok(sure)) => sure.into_iter().map(|sure| sure >= 0.5).collect(),
+            failed => {
+                // Without the ear, whatever is loud beside the rest.
+                if failed.is_some() {
+                    ear = None;
                 }
+                let frames = new.as_chunks::<{ speech::Ear::FRAME }>().0;
+                frames
+                    .iter()
+                    .map(|frame| {
+                        let level = loudness(frame);
+                        loud = loud.max(level);
+                        level > (loud * 0.08).max(QUIET)
+                    })
+                    .collect()
+            }
+        };
+        for speaks in speaks {
+            done += speech::Ear::FRAME;
+            run = if speaks { run + 1 } else { 0 };
+            if run >= LEAST {
+                last = done;
+                voice.spoke.store(true, Relaxed);
             }
         }
-    });
+        voice.quiet.store(((done - last) * 1000 / speech::RATE as usize) as u32, Relaxed);
+        if over {
+            voice.searched.store(true, Relaxed);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
 }
 
 /// Fills `voice` until it is over.
@@ -490,9 +615,8 @@ fn hear(voice: &Voice) -> Result<(), &'static str> {
         if last {
             return Ok(());
         }
-        // The end of the last word is still on its way when the key is pressed.
         last = voice.over.load(Relaxed);
-        std::thread::sleep(Duration::from_millis(if last { 120 } else { 20 }));
+        std::thread::sleep(if last { LAST } else { Duration::from_millis(20) });
     }
 }
 
@@ -500,12 +624,17 @@ fn hear(voice: &Voice) -> Result<(), &'static str> {
 /// left to do once it is over.
 fn write(voice: &Voice, config: &DictationConfig, tell: &Handle<Reply>) -> Result<String> {
     let mut engine = speech::Engine::open(config.model)?;
-    let (mut done, mut words) = (0, String::new());
+    let (mut done, mut words, mut finish) = (0, String::new(), None);
     loop {
         let over = voice.over.load(Relaxed);
         if over {
-            // What `hear` still takes after the end.
-            std::thread::sleep(Duration::from_millis(150));
+            finish = Some(speech::Finish::open(config));
+            std::thread::sleep(LAST + Duration::from_millis(30));
+            // The search for a voice opens its own model first, which can take a moment.
+            let since = Instant::now();
+            while !voice.searched.load(Relaxed) && since.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         let piece = {
             let heard = voice.heard.lock().unwrap_or_else(PoisonError::into_inner);
@@ -515,8 +644,9 @@ fn write(voice: &Voice, config: &DictationConfig, tell: &Handle<Reply>) -> Resul
         };
         if let Some(piece) = piece {
             done += piece.len();
-            if loudest(&piece) > QUIET {
-                let said = engine.write(&piece, config.spoken(), config.tidy)?;
+            // The models hear words in mere noise.
+            if loudest(&piece) > QUIET && voice.spoke.load(Relaxed) {
+                let said = engine.write(&piece, config)?;
                 if !said.is_empty() {
                     if !words.is_empty() {
                         words.push(' ');
@@ -526,8 +656,8 @@ fn write(voice: &Voice, config: &DictationConfig, tell: &Handle<Reply>) -> Resul
                 }
             }
         }
-        if over {
-            return Ok(words);
+        if let Some(finish) = finish.take() {
+            return Ok(finish.write(&words, config));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

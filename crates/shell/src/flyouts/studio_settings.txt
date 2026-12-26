@@ -36,6 +36,7 @@ calendar_first_day	Week starts on	Time & calendar	calendar week first day weekda
 week_numbers	Week numbers	Time & calendar	
 capture_shortcuts	Use Glaze for screenshots	Capture	print screen snipping tool prtsc win shift s hotkeys
 capture_markup	Mark up before copying	Capture	screenshot annotate edit draw blur
+capture_reader	Read words in pictures better	Capture	text recognition ocr copy text from picture screenshot photo pdf scan arabic
 capture_copy	Copy to clipboard	Capture	screenshot
 capture_save	Save screenshots as PNG	Capture	
 capture_shelf	Keep screenshots on the shelf	Capture	screenshot drag bar dock drop
@@ -45,10 +46,12 @@ record_sound	Record PC sound	Capture	screen recording video system audio record
 record_mic	Record the microphone	Capture	screen recording video audio voice mic record
 record_pointer	Record the pointer	Capture	screen recording video mouse cursor record
 record_gif	Also save a GIF	Capture	screen recording video animation record
-dictation_shortcut	Dictate with Win+H	Capture	dictation speech voice typing speak text microphone write words whisper talk
+dictation_shortcut	Dictate with Ctrl+Win	Capture	dictation speech voice typing speak text microphone write words whisper talk win h hands free
+dictation_pause	Stops by itself	Capture	dictation speech voice silence end hands free automatic
 dictation_language	Spoken language	Capture	dictation speech voice
 dictation_model	Understanding	Capture	dictation speech voice model quality whisper
-dictation_tidy	Leave out “um” and repeats	Capture	dictation speech voice filler words tidy clean
+dictation_tidy	Write it as if typed	Capture	dictation speech voice filler words tidy clean repeats format punctuation
+dictation_words	Your words	Capture	dictation speech voice spelling names dictionary vocabulary
 dictation_files	Speech files	Capture	dictation speech voice download remove space
 usage	Share usage reports	Privacy	tracking analytics telemetry statistics data
 errors	Share error reports	Privacy	tracking diagnostics telemetry data

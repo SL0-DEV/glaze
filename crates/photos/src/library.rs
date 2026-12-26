@@ -26,9 +26,11 @@ use windows::Win32::UI::Shell::{
 
 /// More than this and a folder is somebody's archive, not a library to scroll.
 const MOST: usize = 60_000;
-const SIDEBAR: f32 = 208.0;
-const PAD: f32 = 20.0;
-const GAP: f32 = 6.0;
+const SIDEBAR: f32 = 224.0;
+/// The line over a month or a day.
+const MONTH: f32 = 52.0;
+const PAD: f32 = 24.0;
+const GAP: f32 = 8.0;
 /// Tile sides to aim for; the columns then share the width exactly.
 const SIZES: [f32; 3] = [116.0, 164.0, 232.0];
 
@@ -66,6 +68,9 @@ pub struct Place {
     everywhere: bool,
 }
 impl Place {
+    pub fn is_everywhere(&self) -> bool {
+        self.everywhere
+    }
     /// A folder the person chose.
     pub fn chosen(folder: PathBuf) -> Self {
         let name = folder.file_name().map_or_else(
@@ -128,37 +133,51 @@ fn indexed() -> bool {
     glaze_index::pipe::request(&glaze_index::Request::Status, 100).is_ok_and(|status| status.entries > 0)
 }
 
-/// Every picture and video of the person's on this PC, by the file index. Small ones are icons.
-fn everywhere() -> Vec<Photo> {
-    const PAGE: usize = 2000;
+/// Every picture and video of the person's on this PC, by the file index, handed over as they
+/// come: the newest at once, the rest in a few goes. Small ones are icons. Stops when `wanted`
+/// says so.
+fn everywhere(without: &[PathBuf], wanted: impl Fn() -> bool, mut more: impl FnMut(Vec<Photo>)) -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    const PAGE: usize = 1000;
     const LEAST: u64 = 24 * 1024;
+    /// The index looks through every folder for the first page, and may be busy just then.
+    const PATIENCE: u32 = 20_000;
+    const EVERY: Duration = Duration::from_millis(600);
     let endings: Vec<String> = picture::ENDINGS
         .iter()
         .chain(glaze_app::media::VIDEO)
         .filter(|ending| **ending != "ico")
         .map(|ending| (*ending).to_owned())
         .collect();
-    let mut found = Vec::new();
-    while found.len() < MOST {
-        let page = glaze_index::Request::Newest { endings: endings.clone(), least: LEAST, skip: found.len(), limit: PAGE };
-        let hits = match glaze_index::pipe::request(&page, 5000) {
-            Ok(response) => response.hits,
-            Err(error) => {
-                log::warn!("asking the file index for pictures: {error:#}");
-                break;
-            }
+    let without: Vec<String> = without.iter().map(|folder| folder.to_string_lossy().into_owned()).collect();
+    let (mut skip, mut found, mut shown) = (0, Vec::new(), None::<Instant>);
+    while wanted() {
+        let page = glaze_index::Request::Newest {
+            endings: endings.clone(),
+            least: LEAST,
+            skip,
+            limit: PAGE,
+            without: without.clone(),
         };
-        let last = hits.len() < PAGE;
-        found.extend(hits.into_iter().map(|hit| Photo {
-            changed: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(hit.modified.into()),
+        let page = glaze_index::pipe::request(&page, PATIENCE)?;
+        let hits = page.hits.len();
+        found.extend(page.hits.into_iter().map(|hit| Photo {
+            changed: SystemTime::UNIX_EPOCH + Duration::from_secs(hit.modified.into()),
             bytes: hit.size,
             path: hit.path.into(),
         }));
-        if last {
+        skip += PAGE;
+        // An index from before `total` says it is over with a short page.
+        let over = skip >= MOST || page.total.map_or(hits < PAGE, |total| skip >= total);
+        if over || shown.is_none_or(|at| at.elapsed() >= EVERY) {
+            more(std::mem::take(&mut found));
+            shown = Some(Instant::now());
+        }
+        if over {
             break;
         }
     }
-    found
+    Ok(())
 }
 
 /// The pictures in a folder, newest first. Folders it may not read, hidden files and links are
@@ -371,6 +390,18 @@ pub fn video(path: &Path) -> bool {
     glaze_app::media::classify(path) == Some(glaze_app::media::Kind::Video)
 }
 
+pub const FAVORITES: &str = "photos-favorites.json";
+pub const LEFT_OUT: &str = "photos-left-out.json";
+
+/// The paths kept in one of Photos' files.
+fn kept(name: &str) -> BTreeSet<PathBuf> {
+    glaze_config::dir()
+        .ok()
+        .and_then(|dir| std::fs::read(dir.join(name)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 type Readings = Arc<std::sync::Mutex<HashMap<PathBuf, (SystemTime, Arc<str>)>>>;
 
 /// The last hundred files are searched only on request. Nothing is written
@@ -382,7 +413,7 @@ fn reading(cache: &Readings, photo: &Photo) -> anyhow::Result<Arc<str>> {
         return Ok(text.clone());
     }
     let image = picture::open(&photo.path)?.image;
-    let text: Arc<str> = glaze_app::ocr::text(&glaze_app::ocr::recognize(&image)?).into();
+    let text: Arc<str> = glaze_app::ocr::text(&glaze_app::ocr::quick(&image)?).into();
     let mut cache = cache.lock().unwrap();
     if cache.len() >= 100 {
         cache.clear();
@@ -409,11 +440,25 @@ pub struct Library {
     pub here: usize,
     pub photos: Vec<Photo>,
     pub loading: bool,
+    /// It has taken long enough to say so.
+    slow: bool,
+    /// Why the pictures couldn't be looked up.
+    pub failed: bool,
     /// Which scan is the current one.
     pub scan: u64,
+    /// The same, for the scans themselves: an older one stops.
+    latest: Arc<std::sync::atomic::AtomicU64>,
+    /// Everything there is, to have it at once the next time.
+    whole: Option<Arc<Vec<Photo>>>,
+    /// Folders whose pictures "Everything" is without.
+    pub left_out: BTreeSet<PathBuf>,
     size: usize,
     /// The picture the arrow keys are on.
     cursor: usize,
+    /// What is shown next isn't the same pictures with more behind them.
+    fresh: bool,
+    /// The grid begins at its top the next time it is laid out.
+    top: bool,
     lines: Vec<Line>,
     dates: Vec<(f32, String)>,
     sticky: usize,
@@ -428,11 +473,8 @@ impl Library {
             places: places(),
             history: false,
             readings: Default::default(),
-            favorites: glaze_config::dir()
-                .ok()
-                .and_then(|p| std::fs::read(p.join("photos-favorites.json")).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default(),
+            favorites: kept(FAVORITES),
+            left_out: kept(LEFT_OUT),
             source: Arc::default(),
             filter: Filter::Pictures,
             selected: BTreeSet::new(),
@@ -446,9 +488,15 @@ impl Library {
             here: 0,
             photos: Vec::new(),
             loading: false,
+            slow: false,
+            failed: false,
             scan: 0,
+            latest: Arc::default(),
+            whole: None,
             size: 1,
             cursor: 0,
+            fresh: true,
+            top: true,
             lines: Vec::new(),
             dates: vec![],
             sticky: 0,
@@ -487,22 +535,113 @@ impl Library {
         });
     }
     pub fn load(&mut self, handle: &Handle<Message>) {
+        use std::sync::atomic::Ordering;
         let Some(place) = self.place().cloned() else { return };
         self.scan += 1;
-        self.loading = true;
+        (self.loading, self.slow, self.failed) = (true, false, false);
         let scan_id = self.scan;
+        self.latest.store(scan_id, Ordering::Relaxed);
+        if !place.everywhere {
+            return handle.spawn("glaze-scan", move |handle| {
+                let photos = scan(&place.folder, place.deep);
+                handle.send(Message::Scanned { scan: scan_id, first: true, photos: Some(photos), last: true });
+            });
+        }
+        let known = self.whole.clone().filter(|_| self.source.is_empty());
+        if let Some(whole) = &known {
+            self.source = whole.clone();
+            self.filter(handle);
+        }
+        let (latest, without) = (self.latest.clone(), self.left_out.iter().cloned().collect::<Vec<_>>());
+        // What is there already is only replaced once all of the new is known.
+        let whole = !self.source.is_empty();
         handle.spawn("glaze-scan", move |handle| {
-            let photos = if place.everywhere { everywhere() } else { scan(&place.folder, place.deep) };
-            handle.send(Message::Scanned { scan: scan_id, photos });
+            let wanted = || latest.load(Ordering::Relaxed) == scan_id;
+            let (mut first, mut all) = (true, Vec::new());
+            let result = everywhere(&without, wanted, |photos| {
+                if whole {
+                    all.extend(photos);
+                } else {
+                    let first = std::mem::take(&mut first);
+                    handle.send(Message::Scanned { scan: scan_id, first, photos: Some(photos), last: false });
+                }
+            });
+            if let Err(error) = &result {
+                log::warn!("asking the file index for pictures: {error:#}");
+            }
+            let photos = match result {
+                Ok(()) if whole => Some(all),
+                Ok(()) => Some(Vec::new()),
+                Err(_) => None,
+            };
+            handle.send(Message::Scanned { scan: scan_id, first: whole, photos, last: true });
         });
     }
+    /// Takes what a scan has found so far; `first` begins anew, `None` is a failed scan.
+    pub fn scanned(&mut self, first: bool, photos: Option<Vec<Photo>>, last: bool, handle: &Handle<Message>) {
+        self.loading = !last;
+        self.failed = photos.is_none() && self.source.is_empty();
+        let Some(photos) = photos else { return };
+        if first {
+            // The same pictures as before are still there: nothing to move for.
+            if *self.source == photos && !photos.is_empty() {
+                return;
+            }
+            self.source = Arc::new(photos);
+        } else if !photos.is_empty() {
+            Arc::make_mut(&mut self.source).extend(photos);
+        } else if !self.source.is_empty() {
+            self.remember();
+            return;
+        }
+        if last {
+            self.remember();
+        }
+        self.fresh |= first;
+        self.sift(handle);
+    }
+    fn remember(&mut self) {
+        if self.place().is_some_and(|place| place.everywhere) {
+            self.whole = Some(self.source.clone());
+        }
+    }
+    /// Takes a folder's pictures out of "Everything", or back in.
+    pub fn leave_out(&mut self, folder: PathBuf, handle: &Handle<Message>) {
+        if self.left_out.remove(&folder) {
+            // They have to be looked up again.
+            self.whole = None;
+            return self.load(handle);
+        }
+        Arc::make_mut(&mut self.source).retain(|photo| !photo.path.starts_with(&folder));
+        // A folder in it needs no line of its own any more.
+        self.left_out.retain(|inner| !inner.starts_with(&folder));
+        self.left_out.insert(folder);
+        self.remember();
+        self.selected.clear();
+        self.sift(handle);
+    }
+    /// The folders a picture is in that can be left out, the nearest first, and how many of the
+    /// pictures each has.
+    pub fn folders_of(&self, path: &Path) -> Vec<(PathBuf, usize)> {
+        // A drive and a person's own folder hold everything.
+        let person = files::known(&windows::Win32::UI::Shell::FOLDERID_Profile);
+        path.ancestors()
+            .skip(1)
+            .take_while(|folder| folder.parent().is_some() && person.as_deref().is_none_or(|p| !p.starts_with(folder)))
+            .take(6)
+            .map(|folder| (folder.to_owned(), self.source.iter().filter(|p| p.path.starts_with(folder)).count()))
+            .collect()
+    }
     pub fn filter(&mut self, handle: &Handle<Message>) {
+        self.fresh = true;
+        self.sift(handle);
+    }
+    fn sift(&mut self, handle: &Handle<Message>) {
         self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.cancel = Arc::default();
         let cancel = self.cancel.clone();
         self.pending = false;
         self.generation += 1;
-        self.selected.clear();
         let (generation, source, filter, query, stars) = (
             self.generation,
             self.source.clone(),
@@ -575,10 +714,16 @@ impl Library {
             h.send(Message::Filtered(generation, photos));
         });
     }
+    /// Shows these. More of the same behind what is there leaves the place in the grid and what
+    /// is selected alone.
     pub fn set_results(&mut self, photos: Vec<Photo>) {
         self.bursts.clear();
         self.photos.clear();
-        self.selected.clear();
+        if std::mem::take(&mut self.fresh) {
+            self.selected.clear();
+            self.cursor = 0;
+            self.top = true;
+        }
         for p in photos {
             if !self.expanded
                 && !video(&p.path)
@@ -593,7 +738,6 @@ impl Library {
                 self.photos.push(p);
             }
         }
-        self.cursor = 0;
     }
     pub fn resize(&mut self, delta: i16, window: &Window, thumbs: &Thumbs) {
         let size = (self.size as i32 + delta.signum() as i32).clamp(0, 2) as usize;
@@ -645,7 +789,7 @@ impl Library {
         for line in &self.lines {
             match line {
                 Line::Month(date, _) => {
-                    offset += 44.;
+                    offset += MONTH;
                     self.dates.push((offset, date.clone()));
                 }
                 Line::Tiles(_) => offset += self.side + GAP,
@@ -656,7 +800,7 @@ impl Library {
             Line::Tiles(range) => row_key(range.start),
         }));
         self.rows.invalidate();
-        if self.cursor == 0
+        if std::mem::take(&mut self.top)
             && let Some(Line::Month(name, _)) = self.lines.first()
         {
             self.rows.reveal(format!("month/{name}"));
@@ -756,13 +900,22 @@ pub fn view(m: &Photos) -> El<Photos> {
             .key(format!("place/{i}")),
         );
     }
-    let side = side.child(el::el().h(8.0)).child(parts::place(
+    let mut side = side.child(el::el().h(8.0)).child(parts::place(
         Icon::Add,
         "Open folder…",
         None,
         false,
         Photos::pick_folder,
     ));
+    if everything.is_some() && !library.left_out.is_empty() {
+        side = side.child(
+            parts::place(glaze_app::icons::EYE_OFF, "Left out", Some(library.left_out.len()), false, |m: &mut Photos| {
+                m.leaving = Some(Leaving::Back)
+            })
+            .key("left-out")
+            .tooltip("Folders whose pictures aren't shown"),
+        );
+    }
     let search = glaze_app::kit::SearchField::new("")
         .key("search")
         .placeholder("Name, date or camera")
@@ -777,7 +930,7 @@ pub fn view(m: &Photos) -> El<Photos> {
     let side = col()
         .w(SIDEBAR)
         .h_full()
-        .pad_y(8.)
+        .pad_y(10.)
         .align(Align::Center)
         .child(search)
         .child(
@@ -819,7 +972,7 @@ pub fn view(m: &Photos) -> El<Photos> {
             title = title.centre(Button::new("Compare").key("compare").on_press(Photos::compare).build());
         }
     }
-    let mut tools = row().h(44.).align(Align::Center).pad_x(PAD).gap(8.);
+    let mut tools = row().h(58.).align(Align::Center).pad_x(PAD).gap(8.);
     let name = match library.filter {
         Filter::Pictures => library.place().map(|p| p.name.clone()).unwrap_or_default(),
         Filter::Recent => "Recent".into(),
@@ -834,7 +987,16 @@ pub fn view(m: &Photos) -> El<Photos> {
     };
     tools = tools
         .child(text(name).font(TextRole::Title3).min_w(0.))
-        .child(text(parts::count(library.photos.len())).color(token::SECONDARY).grow(1.))
+        .child(
+            text(match (library.photos.len(), library.loading) {
+                (0, true) => "Looking…".into(),
+                // More come in below.
+                (n, true) => format!("{}…", parts::count(n)),
+                (n, false) => parts::count(n),
+            })
+            .color(token::SECONDARY)
+            .grow(1.),
+        )
         .child(size_switch(library.size))
         .child(parts::chosen(
             parts::tool(Icon::Layers, "Stack bursts", |m: &mut Photos| {
@@ -957,8 +1119,14 @@ fn content(m: &Photos) -> El<Photos> {
     }
     if library.photos.is_empty() {
         return if library.loading {
-            // Reading a folder is quick: say so only when it isn't.
-            el::el()
+            waiting(library)
+        } else if library.failed {
+            parts::empty(
+                Icon::Images,
+                "Couldn't look through this PC",
+                "The file index didn't answer. It may still be starting.",
+                Some(Button::new("Try again").key("again").kind(ButtonKind::Gray).on_press(Photos::reload).build()),
+            )
         } else {
             let (title, note) = match library.filter {
                 Filter::Stars => ("No favorites yet", "Press the heart on a picture to keep it here."),
@@ -985,7 +1153,7 @@ fn content(m: &Photos) -> El<Photos> {
     }
     el::variable_list("grid", &library.rows, |i| match &library.lines[i] {
         Line::Month(name, count) => row()
-            .h(44.0)
+            .h(MONTH)
             .pad_x(PAD)
             .gap(10.0)
             .align(Align::Center)
@@ -1005,6 +1173,77 @@ fn content(m: &Photos) -> El<Photos> {
     .w_full()
     .h_full()
     .on_key(keys)
+}
+
+/// Where the pictures will be, while they are looked up. Most folders are read before anyone
+/// sees this: it only shows after a moment.
+fn waiting(library: &Library) -> El<Photos> {
+    if !library.slow {
+        return el::el().key(format!("wait/{}", library.scan)).on_timeout(
+            std::time::Duration::from_millis(180),
+            |m: &mut Photos| m.library.slow = true,
+        );
+    }
+    let tile = || el::el().size(library.side).radius(6.0).fill(token::FILL);
+    let rows = (0..3).map(|n| {
+        let left = 1.0 - n as f32 * 0.3;
+        row().gap(GAP).opacity(left).children((0..library.columns).map(|_| tile()))
+    });
+    col()
+        .key("waiting")
+        .w_full()
+        .h_full()
+        .clip()
+        .pad_x(PAD)
+        .gap(GAP)
+        .label("Looking for pictures")
+        .transition(Transition::fade())
+        .child(el::el().h(MONTH - GAP))
+        .children(rows)
+}
+
+/// The end of a long path, which says the most.
+fn ending(path: &Path) -> String {
+    const MOST: usize = 44;
+    let path = path.to_string_lossy();
+    let n = path.chars().count();
+    if n <= MOST { path.into_owned() } else { format!("…{}", path.chars().skip(n - MOST).collect::<String>()) }
+}
+
+/// The list of folders to leave out for a picture, or of those left out.
+#[derive(Debug, Clone)]
+pub enum Leaving {
+    /// The folders to choose from, how many pictures each has, and where the picture's menu was.
+    Out(Vec<(PathBuf, usize)>, (f32, f32)),
+    Back,
+}
+pub fn leaving(m: &Photos) -> Option<el::Overlay<Photos>> {
+    use glaze_app::kit::{Menu, MenuItem};
+    let mut menu = Menu::new().on_dismiss(|m: &mut Photos| m.leaving = None);
+    let item = |name: String, folder: PathBuf, count: Option<usize>| {
+        let item = MenuItem::new(name).icon(Icon::Folder).on_press(move |m: &mut Photos| m.leave_out(folder.clone()));
+        match count {
+            Some(count) => item.shortcut(parts::count(count)),
+            None => item,
+        }
+    };
+    let name = |folder: &Path| folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+    Some(match m.leaving.as_ref()? {
+        Leaving::Out(folders, (x, y)) => {
+            menu = menu.section("Leave out the pictures in");
+            for (folder, count) in folders {
+                menu = menu.item(item(name(folder), folder.clone(), Some(*count)));
+            }
+            menu.overlay().at(*x, *y)
+        }
+        Leaving::Back => {
+            menu = menu.section("Show again");
+            for folder in &m.library.left_out {
+                menu = menu.item(item(ending(folder), folder.clone(), None));
+            }
+            menu.overlay().anchor("left-out")
+        }
+    })
 }
 
 fn tile(m: &Photos, index: usize) -> El<Photos> {
@@ -1216,6 +1455,31 @@ mod tests {
         let copied = vec![photo("lake.jpg", 5), photo("forest.jpg", 5)];
         library.set_results(copied.clone());
         assert_eq!(library.photos, copied);
+    }
+
+    #[test]
+    fn more_pictures_leave_the_place_and_the_choice_alone() {
+        let mut library = Library::new();
+        library.set_results(vec![photo("a.jpg", 9), photo("b.jpg", 8)]);
+        (library.cursor, library.top) = (1, false);
+        library.selected.insert(1);
+        library.set_results(vec![photo("a.jpg", 9), photo("b.jpg", 8), photo("c.jpg", 1)]);
+        assert_eq!((library.photos.len(), library.cursor, library.top), (3, 1, false));
+        assert_eq!(library.selected.len(), 1);
+        // Another place or filter begins at the top, with nothing chosen.
+        library.fresh = true;
+        library.set_results(vec![photo("z.jpg", 9)]);
+        assert_eq!((library.cursor, library.top, library.selected.len()), (0, true, 0));
+    }
+
+    #[test]
+    fn a_picture_can_be_left_out_by_any_folder_it_is_in_but_the_drive() {
+        let mut library = Library::new();
+        library.source = Arc::new(vec![photo(r"D:\a\b\1.jpg", 2), photo(r"D:\a\2.jpg", 1), photo(r"D:\c\3.jpg", 1)]);
+        assert_eq!(
+            library.folders_of(Path::new(r"D:\a\b\1.jpg")),
+            [(PathBuf::from(r"D:\a\b"), 1), (PathBuf::from(r"D:\a"), 2)]
+        );
     }
 
     #[test]

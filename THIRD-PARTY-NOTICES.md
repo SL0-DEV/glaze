@@ -318,6 +318,14 @@ SPDX-License-Identifier: Unicode-3.0
 Copyright (c) 2024 Jade Iqbal, MIT ([licence](crates/shell/src/tiling/applications.LICENSE)). Nothing else of
 komorebi is in Glaze.
 
+## Tidying what is dictated
+
+`crates/wording/src/cleaner` is after Hex's `src/dictation/cleanup`
+([anomalyco/hex](https://github.com/anomalyco/hex) at bac78fb1), Copyright (c) 2026 Christopher Langton,
+MIT ([licence](crates/wording/src/cleaner/LICENSE)): reading the model's answers and the rules for what
+may be left out, numbers, addresses, code and times. Running the model, Arabic, lists, line breaks and
+spellings are Glaze's own.
+
 ## Speech files, downloaded by the person
 
 Not part of Glaze's packages. Dictation gets them from where their makers publish them, once somebody
@@ -328,8 +336,17 @@ presses Download, each in a fixed version (`crates/capture/src/speech.rs`):
 - [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs) and its nano size, © Cohere, Apache-2.0,
   as converted by [handy-computer](https://huggingface.co/handy-computer).
 - [Whisper small](https://huggingface.co/openai/whisper-small), © OpenAI, Apache-2.0, converted by the same.
+- [Silero VAD](https://github.com/snakers4/silero-vad) 6.2, © Silero Team, MIT, converted by the same.
+- [Hex's](https://github.com/anomalyco/hex) cleanup tagger 3, Apache-2.0, unmodified, made from
+  [Ettin](https://huggingface.co/jhu-clsp/ettin-encoder-32m), © Johns Hopkins University, MIT.
 - Microsoft's Visual C++ runtime, unmodified, from the package
   [msvc-runtime](https://pypi.org/project/msvc-runtime/), under the terms below.
+
+## Reading files, downloaded when words in a picture are first wanted
+
+Not part of Glaze's packages either (`crates/reading/src/files.rs`): the line finder and the readers of
+[PP-OCRv6 and PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR), © PaddlePaddle Authors, Apache-2.0,
+unmodified, as [PaddlePaddle](https://huggingface.co/PaddlePaddle) publishes them.
 
 ## Microsoft Visual C++ runtime
 

@@ -28,7 +28,9 @@ Reports exclude personal filenames and paths, account and computer names, networ
 
 With or without consent, Glaze asks GitHub for new releases, and for the files of a wallpaper you use for the first time. Those are plain downloads: nothing about you or the PC goes with them.
 
-[Dictation](dictation.md) writes on the PC what you say. The sound and the words go nowhere, are never saved, and never reach a log or a report. Its files are downloaded once, when you press Download, from GitHub, the Python package index and Hugging Face; as with any website, these see your network address.
+[Dictation](dictation.md) writes and tidies on the PC what you say. The sound and the words go nowhere, are never saved, and never reach a log or a report. Its files are downloaded once, after you press Download, from GitHub, the Python package index and Hugging Face; as with any website, these see your network address.
+
+[Words in pictures](reading.md) are read on the PC, and neither the picture nor the words leave it. The reader's files come once from Hugging Face, when words in a picture are first wanted; **Settings → Capture → Read words in pictures better** turns that off.
 
 Studio's **Discover** page asks only while it is open. It sends the words you search for to Wikimedia Commons, or to Wallhaven when you choose that source, loads their preview pictures, and downloads the one you pick. The request names the program and its version. As with any website, the site sees your network address. "Workshop" opens Steam's own page in your browser. An agent's `wallpapers_online` search does the same.
 

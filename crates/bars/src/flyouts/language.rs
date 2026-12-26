@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use serde::Serialize;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{
-    GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME2, LOCALE_SISO3166CTRYNAME,
-    LOCALE_SLOCALIZEDDISPLAYNAME,
+    GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME, LOCALE_SISO639LANGNAME2,
+    LOCALE_SISO3166CTRYNAME, LOCALE_SLOCALIZEDDISPLAYNAME, LOCALE_SNATIVELANGUAGENAME,
+    LOCALE_SSCRIPTS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
@@ -226,6 +227,77 @@ pub fn layouts() -> Vec<Layout> {
         .collect()
 }
 
+/// A layout as one key of a row: what is on it and the name below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    /// The layout's.
+    pub id: String,
+    /// A letter of its script; "EN" beside another language with the same letters.
+    pub sign: String,
+    /// The language in its own words; the layout's name where two are for one language.
+    pub name: String,
+}
+
+pub fn keys(layouts: &[Layout]) -> Vec<Key> {
+    let told: Vec<_> = layouts
+        .iter()
+        .map(|layout| {
+            let language = u32::from_str_radix(&layout.id, 16).unwrap_or_default() & 0xFFFF;
+            let of = |kind| locale_info(&locale_name(language)?, kind);
+            let code = of(LOCALE_SISO639LANGNAME).unwrap_or_else(|| layout.short.clone()).to_uppercase();
+            let name = of(LOCALE_SNATIVELANGUAGENAME).unwrap_or_else(|| layout.language.clone());
+            let mut letters = name.chars();
+            // "français" is written small, which looks like a mistake beside "English".
+            let name = letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect());
+            (letter(&of(LOCALE_SSCRIPTS).unwrap_or_default()), code, name)
+        })
+        .collect();
+    layouts
+        .iter()
+        .zip(&told)
+        .map(|(layout, (letter, code, name))| {
+            let alone = told.iter().all(|other| other.0 != *letter || other.1 == *code);
+            let once = told.iter().filter(|other| other.2 == *name).count() == 1;
+            Key {
+                id: layout.id.clone(),
+                sign: if alone { (*letter).to_owned() } else { code.clone() },
+                name: if once || layout.layout.is_empty() { name.clone() } else { layout.layout.clone() },
+            }
+        })
+        .collect()
+}
+
+/// A letter that stands for a language's scripts, as Windows lists them ("Hani;Hira;Jpan;Kana;").
+fn letter(scripts: &str) -> &'static str {
+    const LETTERS: [(&str, &str); 24] = [
+        ("Jpan", "あ"),
+        ("Kore", "한"),
+        ("Hani", "中"),
+        ("Arab", "ع"),
+        ("Hebr", "א"),
+        ("Cyrl", "Я"),
+        ("Grek", "Ω"),
+        ("Thai", "ก"),
+        ("Deva", "अ"),
+        ("Beng", "অ"),
+        ("Guru", "ਅ"),
+        ("Gujr", "અ"),
+        ("Orya", "ଅ"),
+        ("Taml", "அ"),
+        ("Telu", "అ"),
+        ("Knda", "ಅ"),
+        ("Mlym", "അ"),
+        ("Sinh", "අ"),
+        ("Geor", "ა"),
+        ("Armn", "Ա"),
+        ("Ethi", "አ"),
+        ("Khmr", "ក"),
+        ("Laoo", "ກ"),
+        ("Mymr", "က"),
+    ];
+    LETTERS.iter().find(|(script, _)| scripts.contains(script)).map_or("A", |(_, letter)| letter)
+}
+
 /// A layout Windows can add.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spare {
@@ -286,12 +358,16 @@ pub fn current(window: Option<isize>) -> Option<String> {
 
 /// Asks `window` to switch to the layout `id`.
 pub fn switch(window: isize, id: &str) -> Result<(), String> {
-    // HKLs are sign-extended on 64-bit (0xF0020409 is 0xFFFFFFFFF0020409).
-    let hkl =
-        u32::from_str_radix(id, 16).map_err(|_| format!("not a layout: {id}"))? as i32 as isize;
     if !layouts().iter().any(|l| l.id == id) {
         return Err(format!("{id} isn't installed"));
     }
+    ask(window, id)
+}
+
+fn ask(window: isize, id: &str) -> Result<(), String> {
+    // HKLs are sign-extended on 64-bit (0xF0020409 is 0xFFFFFFFFF0020409).
+    let hkl =
+        u32::from_str_radix(id, 16).map_err(|_| format!("not a layout: {id}"))? as i32 as isize;
     // SAFETY: posting to a window; a stale one just fails.
     unsafe {
         PostMessageW(
@@ -304,18 +380,25 @@ pub fn switch(window: isize, id: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Asks `window` for the layout after its own (or before it), and says which that is. `None` with
-/// only one.
-pub fn step(window: isize, side: Direction) -> Option<Layout> {
-    let mut all = layouts();
-    let now = current(Some(window))?;
-    let at = all.iter().position(|l| l.id == now)?;
+/// A step from one of the installed layouts to another, as places in the list.
+pub struct Step {
+    pub all: Vec<Layout>,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Asks `window` for the layout after `now` (or before it), else after its own: an app that is
+/// slow to change still has the old one. `None` with only one layout.
+pub fn step(window: isize, side: Direction, now: Option<String>) -> Option<Step> {
+    let all = layouts();
+    let place = |id: String| all.iter().position(|l| l.id == id);
+    let from = now.and_then(place).or_else(|| place(current(Some(window))?))?;
     let to = match side {
-        Direction::Right => (at + 1) % all.len(),
-        Direction::Left => (at + all.len() - 1) % all.len(),
+        Direction::Right => (from + 1) % all.len(),
+        Direction::Left => (from + all.len() - 1) % all.len(),
     };
-    switch(window, &all[to].id).ok().filter(|()| to != at)?;
-    Some(all.swap_remove(to))
+    ask(window, &all[to].id).ok().filter(|()| to != from)?;
+    Some(Step { all, from, to })
 }
 
 thread_local! {
@@ -429,6 +512,29 @@ mod tests {
             usize::from_str_radix(&id_of(0x0809_0409), 16),
             Ok(0x0809_0409)
         );
+    }
+
+    #[test]
+    fn keys_tell_the_layouts_apart() {
+        let layout = |id: &str, layout: &str| Layout {
+            id: id.into(),
+            language: String::new(),
+            layout: layout.into(),
+            short: String::new(),
+            region: String::new(),
+        };
+        let told = |layouts: &[Layout]| -> Vec<(String, String)> {
+            keys(layouts).into_iter().map(|key| (key.sign, key.name)).collect()
+        };
+        let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(sign, name)| ((*sign).into(), (*name).into())).collect()
+        };
+        let (us, uk) = (layout("04090409", "US"), layout("08090409", "United Kingdom"));
+        let (arabic, french) = (layout("04010401", "Arabic (101)"), layout("040c040c", "French"));
+        assert_eq!(told(&[us.clone(), arabic.clone()]), pairs(&[("A", "English"), ("ع", "العربية")]));
+        assert_eq!(told(&[us.clone(), french, arabic]), pairs(&[("EN", "English"), ("FR", "Français"), ("ع", "العربية")]));
+        assert_eq!(told(&[us, uk]), pairs(&[("A", "US"), ("A", "United Kingdom")]));
+        assert_eq!(told(&[layout("e0010411", "Microsoft IME")]), pairs(&[("あ", "日本語")]));
     }
 
     #[test]

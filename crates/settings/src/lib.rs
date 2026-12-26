@@ -31,7 +31,7 @@ pub fn main() -> std::process::ExitCode {
     let options = glaze_app::Options {
         single: Some("glaze.settings"),
         title: "Settings",
-        size: (1040.0, 720.0),
+        size: (1080.0, 780.0),
         min: (560, 330),
     };
     glaze_app::main(glaze_app::Process::Settings, options, app::App::new)

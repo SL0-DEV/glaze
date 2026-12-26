@@ -10,11 +10,12 @@ use anyhow::{Context, Result};
 use glaze_app::{
     Handle, Model, Pool, Window, files,
     glaze_ui::{
-        Image, dialog,
+        Image, Rect, dialog,
         el::{self, El, Handled, KeyCode, Tx},
         icons::Icon,
     },
     kit::{Menu, MenuItem, Toast, Toaster},
+    ocr::Reading,
     picture::{self, Format},
 };
 use std::{
@@ -34,7 +35,8 @@ pub enum Message {
     Files(Vec<Photo>, bool),
     Folder(PathBuf),
     Developed(std::sync::Arc<Image>, crate::edit::Changes, Image),
-    Read(PathBuf, Result<Vec<glaze_app::ocr::Word>>),
+    /// The words of a picture, and whether they were read once more, better.
+    Read(PathBuf, Result<Vec<glaze_app::ocr::Word>>, bool),
     Private(
         std::sync::Arc<Image>,
         crate::edit::Changes,
@@ -43,7 +45,11 @@ pub enum Message {
     Filtered(u64, Vec<Photo>),
     Scanned {
         scan: u64,
-        photos: Vec<Photo>,
+        /// These begin a new list; others go behind the ones before.
+        first: bool,
+        /// `None`: they couldn't be looked up.
+        photos: Option<Vec<Photo>>,
+        last: bool,
     },
     Small {
         path: PathBuf,
@@ -81,7 +87,8 @@ pub struct Photos {
     pub window: Window,
     hidden: bool,
     pub owner: isize,
-    favorites: Pool<std::collections::BTreeSet<PathBuf>>,
+    /// Writes the lists of paths Photos keeps, by the file each is in.
+    lists: Pool<(&'static str, std::collections::BTreeSet<PathBuf>)>,
     pub review: Option<Review>,
     pub provider: Option<&'static str>,
     pub handle: Handle<Message>,
@@ -94,6 +101,8 @@ pub struct Photos {
     pub editor: Option<Editor>,
     /// A picture's menu, where it was asked for.
     pub menu: Option<(PathBuf, (f32, f32))>,
+    /// The list of folders to leave out, or to take back.
+    pub leaving: Option<library::Leaving>,
     notes: Vec<Note>,
     next_note: u64,
     export_id: u64,
@@ -107,17 +116,17 @@ impl Photos {
             window: Window::default(),
             hidden: false,
             owner: 0,
-            favorites: Pool::new(
+            lists: Pool::new(
                 &handle,
-                "favorites",
+                "photo-lists",
                 1,
-                |stars: std::collections::BTreeSet<PathBuf>, h| {
+                |(name, paths): (&'static str, std::collections::BTreeSet<PathBuf>), h| {
                     let result = (|| -> Result<()> {
                         let dir = glaze_config::dir()?;
                         std::fs::create_dir_all(&dir)?;
-                        let temp = dir.join(format!("photos-favorites-{}.tmp", std::process::id()));
-                        std::fs::write(&temp, serde_json::to_vec(&stars)?)?;
-                        std::fs::rename(temp, dir.join("photos-favorites.json"))?;
+                        let temp = dir.join(format!("{name}-{}.tmp", std::process::id()));
+                        std::fs::write(&temp, serde_json::to_vec(&paths)?)?;
+                        std::fs::rename(temp, dir.join(name))?;
                         Ok(())
                     })();
                     if let Err(e) = result {
@@ -134,6 +143,7 @@ impl Photos {
             viewer: None,
             editor: None,
             menu: None,
+            leaving: None,
             notes: Vec::new(),
             next_note: 0,
             export_id: 0,
@@ -315,11 +325,15 @@ impl Photos {
         if !stars.remove(&path) {
             stars.insert(path);
         }
-        self.favorites.keep(0);
-        self.favorites.push(stars.clone());
+        self.lists.push((library::FAVORITES, stars.clone()));
         if self.library.filter == library::Filter::Stars {
             self.library.filter(&self.handle);
         }
+    }
+    /// Takes a folder out of "Everything", or back in.
+    pub fn leave_out(&mut self, folder: PathBuf) {
+        self.library.leave_out(folder, &self.handle);
+        self.lists.push((library::LEFT_OUT, self.library.left_out.clone()));
     }
     pub fn show(&mut self, index: usize) {
         if let Some(viewer) = &mut self.viewer {
@@ -418,20 +432,23 @@ impl Photos {
             return;
         };
         self.handle.spawn("read-photo", move |h| {
-            let words = picture::open(&path).and_then(|p| {
-                let mut words = glaze_app::ocr::read(&p.image)?;
-                let (sx, sy) = (
-                    p.size.0 as f32 / p.image.width as f32,
-                    p.size.1 as f32 / p.image.height as f32,
-                );
-                for word in &mut words {
-                    let b = word.bounds;
-                    word.bounds =
-                        glaze_app::glaze_ui::Rect::new(b.left * sx, b.top * sy, b.width() * sx, b.height() * sy);
-                }
-                Ok(words)
+            let p = match picture::open(&path) {
+                Ok(p) => p,
+                Err(error) => return h.send(Message::Read(path, Err(error), false)),
+            };
+            let (sx, sy) = (p.size.0 as f32 / p.image.width as f32, p.size.1 as f32 / p.image.height as f32);
+            let mut again = false;
+            glaze_app::ocr::read_for(&[&p.image], &mut |reading| {
+                let Reading::Words(_, words) = reading else { return };
+                let words = words.and_then(glaze_app::ocr::some).map(|mut words| {
+                    for word in &mut words {
+                        let b = word.bounds;
+                        word.bounds = Rect::new(b.left * sx, b.top * sy, b.width() * sx, b.height() * sy);
+                    }
+                    words
+                });
+                h.send(Message::Read(path.clone(), words, std::mem::replace(&mut again, true)));
             });
-            h.send(Message::Read(path, words));
         });
     }
     pub fn toggle_info(&mut self) {
@@ -720,8 +737,18 @@ impl Photos {
         } else {
             menu
         };
-        menu.item(item("Show in folder", Icon::Folder, "", |m, path| m.reveal(path)))
-            .separator()
+        let mut menu = menu.item(item("Show in folder", Icon::Folder, "", |m, path| m.reveal(path)));
+        if self.viewer.is_none() && self.library.place().is_some_and(library::Place::is_everywhere) {
+            let path = path.to_owned();
+            menu = menu.item(MenuItem::new("Leave out a folder…").icon(glaze_app::icons::EYE_OFF).on_press(
+                move |m: &mut Self| {
+                    if let Some((_, at)) = m.menu.take() {
+                        m.leaving = Some(library::Leaving::Out(m.library.folders_of(&path), at));
+                    }
+                },
+            ));
+        }
+        menu.separator()
             .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| {
                 m.delete(path)
             }))
@@ -797,6 +824,7 @@ impl Model for Photos {
                     .as_ref()
                     .map(|(path, (x, y))| self.picture_menu(path).overlay().at(*x, *y)),
             )
+            .overlay(library::leaving(self))
             .overlay(self.review.as_ref().map(Review::view))
             .overlay(self.export.as_ref().map(Export::view))
             .overlay(self.notes().build())
@@ -867,11 +895,18 @@ impl Model for Photos {
     }
     fn message(&mut self, message: Message) {
         match message {
-            Message::Read(path, result) => {
+            Message::Read(path, result, again) => {
                 if let Some(v) = &mut self.viewer
                     && v.photo().is_some_and(|p| p.path == path)
                 {
                     match result {
+                        // They may have been put away meanwhile, or some of them chosen.
+                        Ok(words) if again => {
+                            if v.words.is_some() && v.selected_text().is_none() {
+                                v.words = Some(words);
+                            }
+                        }
+                        Err(_) if again => {}
                         Ok(words) => {
                             v.words = Some(words);
                             self.note(Icon::Notes, "Drag over text, then press Ctrl+C.".into(), None);
@@ -903,10 +938,8 @@ impl Model for Photos {
                     }
                 }
             }
-            Message::Scanned { scan, photos } if scan == self.library.scan => {
-                self.library.loading = false;
-                self.library.source = std::sync::Arc::new(photos);
-                self.library.filter(&self.handle);
+            Message::Scanned { scan, first, photos, last } if scan == self.library.scan => {
+                self.library.scanned(first, photos, last, &self.handle);
             }
             Message::Scanned { .. } => {}
             Message::Filtered(generation, photos) => {

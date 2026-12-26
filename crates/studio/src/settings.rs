@@ -115,7 +115,7 @@ impl Setting {
     pub fn waits_for(id: &str) -> Option<&'static str> {
         Some(match id {
             "hijri_method" | "hijri_offset" => "hijri",
-            "dictation_language" | "dictation_model" | "dictation_tidy" => "dictation_shortcut",
+            "dictation_language" | "dictation_model" | "dictation_tidy" | "dictation_pause" | "dictation_words" => "dictation_shortcut",
             "dock_align" | "dock_titles" | "dock_button" | "dock_clock_seconds" => "dock_style",
             "dock_magnify_scale" | "dock_magnify_range" | "dock_motion_magnify" => "dock_magnify",
             "top_align" => "top_width",
@@ -238,6 +238,9 @@ const fn txt(id: &'static str, label: &'static str, doc: DocId, path: &'static s
 const fn color(id: &'static str, label: &'static str, path: &'static str, place: Place) -> Setting {
     Setting { kind: Kind::Color, ..sw(id, label, "", DocId::Bars, path, false, place) }
 }
+
+/// What "Your words" shows while it is empty.
+const WORDS_HINT: &str = "One on each line: Glaze. Or what is heard and what you write: cloud code = Claude Code";
 
 const fn custom(id: &'static str, label: &'static str, hint: &'static str, place: Place) -> Setting {
     Setting {
@@ -516,6 +519,8 @@ pub static SETTINGS: &[Setting] = &[
         .words("print screen snipping tool prtsc win shift s hotkeys"),
     sw("capture_markup", "Mark up before copying", "Draw arrows, boxes and words on it first (D)", C, "/capture/markup", false, CAPTURE)
         .words("screenshot annotate edit draw blur"),
+    sw("capture_reader", "Read words in pictures better", "Glaze’s own reader, 31 MB once. Off: Windows’ reader", C, "/capture/reader", true, CAPTURE)
+        .words("text recognition ocr copy text from picture screenshot photo pdf scan arabic"),
     sw("capture_copy", "Copy to clipboard", "", C, "/capture/copy", true, CAPTURE).words("screenshot"),
     sw("capture_save", "Save screenshots as PNG", "", C, "/capture/save", true, CAPTURE),
     sw("capture_shelf", "Keep screenshots on the shelf", "In the bar, to drag them where you need them", C, "/capture/shelf", false, CAPTURE)
@@ -532,8 +537,11 @@ pub static SETTINGS: &[Setting] = &[
         .words("screen recording video mouse cursor record"),
     sw("record_gif", "Also save a GIF", "The first 15 seconds, without sound", C, "/capture/recording/gif", false, CAPTURE)
         .words("screen recording video animation record"),
-    sw("dictation_shortcut", "Dictate with Win+H", "Speak, and the words appear where you type. Hold it, or press it again to end", C, "/dictation/shortcut", false, CAPTURE)
-        .words("dictation speech voice typing speak text microphone write words whisper talk"),
+    sw("dictation_shortcut", "Dictate with Ctrl+Win", "Hold both while you speak, and the words appear where you type. With Space it listens without holding", C, "/dictation/shortcut", false, CAPTURE)
+        .words("dictation speech voice typing speak text microphone write words whisper talk win h hands free"),
+    sel("dictation_pause", "Stops by itself", "Without holding, once nobody speaks", C, "/dictation/pause",
+        &[("3", "After 3 seconds"), ("5", "After 5 seconds"), ("10", "After 10 seconds"), ("30", "After 30 seconds"), ("0", "Never")], "5", CAPTURE)
+        .words("dictation speech voice silence end hands free automatic"),
     sel("dictation_language", "Spoken language", "", C, "/dictation/language",
         &[("null", "Heard each time"), (r#""en""#, "English"), (r#""ar""#, "Arabic"), (r#""zh""#, "Chinese"), (r#""cs""#, "Czech"),
             (r#""nl""#, "Dutch"), (r#""fr""#, "French"), (r#""de""#, "German"), (r#""el""#, "Greek"), (r#""he""#, "Hebrew"),
@@ -541,11 +549,13 @@ pub static SETTINGS: &[Setting] = &[
             (r#""fa""#, "Persian"), (r#""pl""#, "Polish"), (r#""pt""#, "Portuguese"), (r#""ro""#, "Romanian"), (r#""ru""#, "Russian"),
             (r#""es""#, "Spanish"), (r#""sv""#, "Swedish"), (r#""tr""#, "Turkish"), (r#""uk""#, "Ukrainian"), (r#""ur""#, "Urdu"),
             (r#""vi""#, "Vietnamese")], "null", CAPTURE).words("dictation speech voice"),
-    sel("dictation_model", "Understanding", "", C, "/dictation/model",
+    sel("dictation_model", "Understanding", "“Fewer mistakes” is best for Arabic and English in one sentence", C, "/dictation/model",
         &[(r#""quick""#, "Quick (335 MB)"), (r#""accurate""#, "Fewer mistakes (1.4 GB)"), (r#""languages""#, "99 languages (172 MB)")],
         r#""quick""#, CAPTURE).words("dictation speech voice model quality whisper"),
-    sw("dictation_tidy", "Leave out “um” and repeats", "", C, "/dictation/tidy", true, CAPTURE)
-        .words("dictation speech voice filler words tidy clean"),
+    sw("dictation_tidy", "Write it as if typed", "Leaves out “um” and what you take back, and writes lists, numbers and “new line”", C, "/dictation/tidy", true, CAPTURE)
+        .words("dictation speech voice filler words tidy clean repeats format punctuation"),
+    txt("dictation_words", "Your words", C, "/dictation/words", WORDS_HINT, CAPTURE)
+        .words("dictation speech voice spelling names dictionary vocabulary"),
     custom("dictation_files", "Speech files", "", CAPTURE).words("dictation speech voice download remove space"),
     // Privacy
     sw("usage", "Share usage reports", "Features used and display layout", C, "/privacy/usage", false, PRIVACY)

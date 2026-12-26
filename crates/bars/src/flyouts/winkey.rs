@@ -13,8 +13,8 @@
 //! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
 //! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
 //! Win+X, Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
-//! and an arrow unless `arrange.keys` is on. Win+H
-//! writes what is said once that is set up (`dictation.shortcut`). While windows arrange themselves
+//! and an arrow unless `arrange.keys` is on. Ctrl and the Windows key held together write what is
+//! said once that is set up (`dictation.shortcut`, [`Talk`]). While windows arrange themselves
 //! (`tiling`), its keys come before all others. With `arrange.drag` the mouse is followed for as long
 //! as the Windows key is held ([`crate::drag`]). Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
@@ -30,6 +30,9 @@
 //! - Win+D and the like need no right to the foreground: they act at once as well, and again with
 //!   every press while the Windows key stays down. Win and an arrow only show where the window
 //!   goes; the release of the Windows key puts it there, and Escape before that doesn't.
+//! - Ctrl and the Windows key are also how Windows' own shortcuts begin (Ctrl+Win+D and the like), so
+//!   both go through, and only once they have been down for [`HOLD`] with nothing else does
+//!   anybody listen. With Space it is said at once that it goes on without the keys.
 //! - Alt+Tab, and Alt with the key above Tab for one app's windows, open the window switcher, which
 //!   never has the keyboard: the hook keeps every key while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
 //!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
@@ -59,14 +62,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput,
     UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
+    VK_LBUTTON, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
     VK_BACK, VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
     VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, MSG, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP,
-    WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT, KillTimer,
+    LLKHF_EXTENDED, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN, WM_TIMER,
 };
 
 use crate::actions::{Direction, MediaAction};
@@ -79,6 +82,10 @@ use crate::wake::{Msg, Waker};
 /// Unassigned virtual key: pressed between the Windows key's press and release, it makes them a
 /// combination, so Start doesn't open.
 const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+/// Ctrl and the Windows key are held this long before somebody listens: Windows' own shortcuts with
+/// both are pressed faster.
+const HOLD: Duration = Duration::from_millis(300);
 
 pub use glaze_desktop::typing::OURS;
 
@@ -123,10 +130,23 @@ pub enum Target {
     Power,
     /// Win+Pause.
     About,
-    /// Win+H went down, and came up again: write what is said.
-    Dictate(bool),
+    /// Ctrl and the Windows key: write what is said.
+    Dictate(Talk),
     /// For the windows that arrange themselves.
     Tile(Command),
+}
+
+/// What Ctrl and the Windows key together say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Talk {
+    /// They are held: listen until they come up.
+    Held,
+    /// Space with them: listen without them.
+    Free,
+    /// One of them came up.
+    Up,
+    /// Another key while they are held: it may be a shortcut that was pressed slowly.
+    Other,
 }
 
 /// What a key means to the window switcher. The first of `Next`, `Back`, `Same`, `SameBack` and
@@ -206,7 +226,7 @@ impl Wants {
     pub const DRAG: Self = Self(1 << 11);
     /// What is typed: a snippet unfolds from it ([`unfold`]).
     pub const TYPING: Self = Self(1 << 12);
-    /// Win+H.
+    /// Ctrl and the Windows key, held.
     pub const SPEECH: Self = Self(1 << 13);
     /// What `tiling.keybindings` has.
     pub const TILING: Self = Self(1 << 14);
@@ -236,6 +256,8 @@ pub struct Held {
     /// The other Windows key.
     pub win: bool,
 }
+
+const CTRL: Held = Held { shift: false, ctrl: true, alt: false, win: false };
 
 impl Held {
     fn any(self) -> bool {
@@ -280,6 +302,9 @@ impl Target {
         {
             return Some(Self::Tile(command));
         }
+        if vk == VK_SPACE.0 && mods == CTRL && wants.has(Wants::SPEECH) {
+            return Some(Self::Dictate(Talk::Free));
+        }
         if mods.ctrl || mods.alt || mods.win {
             return None;
         }
@@ -287,9 +312,6 @@ impl Target {
             && let Some(step) = Step::of(VIRTUAL_KEY(vk), mods.shift)
         {
             return Some(Self::Arrange(step));
-        }
-        if vk == u16::from(b'H') && !mods.shift && wants.has(Wants::SPEECH) {
-            return Some(Self::Dictate(true));
         }
         if !wants.has(Wants::ALONE) {
             return None;
@@ -385,8 +407,8 @@ pub struct Machine {
     combo: bool,
     /// The letter of Win+N / Win+A being swallowed, until its release.
     swallowing: Option<u16>,
-    /// That letter is the H of Win+H: its release says something too.
-    speaking: bool,
+    /// Ctrl and the Windows key are down and nothing else was pressed since.
+    pair: Pair,
     /// The swallowed key goes along a row of windows for as long as it is held.
     going: Option<Target>,
     /// The flyout that letter asked for, opened when Win comes up.
@@ -395,6 +417,16 @@ pub struct Machine {
     switching: Option<Until>,
     /// The epoch this state belongs to (see [`Machine::sync`]).
     epoch: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Pair {
+    #[default]
+    No,
+    /// For less than [`HOLD`].
+    New,
+    /// Somebody listens for as long as they are.
+    Held,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,11 +463,70 @@ fn is_alt(vk: u16) -> bool {
     [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk)
 }
 
+fn is_ctrl(vk: u16) -> bool {
+    [VK_CONTROL.0, VK_LCONTROL.0, VK_RCONTROL.0].contains(&vk)
+}
+
 fn is_shift_or_ctrl(vk: u16) -> bool {
-    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL].iter().any(|k| k.0 == vk)
+    is_ctrl(vk) || [VK_SHIFT.0, VK_LSHIFT.0, VK_RSHIFT.0].contains(&vk)
 }
 
 impl Machine {
+    /// What a key event means to Ctrl and the Windows key held together, asked before
+    /// [`Self::on_key`]: `Held` once they have to stay down for [`HOLD`] from now on
+    /// ([`Self::hold`]). The key itself goes its own way.
+    fn pair(&mut self, vk: u16, down: bool, wants: Wants, mods: Held) -> Option<Talk> {
+        let one_of_them = is_ctrl(vk) || is_win(vk);
+        match (self.pair, down) {
+            (Pair::No, true) if wants.has(Wants::SPEECH) && self.switching.is_none() => {
+                let second = if is_win(vk) {
+                    self.held.is_none() && mods == CTRL
+                } else {
+                    is_ctrl(vk) && self.held.is_some() && !self.combo && !mods.any()
+                };
+                if second {
+                    self.pair = Pair::New;
+                    return Some(Talk::Held);
+                }
+                None
+            }
+            (Pair::No, _) => None,
+            // The repeats of a key that stays down.
+            (_, true) if one_of_them => None,
+            (_, true) if vk == VK_SPACE.0 && mods == CTRL => {
+                self.pair = Pair::No;
+                None
+            }
+            (Pair::New, true) => {
+                self.pair = Pair::No;
+                None
+            }
+            (Pair::Held, true) => Some(Talk::Other),
+            (pair, false) if one_of_them => {
+                self.pair = Pair::No;
+                (pair == Pair::Held).then_some(Talk::Up)
+            }
+            (_, false) => None,
+        }
+    }
+
+    /// The Windows key was for something else, which isn't a key.
+    fn used(&mut self) {
+        self.combo = true;
+        if self.pair == Pair::New {
+            self.pair = Pair::No;
+        }
+    }
+
+    /// [`HOLD`] is over: whether the two are still down with nothing else.
+    fn hold(&mut self) -> bool {
+        let new = self.pair == Pair::New;
+        if new {
+            self.pair = Pair::Held;
+        }
+        new
+    }
+
     /// One key event. `ours` is input the bars injected themselves (the replay below, the native
     /// Start fallback, desktop switching): it passes and changes nothing, so the fallback can't
     /// loop back here. Everyone else's input counts, injected or not (on-screen keyboards,
@@ -459,9 +550,6 @@ impl Machine {
             }
             if !down {
                 (self.swallowing, self.going) = (None, None);
-                if std::mem::take(&mut self.speaking) {
-                    return Action::Now(Target::Dictate(false));
-                }
             }
             return Action::Swallow;
         }
@@ -514,7 +602,6 @@ impl Machine {
                     if matches!(target, Target::Arrange(_)) {
                         self.panel = PUT;
                     }
-                    self.speaking = matches!(target, Target::Dictate(_));
                     self.going = matches!(target, Target::Tile(Command::Focus(_))).then_some(target);
                     return Action::Now(target);
                 }
@@ -592,7 +679,6 @@ impl Machine {
     /// goes through to Explorer after all, with its repeats and release.
     pub fn cancel_swallow(&mut self) {
         self.swallowing = None;
-        self.speaking = false;
         self.panel = None;
         self.switching = None;
     }
@@ -639,6 +725,8 @@ const WANTS_CHANGED: u32 = WM_APP + 1;
 
 thread_local! {
     static HOOK: RefCell<(Machine, Option<Waker>)> = RefCell::new((Machine::default(), None));
+    /// The timer of [`HOLD`] that counts, and none that was set before it.
+    static HOLDING: Cell<usize> = const { Cell::new(0) };
     /// When the last capture was asked for.
     static CAPTURED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -721,6 +809,7 @@ impl WinKey {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         match msg.message {
                             WANTS_CHANGED => keys.follow(),
+                            WM_TIMER => held_long(msg.wParam.0),
                             WM_HOTKEY => CaptureKeys::pressed(),
                             _ => {
                                 DispatchMessageW(&msg);
@@ -832,9 +921,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if down && !ours && OVERVIEW.load(Ordering::Relaxed) && in_overview(vk, mods) {
             return LRESULT(1);
         }
-        let action = HOOK.with(|hook| {
+        let (action, talk) = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
-                return Action::Pass;
+                return (Action::Pass, None);
             };
             hook.0.sync(EPOCH.load(Ordering::Relaxed));
             let mut wants = Wants(WANTS.load(Ordering::Relaxed));
@@ -842,15 +931,22 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                 wants.0 &= !Wants::FLYOUTS.0;
             }
             if !wants.any() {
-                return Action::Pass;
+                return (Action::Pass, None);
             }
             if down && !ours && vk == u16::from(b'S') && mods.shift
                 && let Some(win) = win_down()
             {
                 hook.0.missed_win(win);
             }
-            hook.0.on_key(vk, down, ours, wants, mods)
+            let talk = if ours { None } else { hook.0.pair(vk, down, wants, mods) };
+            (hook.0.on_key(vk, down, ours, wants, mods), talk)
         });
+        match talk {
+            // SAFETY: a timer of this thread, whose messages come to its loop.
+            Some(Talk::Held) => HOLDING.set(unsafe { SetTimer(None, 0, HOLD.as_millis() as u32, None) }),
+            Some(talk) => open(Target::Dictate(talk)),
+            None => {}
+        }
         if is_win(vk) && !ours {
             follow_mouse(down);
         }
@@ -908,6 +1004,24 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// `timer` ran out: when Ctrl and the Windows key are still down with nothing else, somebody
+/// listens from now on.
+fn held_long(timer: usize) {
+    const TARGET: Target = Target::Dictate(Talk::Held);
+    // SAFETY: a timer of this thread, and read-only queries of keys and mouse buttons.
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
+    let _ = unsafe { KillTimer(None, timer) };
+    if timer != HOLDING.get() || !HOOK.with(|hook| hook.borrow_mut().0.hold()) {
+        return;
+    }
+    let alone = down(VK_CONTROL) && win_down().is_some() && ![VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(down);
+    if alone && can_open(TARGET) && send_mask() {
+        open(TARGET);
+    } else {
+        HOOK.with(|hook| hook.borrow_mut().0.pair = Pair::No);
+    }
+}
+
 /// A key goes through to the program in front: with it, what was typed may be what a snippet
 /// unfolds from.
 fn type_on(key: &KBDLLHOOKSTRUCT, held: Held) {
@@ -941,7 +1055,7 @@ fn follow_mouse(down: bool) {
 /// The Windows key that is held was for something else: neither Start nor the launcher opens
 /// when it comes up. On the hook's thread; false if that can't be promised.
 pub(crate) fn used() -> bool {
-    let told = HOOK.with(|hook| hook.try_borrow_mut().map(|mut hook| hook.0.combo = true).is_ok());
+    let told = HOOK.with(|hook| hook.try_borrow_mut().map(|mut hook| hook.0.used()).is_ok());
     told && send_mask()
 }
 
@@ -1146,22 +1260,65 @@ mod tests {
     }
 
     #[test]
-    fn dictation_hears_the_press_and_the_release() {
-        const H: u16 = b'H' as u16;
+    fn ctrl_and_the_windows_key_are_held_to_speak() {
+        const CONTROL: u16 = VK_LCONTROL.0;
+        const D: u16 = b'D' as u16;
         let speech = PANELS.with(Wants::SPEECH, true);
-        for windows_key_first in [true, false] {
-            let mut machine = Machine::default();
-            machine.on_key(LWIN, true, false, speech, NONE);
-            assert_eq!(machine.on_key(H, true, false, speech, NONE), Action::Now(Target::Dictate(true)));
-            assert_eq!(machine.on_key(H, true, false, speech, NONE), Action::Swallow, "held");
-            if windows_key_first {
-                assert_eq!(machine.on_key(LWIN, false, false, speech, NONE), Action::Pass, "no launcher after it");
-            }
-            assert_eq!(machine.on_key(H, false, false, speech, NONE), Action::Now(Target::Dictate(false)));
+        /// What a key means to the two, and what becomes of it.
+        fn key(machine: &mut Machine, vk: u16, down: bool, wants: Wants, mods: Held) -> (Option<Talk>, Action) {
+            (machine.pair(vk, down, wants, mods), machine.on_key(vk, down, false, wants, mods))
         }
+        for windows_key_first in [true, false] {
+            let press = |machine: &mut Machine| {
+                let (first, second) = if windows_key_first { (LWIN, CONTROL) } else { (CONTROL, LWIN) };
+                assert_eq!(key(machine, first, true, speech, NONE), (None, Action::Pass));
+                let mods = if windows_key_first { NONE } else { CTRL };
+                assert_eq!(key(machine, second, true, speech, mods), (Some(Talk::Held), Action::Pass));
+                assert_eq!(key(machine, second, true, speech, CTRL), (None, Action::Pass), "its repeats");
+            };
+            // Held: from the hold until the first of the two comes up, with no launcher after it.
+            let mut machine = Machine::default();
+            press(&mut machine);
+            assert!(machine.hold());
+            assert_eq!(key(&mut machine, CONTROL, false, speech, CTRL), (Some(Talk::Up), Action::Pass));
+            assert_eq!(key(&mut machine, LWIN, false, speech, NONE), (None, Action::Pass));
+            // Let go before that, it was nothing.
+            press(&mut machine);
+            assert_eq!(key(&mut machine, LWIN, false, speech, CTRL), (None, Action::Pass));
+            key(&mut machine, CONTROL, false, speech, CTRL);
+            assert!(!machine.hold());
+            // Windows' own shortcuts with both, pressed fast and slowly.
+            press(&mut machine);
+            assert_eq!(key(&mut machine, D, true, speech, CTRL), (None, Action::Pass));
+            assert!(!machine.hold());
+            key(&mut machine, LWIN, false, speech, CTRL);
+            key(&mut machine, CONTROL, false, speech, CTRL);
+            press(&mut machine);
+            assert!(machine.hold());
+            assert_eq!(key(&mut machine, D, true, speech, CTRL), (Some(Talk::Other), Action::Pass));
+            key(&mut machine, LWIN, false, speech, CTRL);
+            key(&mut machine, CONTROL, false, speech, CTRL);
+            // With Space it goes on without them, before and after the hold.
+            for held in [false, true] {
+                press(&mut machine);
+                assert!(!held || machine.hold());
+                assert_eq!(key(&mut machine, VK_SPACE.0, true, speech, CTRL), (None, Action::Now(Target::Dictate(Talk::Free))));
+                assert_eq!(key(&mut machine, VK_SPACE.0, false, speech, CTRL), (None, Action::Swallow));
+                assert_eq!(key(&mut machine, LWIN, false, speech, CTRL), (None, Action::Pass));
+                assert_eq!(key(&mut machine, CONTROL, false, speech, CTRL), (None, Action::Pass));
+            }
+        }
+        // Not with Shift as well, not after another key, and not unless it is wanted.
         let mut machine = Machine::default();
-        machine.on_key(LWIN, true, false, PANELS, NONE);
-        assert_eq!(machine.on_key(H, true, false, PANELS, NONE), Action::Pass, "Windows' own voice typing");
+        key(&mut machine, LWIN, true, speech, NONE);
+        assert_eq!(key(&mut machine, CONTROL, true, speech, Held { shift: true, ..NONE }).0, None);
+        let mut machine = Machine::default();
+        key(&mut machine, LWIN, true, speech, NONE);
+        key(&mut machine, D, true, speech, NONE);
+        assert_eq!(key(&mut machine, CONTROL, true, speech, NONE).0, None);
+        let mut machine = Machine::default();
+        key(&mut machine, LWIN, true, PANELS, NONE);
+        assert_eq!(key(&mut machine, CONTROL, true, PANELS, NONE).0, None);
     }
 
     #[test]

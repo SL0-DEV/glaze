@@ -16,6 +16,7 @@ glaze-theme.workspace = true
 glaze-bars.workspace = true
 glaze-tweaks.workspace = true
 glaze-desktop.workspace = true
+glaze-reading.workspace = true
 glaze-telemetry = { path = "../telemetry" }
 
 [dependencies.windows]

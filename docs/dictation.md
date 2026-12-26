@@ -6,27 +6,49 @@ is never sent anywhere, and nothing of it is kept.
 ## Setting it up
 
 Type *Dictate* in the launcher, or open **Studio › Settings › Capture › Dictation**, and press
-*Download*. That gets the speech files once, 355 MB for the quick model, and turns on **Win+H**, which
-otherwise opens Windows' voice typing. A stopped download goes on where it was.
+*Download*. That gets the speech files once, 355 MB for the quick model, and turns on **Ctrl+Win**. A
+stopped download goes on where it was. Two small helpers, 28 MB together, follow the first time you
+speak.
 
 ## Using it
 
-- **Win+H**, speak, **Win+H** again: the words are written where the cursor is. Or hold Win+H while
-  you speak and let go.
-- **Escape** forgets it.
+- Hold **Ctrl+Win**, speak, let go: the words are written where the cursor is.
+- **Ctrl+Win+Space** listens without holding. It ends when nobody has spoken for five seconds: the ring
+  around the check mark shows how much is left. Ctrl+Win, or a click on the check mark, ends it at once.
+- **Escape** forgets it. So does another key pressed right after Ctrl+Win: those are shortcuts, and
+  Windows' own (Ctrl+Win+D and the arrows for its desktops) stay what they are.
+- Where nothing was said, nothing is written.
 - After ten seconds the words so far show above the voice, a sentence behind.
 - The bare desktop, a password field and a program run as administrator get nothing: the
   words are copied instead, and the pill says so.
 
-A forgotten microphone ends after 15 minutes. A game in full screen keeps Win+H for itself.
+A forgotten microphone ends after 15 minutes. A game in full screen keeps the keys for itself. If another
+program listens to Ctrl+Win too (Wispr Flow does), change it there or switch one of them off.
 
 | Choice | |
 |---|---|
-| Spoken language | *Heard each time* finds it by itself. Say which one when you mix two languages in one sentence, or speak one word at a time |
-| Understanding | *Quick*: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. *Fewer mistakes*: the same ones, for a fast PC. *99 languages*: all others too, with more mistakes |
-| Leave out "um" and repeats | Fillers, repeated words and false starts, with the two models that can |
+| Spoken language | *Heard each time* finds it by itself, and is right for two languages in one sentence. Say which one if you often speak only a word or two |
+| Understanding | *Quick*: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. *Fewer mistakes*: the same ones, for a fast PC; half as many as the quick one where Arabic and English are mixed. *99 languages*: all others too, with more mistakes |
+| Stops by itself | After how much silence, when you don't hold the keys. Or never |
+| Write it as if typed | See below |
+| Your words | Names and words as you write them, one on each line: `useState` is then written where "use state" is heard. `cloud code = Claude Code` writes the second for the first |
 
 *Remove* deletes the speech files. They are in `%LOCALAPPDATA%\glaze\speech`.
+
+## As if typed
+
+What is said and what one would type are not the same. With *Write it as if typed*:
+
+- "Um, let's meet on Monday, no wait, Tuesday" is *Let's meet on Tuesday*. "الأحد، لا قصدي الاثنين" is
+  *الاثنين*.
+- "New line" and "new paragraph" ("سطر جديد", "فقرة جديدة") begin one, but not in "a new line of shoes".
+- "I need three things. First … second … third …" ("أولا … ثانيا … ثالثا …") is a list with numbers.
+- "john dot smith at example dot com", "source slash main dot rs" and "two hundred fifty dollars" are an
+  address, a file and $250.
+- Arabic has its own marks (، ؛ ؟), a question ends with one, and dialect stays dialect.
+
+It never says something in other words. Names from *Your words*, a "not" and a number that isn't taken
+back are never left out. Files written down (below) only get your spellings.
 
 ## Sound and video files
 
@@ -38,15 +60,22 @@ everything else you do. Agents have it as `speech_write_down`.
 
 `glaze-capture --dictate` runs only while you speak; before and after there is no process and no memory
 in use. The shell starts it and tells it to finish through a named event. It hears the microphone Windows
-uses, and starts to write at each pause while you still speak, so little is left to do at the end. The
-words go in as typed text (`crates/desktop/src/typing.rs`), as snippets do.
+uses, and starts to write at each pause while you still speak, so little is left to do at the end. A
+small model (Silero VAD) hears whether anybody speaks at all: it ends the listening, and keeps the
+large one from hearing words in mere noise. The words go in as typed text
+(`crates/desktop/src/typing.rs`), as snippets do.
+
+As if typed is `crates/wording`: fixed rules for all languages, and for English
+[Hex's](https://github.com/anomalyco/hex) cleanup tagger, a model that says of each word whether it is
+noise, taken back, or part of a number, an address or code. Fixed rules then decide what may change.
+It takes 10 ms for a sentence and a fifth of a second to open, beside the last work of the speech model.
 
 Measured with the quick model on a Ryzen 7 7800X3D, without its graphics card: 11 s of English take
 0.6 s, the model opens in 0.1 s (0.6 s the first time after a restart).
 
 The program that runs the models is [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp),
 which [Handy](https://github.com/cjpais/Handy) uses too. Each file has a fixed version and is checked
-against its hash before it is used; one that differs is deleted. They come from GitHub (the program),
+against its hash before it is used; one that differs is deleted. They come from GitHub (the program and the cleaner),
 the Python package index (Microsoft's C++ library, which a new Windows doesn't have) and Hugging Face
 (the models). Code: `crates/capture/src/dictate.rs`, `speech.rs` and `transcript.rs`, settings in
 `crates/config/src/dictation.rs` (`dictation` in `config.json`).

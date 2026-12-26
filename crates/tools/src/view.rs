@@ -62,9 +62,9 @@ fn field(label: &str, key: &str, value: &str, f: impl Fn(&mut App, &str) + 'stat
 fn choose(label: impl Into<Arc<str>>, active: bool, f: impl Fn(&mut App) + 'static) -> View {
     let label = label.into();
     let item = line()
-        .h(36.)
-        .pad_x(10.)
-        .radius(7.)
+        .h(38.)
+        .pad_x(12.)
+        .radius(8.)
         .role(Role::ListItem)
         .label(label.clone())
         .selected(active)
@@ -148,8 +148,8 @@ pub fn page(m: &App) -> View {
             m.ask(Prompt::History)
         }))
     }
-    let mut side = parts::sidebar(if narrow { 56. } else { 188. })
-        .gap(if m.window.size().1 < 510. { 1. } else { 5. });
+    let mut side = parts::sidebar(if narrow { 56. } else { 204. })
+        .gap(if m.window.size().1 < 510. { 1. } else { 3. });
     for (i, p) in Page::ALL.into_iter().enumerate() {
         let hint = format!("{} (Ctrl+{})", p.title(), (i + 1) % 10);
         let g = glyph(p);
@@ -247,9 +247,9 @@ pub fn page(m: &App) -> View {
         .w(0.)
         .grow(1.)
         .h_full()
-        .pad_x(if narrow { 14. } else { 22. })
-        .pad_y(10.)
-        .gap(10.)
+        .pad_x(if narrow { 14. } else { 24. })
+        .pad_y(16.)
+        .gap(16.)
         .child(head);
     body = body.child(match m.page {
         Page::Registry => registry(m),
@@ -436,10 +436,10 @@ fn registry(m: &App) -> View {
         .w(if compact(m) { 186. } else { 252. })
         .h_full()
         .fill(parts::SIDE)
-        .radius(9.)
-        .pad(6.)
+        .radius(10.)
+        .pad(8.)
         .child(
-            el::virtual_list(format!("keys/{}", m.path), count, 32., |range| {
+            el::virtual_list(format!("keys/{}", m.path), count, 34., |range| {
                 range
                     .map(|i| {
                         let (path, label, depth, g) = if let Some((path, label)) = ancestors.get(i)
@@ -459,8 +459,8 @@ fn registry(m: &App) -> View {
                         let tip = path.clone();
                         choose(path.clone(), m.path == path, move |m| m.navigate(&path))
                             .key(format!("key/{i}"))
-                            .h(32.)
-                            .pad_x(7. + (depth as f32 * 10.).min(32.))
+                            .h(34.)
+                            .pad_x(9. + (depth as f32 * 10.).min(32.))
                             .child(icon(g).size(15.).color(token::SECONDARY))
                             .child(text(label).font(TextRole::Callout).min_w(0.).tooltip(tip))
                             .on_key(move |_, k, tx| {

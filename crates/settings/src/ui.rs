@@ -29,8 +29,13 @@ pub type Dialog = Overlay<App>;
 /// Below this the sidebar shows only its icons.
 const NARROW: f32 = 760.0;
 const COLUMN: f32 = 744.0;
-const RAIL: f32 = 188.0;
-const ICON_RAIL: f32 = 46.0;
+const RAIL: f32 = 212.0;
+const ICON_RAIL: f32 = 52.0;
+/// A page in the sidebar: all of them fit into a window of the usual height.
+const LINE: f32 = 34.0;
+/// Between a card's edge and what is in it, and between the sheet's edge and the cards.
+const INSET: f32 = 16.0;
+const MARGIN: f32 = 28.0;
 pub const SEARCH: &str = "search";
 
 /// The key of a row's control.
@@ -63,7 +68,7 @@ pub fn window(app: &App) -> V {
         .on_input(|app: &mut App, text| app.search = text.into())
         .on_submit(|app: &mut App, _| find::first(app))
         .build()
-        .w(if narrow { 220.0 } else { 300.0 });
+        .w(if narrow { 180.0 } else { 300.0 });
     let body = row().h_full().child(sidebar(app, narrow)).child(parts::sheet(content(app), true));
     let mut page = parts::page(&app.window, parts::TitleBar::new("Settings").centre(search), body);
     if let Some(ask) = &app.ask {
@@ -82,7 +87,7 @@ pub fn window(app: &App) -> V {
 
 fn sidebar(app: &App, narrow: bool) -> V {
     let wide = if narrow { ICON_RAIL } else { RAIL };
-    let mut side = parts::sidebar(wide).min_w(wide).pad(5.0).gap(0.0);
+    let mut side = parts::sidebar(wide).min_w(wide).pad(if narrow { 8.0 } else { 10.0 }).gap(1.0);
     for page in Page::ALL {
         let (name, glyph) = (pages::name(page), pages::glyph(page));
         let here = page == app.page && app.search.is_empty() && app.subpage.is_none();
@@ -90,7 +95,7 @@ fn sidebar(app: &App, narrow: bool) -> V {
             parts::chosen(parts::tool(glyph, name, move |app: &mut App| app.go(page)), here).w_full()
         } else {
             parts::place(glyph, name, None, here, move |app: &mut App| app.go(page))
-        }.h(28.0));
+        }.h(LINE));
         let (subpage, icon, press): (_, _, fn(&mut App)) = match page {
             Page::Apps => (Subpage::WindowsApps, Icon::Grid, |app| app.windows_apps(false)),
             Page::Privacy => (Subpage::Security, pages::security::SHIELD, App::security),
@@ -102,7 +107,7 @@ fn sidebar(app: &App, narrow: bool) -> V {
             parts::chosen(parts::tool(icon, name, press), here).w_full()
         } else {
             parts::place(icon, name, None, here, press)
-        }.h(28.0));
+        }.h(LINE));
     }
     side
 }
@@ -113,7 +118,7 @@ fn content(app: &App) -> V {
     } else {
         ("Found", vec![find::results(app)])
     };
-    let mut page = col().w_full().max_w(COLUMN).gap(8.0).child(
+    let mut page = col().w_full().max_w(COLUMN).gap(24.0).child(
         text(title).font(TextRole::Title1).color(token::LABEL).role(Role::Heading).level(1),
     );
     if let Some(notice) = &app.notice {
@@ -124,8 +129,8 @@ fn content(app: &App) -> V {
         .h_full()
         .scroll(Axis::Vertical)
         .align(Align::Center)
-        .pad_x(12.0)
-        .pad_y(8.0)
+        .pad_x(if narrow(app) { INSET } else { MARGIN })
+        .pad_y(24.0)
         .child(page.children(parts))
 }
 
@@ -160,10 +165,10 @@ pub fn heading(title: &str) -> V {
 /// Rows on one card. Nothing without rows.
 pub fn group(title: &str, rows: impl IntoIterator<Item = V>) -> Option<V> {
     let mut rows = rows.into_iter();
-    let card = col().w_full().pad_y(3.0).radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?).children(rows);
-    let part = col().w_full().gap(4.0);
+    let card = col().w_full().pad_y(6.0).radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?).children(rows);
+    let part = col().w_full().gap(10.0);
     // A page can have several groups without a title, so those go by their place.
-    let part = if title.is_empty() { part } else { part.key(format!("group/{title}")).child(row().pad_x(4.0).child(heading(title))) };
+    let part = if title.is_empty() { part } else { part.key(format!("group/{title}")).child(row().pad_x(INSET).child(heading(title))) };
     Some(part.child(card))
 }
 
@@ -220,10 +225,10 @@ impl Row {
     }
     fn build(self, app: &App, control: Option<V>) -> V {
         let rail = if narrow(app) { ICON_RAIL } else { RAIL };
-        let room = (app.window.size().0 - rail - parts::SHEET_GAP - 24.0).min(COLUMN) - 280.0;
+        let room = (app.window.size().0 - rail - parts::SHEET_GAP - 2.0 * MARGIN).min(COLUMN) - 300.0;
         let wide = (self.label.chars().count() + self.detail.chars().count()) as f32 * 7.5;
         let inline = wide <= room && !self.detail.is_empty();
-        let mut words = if inline { row().align(Align::Center).gap(10.0) } else { col() };
+        let mut words = if inline { row().align(Align::Center).gap(12.0) } else { col().gap(2.0) };
         words = words.grow(1.0).min_w(90.0).child(text(self.label).wrap(2).color(token::LABEL));
         if !self.detail.is_empty() {
             let detail = text(self.detail).font(TextRole::Callout).wrap(4).color(token::SECONDARY);
@@ -231,10 +236,10 @@ impl Row {
         }
         let line = row()
             .w_full()
-            .min_h(34.0)
-            .pad_x(10.0)
-            .pad_y(2.0)
-            .gap(8.0)
+            .min_h(46.0)
+            .pad_x(INSET)
+            .pad_y(7.0)
+            .gap(12.0)
             .align(Align::Center)
             .children(self.lead)
             .child(words)
@@ -242,7 +247,7 @@ impl Row {
             .children(self.more);
         let mut whole = col().key(format!("row/{}", self.key)).w_full().child(line);
         if let Some(below) = self.below {
-            whole = whole.child(col().w_full().pad_x(10.0).child(below).child(el::el().h(7.0)));
+            whole = whole.child(col().w_full().pad_x(INSET).child(below).child(el::el().h(12.0)));
         }
         if app.found.as_deref() == Some(self.key.as_str()) {
             whole = whole
@@ -331,13 +336,13 @@ pub fn buttons(all: impl IntoIterator<Item = V>) -> V {
 }
 /// A quiet line of text on a page.
 pub fn note(words: impl Into<Arc<str>>) -> V {
-    row().w_full().pad_x(4.0).child(text(words).font(TextRole::Callout).wrap(4).min_w(0.0).grow(1.0).color(token::SECONDARY))
+    row().w_full().pad_x(INSET).child(text(words).font(TextRole::Callout).wrap(4).min_w(0.0).grow(1.0).color(token::SECONDARY))
 }
 /// In the place of a card whose contents are still being read.
 pub fn waiting(words: &str) -> V {
     row()
         .w_full()
-        .h(52.0)
+        .h(58.0)
         .align(Align::Center)
         .justify(Justify::Center)
         .radius(token::RADIUS_CARD)

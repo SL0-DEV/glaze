@@ -16,7 +16,7 @@ use windows::{
 
 use crate::{
     dictate::{QUIET, cut, loudest},
-    speech::{Engine, RATE},
+    speech::{Engine, RATE, spell},
 };
 
 /// What was said from one second of the file on.
@@ -59,7 +59,8 @@ fn parts(path: &Path, config: &DictationConfig, tell: &mut dyn FnMut(u32, u32) -
         let end = cut(&sound).unwrap_or(sound.len());
         let piece: Vec<f32> = sound.drain(..end).collect();
         if loudest(&piece) > QUIET {
-            let text = engine.write(&piece, config.spoken(), config.tidy)?;
+            // As it was said: only the person's own spellings.
+            let text = spell(&engine.write(&piece, config)?, config);
             if !text.is_empty() {
                 // Not the silence before it.
                 let quiet = piece.chunks(RATE as usize / 50).take_while(|step| loudest(step) <= QUIET).count();

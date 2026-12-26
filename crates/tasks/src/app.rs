@@ -103,7 +103,7 @@ pub struct Run {
     pub args: String,
     pub admin: bool,
 }
-pub const ROW_HEIGHT: f32 = 28.;
+pub const ROW_HEIGHT: f32 = 34.;
 
 pub struct App {
     pub window: Window,

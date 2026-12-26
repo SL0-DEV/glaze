@@ -185,13 +185,13 @@ impl Shape {
 }
 
 impl Mark {
-    /// Whether it is too small to have been meant.
+    /// Whether it is too small to have been meant: a click, and the hand that shook with it.
     pub fn is_speck(&self) -> bool {
         match &self.shape {
             Shape::Step(..) | Shape::Pen(_) => false,
             Shape::Text(_, text) => text.trim().is_empty(),
             Shape::Marker(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Cover(a, b) | Shape::Blur(a, b) => {
-                distance(*a, *b) < self.width
+                distance(*a, *b) < self.width * 3.0
             }
         }
     }

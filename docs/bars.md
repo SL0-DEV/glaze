@@ -733,7 +733,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Batteries.** Connected Bluetooth devices are looked at every ten minutes and said once below 20 % and
   once below 10 %, in the live pill or as a card (`flyouts/batteries.rs`); without Explorer the PC's own too.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
-  Win+M, Win+Home, Win+Space, Win+X and Win+Pause.
+  Win+M, Win+Home, Win+Space, Win+X and Win+Pause. Win+Space (with Shift backwards) shows a key per
+  keyboard language, each with a letter of its script and its own name, and the accent slides to the chosen
+  one; a click on a key chooses it (`flyouts/keyboards.rs`).
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while
   `capture.shortcuts` in `config.json` is on, with or without the launcher and over a full-screen
   program too. Without Explorer both are also registered with Windows, for the times the hook isn't

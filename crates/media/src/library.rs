@@ -26,8 +26,8 @@ use std::{
 };
 use windows::Win32::UI::Shell::FOLDERID_Music;
 const VERSION: u32 = 1;
-const ROW: f32 = 52.;
-const SIDEBAR: f32 = 184.;
+const ROW: f32 = 58.;
+const SIDEBAR: f32 = 208.;
 /// Around an album's cover and name in the grid.
 const TILE_PAD: f32 = 8.;
 /// The name and artist under a cover, with the space around them.
@@ -923,7 +923,7 @@ pub fn view(m: &Media) -> El<Media> {
             !lib.busy,
         ));
     let narrow = m.window.size().0 < 630.;
-    let pad = if narrow { 10. } else { 22. };
+    let pad = if narrow { 12. } else { 24. };
     let mut side = if narrow {
         row().scroll(el::Axis::Horizontal).h(46.).pad_x(8.)
     } else {
@@ -955,7 +955,7 @@ pub fn view(m: &Media) -> El<Media> {
         .min_w(0.)
         .min_h(0.)
         .pad(pad)
-        .gap(12.);
+        .gap(18.);
     let label = PAGES.iter().find(|a| a.0 == lib.page).unwrap().1;
     let mut head = row().align(Align::Center).gap(12.).pad_x(TILE_PAD);
     if lib.group.is_some() {

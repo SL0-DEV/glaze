@@ -9,6 +9,7 @@ use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
@@ -179,6 +180,16 @@ pub struct Store {
     // Created only for wide directories reached by live updates/path lookup. A compact
     // hash-to-ID table avoids quadratic bursts without retaining a String per indexed file.
     children: std::sync::Mutex<HashMap<u32, HashMap<u32, u32>>>,
+    newest: std::sync::Mutex<Option<Newest>>,
+}
+
+/// The files of the last [`Store::newest`], for its next pages.
+struct Newest {
+    endings: Vec<String>,
+    least: u64,
+    without: Vec<String>,
+    ids: Vec<u32>,
+    at: Instant,
 }
 
 impl Store {
@@ -227,6 +238,7 @@ impl Store {
             search_changed: BTreeMap::new(),
             path_masks_stale: self.path_masks_stale,
             children: std::sync::Mutex::new(HashMap::new()),
+            newest: std::sync::Mutex::default(),
         })
     }
 
@@ -1076,41 +1088,79 @@ impl Store {
         best.into_sorted_vec().into_iter().map(|Reverse((_, id))| self.hit(id)).collect()
     }
 
-    /// See [`crate::Request::Newest`]. Folders that belong to programs are passed over: their
-    /// pictures are icons and textures.
-    pub fn newest(&self, endings: &[String], least: u64, skip: usize, limit: usize) -> Vec<Hit> {
+    /// See [`crate::Request::Newest`]. The walk over the whole index is done for the first page
+    /// and kept a little for the next ones. Also says how many there are in all.
+    pub fn newest(&self, endings: Vec<String>, least: u64, without: Vec<String>, skip: usize, limit: usize) -> (Vec<Hit>, usize) {
+        const KEPT: Duration = Duration::from_secs(20);
+        let limit = limit.clamp(1, 2000);
+        let mut kept = self.newest.lock().expect("newest files");
+        let same = kept.as_ref().is_some_and(|k| {
+            skip > 0 && k.at.elapsed() < KEPT && k.least == least && k.endings == endings && k.without == without
+        });
+        if !same {
+            let ids = self.newest_ids(&endings, least, &without);
+            *kept = Some(Newest { endings, least, without, ids, at: Instant::now() });
+        }
+        let Some(all) = &*kept else { return Default::default() };
+        let total = all.ids.len();
+        // What went since the walk is no file any more.
+        let page = all.ids.iter().skip(skip).take(limit).filter(|id| self.record(**id).live()).map(|id| self.hit(*id)).collect();
+        if skip + limit >= total {
+            *kept = None;
+        }
+        (page, total)
+    }
+
+    /// Folders that belong to programs are passed over, their pictures are icons and textures;
+    /// so are projects, whose pictures are their material.
+    fn newest_ids(&self, endings: &[String], least: u64, without: &[String]) -> Vec<u32> {
         use std::{cmp::Reverse, collections::BinaryHeap};
+        const MOST: usize = 60_000;
         const TOP: [&str; 5] = ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "Windows.old"];
-        const ANYWHERE: [&str; 6] =
-            ["AppData", "node_modules", "steamapps", "$Recycle.Bin", "site-packages", "PackageCache"];
-        let (limit, skip) = (limit.clamp(1, 2000), skip.min(60_000));
+        const ANYWHERE: [&str; 6] = ["AppData", "node_modules", "steamapps", "$Recycle.Bin", "site-packages", "PackageCache"];
+        const PROJECT: [&str; 7] = [".git", ".hg", ".svn", ".vs", "node_modules", "ProjectSettings", ".godot"];
+        let without: HashSet<u32> = without.iter().filter_map(|path| self.find(path)).collect();
         let mut best = BinaryHeap::new();
-        // Folders still to look into, with whether they are drives.
-        let mut folders = vec![(0, false)];
-        while let Some((folder, drive)) = folders.pop() {
+        // Folders still to look into, how deep they are, and whether they are a person's.
+        let mut folders = vec![(0, 0, false)];
+        let (mut inside, mut files) = (Vec::new(), Vec::new());
+        while let Some((folder, depth, person)) = folders.pop() {
+            inside.clear();
+            files.clear();
+            let mut project = false;
             let mut at = self.record(folder).first;
             while at != NONE {
                 let r = self.record(at);
                 if r.live() && r.directory() && r.attributes & EXCLUDED == 0 {
                     let name = self.name(r);
                     let is = |known: &&str| name.eq_ignore_ascii_case(known);
-                    let program = name.starts_with('.') || ANYWHERE.iter().any(|n| is(n)) || drive && TOP.iter().any(|n| is(n));
-                    if !program && (folder != 0 || self.online(at)) {
-                        folders.push((at, folder == 0));
+                    project |= PROJECT.iter().any(is);
+                    let program = name.starts_with('.') || ANYWHERE.iter().any(is) || depth == 1 && TOP.iter().any(is);
+                    if !program && !without.contains(&at) && (folder != 0 || self.online(at)) {
+                        inside.push((at, depth + 1, person || depth == 1 && is(&"Users")));
                     }
                 } else if r.live() && !r.directory() && r.size >= least {
                     let ending = self.name(r).rsplit_once('.').map(|(_, ending)| ending);
                     if ending.is_some_and(|e| endings.iter().any(|known| e.eq_ignore_ascii_case(known))) {
-                        best.push(Reverse((r.modified, Reverse(at))));
-                        if best.len() > skip + limit {
-                            best.pop();
-                        }
+                        files.push(Reverse((r.modified, Reverse(at))));
                     }
                 }
                 at = r.next;
             }
+            // A drive, a person's folder and the ones right in it are more than a project, even
+            // with a project's folder in them.
+            if project && depth > if person { 4 } else { 1 } {
+                continue;
+            }
+            folders.append(&mut inside);
+            for file in files.drain(..) {
+                best.push(file);
+                if best.len() > MOST {
+                    best.pop();
+                }
+            }
         }
-        best.into_sorted_vec().into_iter().skip(skip).map(|Reverse((_, Reverse(id)))| self.hit(id)).collect()
+        best.into_sorted_vec().into_iter().map(|Reverse((_, Reverse(id)))| id).collect()
     }
 
     pub fn sizes(&self, path: &str, limit: usize) -> Vec<Hit> {
@@ -2048,11 +2098,31 @@ mod tests {
             s.upsert(folder, "icon.png", 128, 100, 9);
         }
         let endings = ["png".to_owned(), "jpg".to_owned()];
-        let names = |skip, limit| -> Vec<String> {
-            s.newest(&endings, 10, skip, limit).into_iter().map(|hit| hit.name).collect()
+        // A project's pictures are its material; one in a person's folder doesn't hide that folder.
+        let game = s.upsert(root, "Game", DIRECTORY, 0, 0);
+        s.upsert(game, "ProjectSettings", DIRECTORY, 0, 0);
+        let assets = s.upsert(game, "Assets", DIRECTORY, 0, 0);
+        s.upsert(assets, "grass.png", 128, 100, 8);
+        s.upsert(root, ".git", DIRECTORY, 0, 0);
+        let users = s.upsert(root, "Users", DIRECTORY, 0, 0);
+        let one = s.upsert(users, "one", DIRECTORY, 0, 0);
+        s.upsert(one, ".git", DIRECTORY, 0, 0);
+        let documents = s.upsert(one, "Documents", DIRECTORY, 0, 0);
+        s.upsert(documents, ".git", DIRECTORY, 0, 0);
+        s.upsert(documents, "e.jpg", 128, 100, 1);
+        let names = |s: &Store, without: &[&str], skip, limit| -> Vec<String> {
+            let without = without.iter().map(|w| w.to_string()).collect();
+            s.newest(endings.to_vec(), 10, without, skip, limit).0.into_iter().map(|hit| hit.name).collect()
         };
-        assert_eq!(names(0, 2), ["b.jpg", "d.jpg"]);
-        assert_eq!(names(2, 2), ["a.PNG"]);
+        assert_eq!(names(&s, &[], 0, 2), ["b.jpg", "d.jpg"]);
+        let old = s.find(r"D:\Photos\a.PNG").unwrap();
+        // The next page is of the same walk, without what went since.
+        s.upsert(photos, "new.png", 128, 100, 20);
+        assert_eq!(names(&s, &[], 2, 2), ["a.PNG", "e.jpg"]);
+        assert_eq!(names(&s, &[], 0, 2), ["new.png", "b.jpg"]);
+        s.remove(old);
+        assert_eq!(names(&s, &[], 2, 2), ["d.jpg"]);
+        assert_eq!(names(&s, &[r"D:\Photos\Windows", r"D:\Users"], 0, 9), ["new.png", "d.jpg"]);
     }
 
     #[test]

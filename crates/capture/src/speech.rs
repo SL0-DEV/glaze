@@ -2,15 +2,15 @@
 //! them. The program is transcribe.cpp; it is loaded only while something is written down.
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Mutex, PoisonError},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use glaze_config::dictation::{ENGINE, ENGINE_BYTES, SpeechModel, folder};
-use sha2::{Digest, Sha256};
+use anyhow::{Context, Result, ensure};
+use glaze_config::dictation::{DictationConfig, ENGINE, ENGINE_BYTES, SpeechModel, folder};
+use glaze_theme::http::{Part, fetch};
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -23,14 +23,6 @@ use windows::{
 
 /// What the engine hears: samples a second, of one channel.
 pub const RATE: u32 = 16_000;
-
-/// One download. Its hash is of the file that was tried here.
-struct Part {
-    host: &'static str,
-    path: &'static str,
-    bytes: u64,
-    sha256: &'static str,
-}
 
 const PROGRAM: Part = Part {
     host: "github.com",
@@ -46,6 +38,101 @@ const LIBRARY: Part = Part {
     bytes: 2_052_033,
     sha256: "89f70d1a37bb64164cdb09d02dd82d6b1400e1310be2995b4ed5a9f23efe2222",
 };
+
+/// Hears whether anybody speaks at all: Silero VAD.
+const EAR: Part = Part {
+    host: "huggingface.co",
+    path: "/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+    bytes: 1_241_056,
+    sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+};
+const EAR_FILE: &str = "silero-vad-v6.2.gguf";
+
+/// Tidies English: Hex's cleanup tagger.
+const CLEANER: Part = Part {
+    host: "github.com",
+    path: "/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip",
+    bytes: 26_975_342,
+    sha256: "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce",
+};
+/// Its folder, in the archive as well.
+const CLEANER_FOLDER: &str = "cleanup-v3";
+
+/// Gets what it works without, less well: the ear, and the cleaner where it is of use.
+pub fn get_helpers(config: &DictationConfig) -> Result<()> {
+    let dir = folder()?;
+    let file = dir.join(EAR_FILE);
+    if !file.is_file() {
+        let part = file.with_extension("part");
+        fetch(&EAR, &part, &mut |_| true)?;
+        fs::rename(part, file)?;
+    }
+    let to = dir.join(CLEANER_FOLDER);
+    if maybe_english(config) && !to.is_dir() {
+        let (part, new) = (dir.join("cleaner.part"), dir.join("cleaner.new"));
+        fetch(&CLEANER, &part, &mut |_| true)?;
+        let _ = fs::remove_dir_all(&new);
+        fs::create_dir_all(&new)?;
+        unpack(&part, &new, &[])?;
+        ensure!(glaze_wording::FILES.iter().all(|name| new.join(CLEANER_FOLDER).join(name).is_file()), "The download is incomplete");
+        fs::rename(new.join(CLEANER_FOLDER), to)?;
+        let _ = fs::remove_dir_all(new);
+        let _ = fs::remove_file(part);
+    }
+    Ok(())
+}
+
+fn maybe_english(config: &DictationConfig) -> bool {
+    config.tidy && config.spoken().is_none_or(|language| language == "en")
+}
+
+fn cleaner() -> Option<PathBuf> {
+    folder().ok().map(|dir| dir.join(CLEANER_FOLDER)).filter(|dir| dir.is_dir())
+}
+
+/// Whether the model itself leaves out "um". The cleaner does it better, and with all that was
+/// said, but it is known to be of use only where English was chosen.
+fn model_tidies(config: &DictationConfig) -> bool {
+    config.tidy && !(config.spoken() == Some("en") && cleaner().is_some())
+}
+
+/// Turns what the model wrote into what the person would have typed.
+pub struct Finish {
+    cleaner: Option<std::thread::JoinHandle<Result<glaze_wording::Cleaner>>>,
+}
+
+impl Finish {
+    /// Opens the cleaner beside the last work of the model: it takes a fifth of a second.
+    pub fn open(config: &DictationConfig) -> Self {
+        let dir = maybe_english(config).then(cleaner).flatten();
+        Self { cleaner: dir.map(|dir| std::thread::spawn(move || glaze_wording::Cleaner::open(&dir))) }
+    }
+
+    pub fn write(self, text: &str, config: &DictationConfig) -> String {
+        let text = spell(text, config);
+        if !config.tidy {
+            return text;
+        }
+        let english = config.spoken().is_some() || glaze_wording::is_english(&text);
+        let cleaner = self.cleaner.filter(|_| english).and_then(|opening| match opening.join().ok()? {
+            Ok(cleaner) => Some(cleaner),
+            Err(error) => {
+                log::warn!("dictation: the cleaner: {error:#}");
+                None
+            }
+        });
+        glaze_wording::tidy(&text, cleaner.as_ref(), &spellings(config))
+    }
+}
+
+fn spellings(config: &DictationConfig) -> Vec<glaze_wording::Spelling<'_>> {
+    config.spellings().map(|(heard, written)| glaze_wording::Spelling { heard, written }).collect()
+}
+
+/// The text with the person's own spellings.
+pub fn spell(text: &str, config: &DictationConfig) -> String {
+    glaze_wording::spell(text, &spellings(config))
+}
 
 fn model(model: SpeechModel) -> Part {
     let (path, sha256) = match model {
@@ -94,42 +181,6 @@ pub fn get(wanted: SpeechModel, tell: &mut dyn FnMut(u64) -> bool) -> Result<()>
         let part = dir.join(format!("{}.part", wanted.file()));
         fetch(&model(wanted), &part, &mut |got| tell(before + got))?;
         fs::rename(part, file)?;
-    }
-    Ok(())
-}
-
-/// Downloads `part` to `file`, going on where an earlier try ended, and checks it.
-fn fetch(part: &Part, file: &Path, tell: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-    let (mut hash, mut got) = (Sha256::new(), 0);
-    let mut out = File::options().read(true).write(true).create(true).truncate(false).open(file)?;
-    let mut piece = vec![0; 1 << 20];
-    if out.metadata()?.len() > part.bytes {
-        out.set_len(0)?;
-    }
-    loop {
-        let read = out.read(&mut piece)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&piece[..read]);
-        got += read as u64;
-    }
-    if got < part.bytes {
-        glaze_theme::http::get(part.host, part.path, got, &mut |piece| {
-            got += piece.len() as u64;
-            ensure!(got <= part.bytes, "The download is larger than expected");
-            hash.update(piece);
-            out.write_all(piece)?;
-            ensure!(tell(got), "Stopped");
-            Ok(())
-        })?;
-        out.flush()?;
-    }
-    drop(out);
-    ensure!(got == part.bytes, "The download is incomplete");
-    if format!("{:x}", hash.finalize()) != part.sha256 {
-        let _ = fs::remove_file(file);
-        bail!("The download is damaged");
     }
     Ok(())
 }
@@ -217,6 +268,13 @@ mod raw {
         pub prefix: *const c_char,
         pub style: i32,
     }
+    #[repr(C)]
+    pub struct Heard {
+        pub size: u64,
+        pub frames: i32,
+        pub first: i64,
+        pub segments: i32,
+    }
 }
 
 /// The library's functions that are used here.
@@ -256,44 +314,127 @@ api! {
     model_supports(*const c_void, i32) -> bool;
     run(*mut c_void, *const f32, i32, *const raw::Run) -> i32;
     full_text(*const c_void) -> *const c_char;
-}
-
-/// An open model. It stays on the thread that opened it.
-pub struct Engine {
-    api: Api,
-    session: *mut c_void,
-    styles: bool,
+    model_load_file(*const c_char, *const raw::Load, *mut *mut c_void) -> i32;
+    model_free(*mut c_void);
+    vad_session_init(*mut c_void, *const c_void, *mut *mut c_void) -> i32;
+    vad_session_free(*mut c_void);
+    vad_stream_feed(*mut c_void, *const f32, i32) -> i32;
+    vad_result_init(*mut raw::Heard);
+    vad_get_result(*const c_void, *mut raw::Heard) -> i32;
+    vad_probs(*const c_void) -> *const f32;
 }
 
 unsafe extern "C" fn silent(_: i32, _: *const c_char, _: *mut c_void) {}
 
-impl Engine {
-    pub fn open(model: SpeechModel) -> Result<Self> {
+const CPU: i32 = 1;
+
+fn utf8(path: &Path) -> Result<CString> {
+    Ok(CString::new(path.to_str().context("The folder's name can't be read")?)?)
+}
+
+impl Api {
+    /// The library, loaded and set up once.
+    fn get() -> Result<&'static Self> {
         const CPU_ONLY: u32 = 1;
-        const CPU: i32 = 1;
-        const STYLES: i32 = 11;
-        let dir = folder()?;
-        let engine = dir.join(ENGINE);
-        let utf8 = |path: &Path| -> Result<CString> { Ok(CString::new(path.to_str().context("The folder's name can't be read")?)?) };
-        let (parts, file) = (utf8(&engine)?, utf8(&dir.join(model.file()))?);
-        // As many as there are real cores: the halves of one get in each other's way.
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
+        static LOADED: Mutex<Option<&'static Api>> = Mutex::new(None);
+        let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(api) = *loaded {
+            return Ok(api);
+        }
+        let engine = folder()?.join(ENGINE);
+        let parts = utf8(&engine)?;
         // SAFETY: the library was checked against its hash when it was fetched, and is loaded by its
         // full path, with what it needs only from beside it and from Windows. The structures are the
-        // sizes it says, filled by it first; the strings outlive the calls.
+        // sizes it says, filled by it first; the string outlives the calls.
         unsafe {
             let from = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
             let library = LoadLibraryExW(&HSTRING::from(engine.join("transcribe.dll").as_path()), None, from)
                 .context("The speech program doesn't start")?;
-            let api = Api::of(library)?;
-            let sizes = [size_of::<raw::Load>(), size_of::<raw::Session>(), size_of::<raw::Run>()];
-            ensure!((0..3).all(|i| (api.abi_struct_size)(i as i32) == sizes[i]), "The speech program is another version");
+            let api = Self::of(library)?;
+            let sizes = [(0, size_of::<raw::Load>()), (1, size_of::<raw::Session>()), (2, size_of::<raw::Run>()), (27, size_of::<raw::Heard>())];
+            ensure!(sizes.iter().all(|&(what, size)| (api.abi_struct_size)(what) == size), "The speech program is another version");
             (api.log_set)(Some(silent), std::ptr::null_mut());
             let mut backends = std::mem::zeroed();
             (api.backend_init_params_init)(&mut backends);
             backends.dir = parts.as_ptr();
             backends.allowed = CPU_ONLY;
             api.done((api.init_backends_ex)(&backends))?;
+            Ok(*loaded.insert(Box::leak(Box::new(api))))
+        }
+    }
+}
+
+/// Says of each stretch of [`Ear::FRAME`] samples whether somebody speaks in it. It stays on the
+/// thread that opened it.
+pub struct Ear {
+    api: &'static Api,
+    model: *mut c_void,
+    session: *mut c_void,
+}
+
+impl Ear {
+    pub const FRAME: usize = 512;
+
+    pub fn open() -> Result<Self> {
+        let file = folder()?.join(EAR_FILE);
+        ensure!(file.is_file(), "The voice detector isn't here yet");
+        let (api, file) = (Api::get()?, utf8(&file)?);
+        // SAFETY: structures filled by the library, a string that outlives the call, and out
+        // pointers of this frame. A model that opens is freed below or when this is dropped.
+        unsafe {
+            let mut load = std::mem::zeroed();
+            (api.model_load_params_init)(&mut load);
+            load.backend = CPU;
+            let (mut model, mut session) = (std::ptr::null_mut(), std::ptr::null_mut());
+            api.done((api.model_load_file)(file.as_ptr(), &load, &mut model))?;
+            if let Err(error) = api.done((api.vad_session_init)(model, std::ptr::null(), &mut session)) {
+                (api.model_free)(model);
+                return Err(error);
+            }
+            Ok(Self { api, model, session })
+        }
+    }
+
+    /// How sure it is of a voice, from 0 to 1, for each frame that `sound` completes.
+    pub fn hear(&mut self, sound: &[f32]) -> Result<&[f32]> {
+        // SAFETY: a session of this thread's; the samples outlive the call. What is given back stays
+        // until the next call, which needs `self` again.
+        unsafe {
+            self.api.done((self.api.vad_stream_feed)(self.session, sound.as_ptr(), sound.len() as i32))?;
+            let mut heard = std::mem::zeroed();
+            (self.api.vad_result_init)(&mut heard);
+            self.api.done((self.api.vad_get_result)(self.session, &mut heard))?;
+            let sure = (self.api.vad_probs)(self.session);
+            Ok(if sure.is_null() { &[] } else { std::slice::from_raw_parts(sure, heard.frames.max(0) as usize) })
+        }
+    }
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        // SAFETY: opened once, closed once, the session before its model.
+        unsafe {
+            (self.api.vad_session_free)(self.session);
+            (self.api.model_free)(self.model);
+        }
+    }
+}
+
+/// An open model. It stays on the thread that opened it.
+pub struct Engine {
+    api: &'static Api,
+    session: *mut c_void,
+    styles: bool,
+}
+
+impl Engine {
+    pub fn open(model: SpeechModel) -> Result<Self> {
+        const STYLES: i32 = 11;
+        let (api, file) = (Api::get()?, utf8(&folder()?.join(model.file()))?);
+        // As many as there are real cores: the halves of one get in each other's way.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
+        // SAFETY: structures filled by the library, and a string that outlives the call.
+        unsafe {
             let (mut load, mut session) = (std::mem::zeroed(), std::mem::zeroed());
             (api.model_load_params_init)(&mut load);
             load.backend = CPU;
@@ -307,7 +448,7 @@ impl Engine {
     }
 
     /// What is said in `sound` ([`RATE`], one channel).
-    pub fn write(&mut self, sound: &[f32], language: Option<&str>, tidy: bool) -> Result<String> {
+    pub fn write(&mut self, sound: &[f32], config: &DictationConfig) -> Result<String> {
         const CLEAN: i32 = 2;
         const CUT_SHORT: i32 = 18;
         const REPEATS: i32 = 19;
@@ -315,14 +456,14 @@ impl Engine {
         if sound.len() < RATE as usize / 4 {
             return Ok(String::new());
         }
-        let language = language.map(CString::new).transpose()?;
+        let language = config.spoken().map(CString::new).transpose()?;
         // SAFETY: an open session of this thread's; the samples and strings outlive the call, and the
         // text is copied before the next one.
         unsafe {
             let mut run = std::mem::zeroed();
             (self.api.run_params_init)(&mut run);
             run.language = language.as_ref().map_or(std::ptr::null(), |code| code.as_ptr());
-            run.style = if tidy && self.styles { CLEAN } else { 0 };
+            run.style = if self.styles && model_tidies(config) { CLEAN } else { 0 };
             let status = (self.api.run)(self.session, sound.as_ptr(), sound.len() as i32, &run);
             match status {
                 // What it has until then is worth more than nothing.
@@ -362,9 +503,12 @@ mod tests {
         let began = std::time::Instant::now();
         let mut engine = Engine::open(SpeechModel::Quick).unwrap();
         let open = began.elapsed();
-        let text = engine.write(&sound, None, true).unwrap();
-        println!("{text}\nopened in {open:?}, {:?} for {:.1} s", began.elapsed() - open, sound.len() as f32 / RATE as f32);
+        let config = DictationConfig { language: std::env::var("GLAZE_SPOKEN").ok(), ..Default::default() };
+        let text = engine.write(&sound, &config).unwrap();
+        let since = std::time::Instant::now();
+        println!("{text}\n{}\nfinished in {:?}", Finish::open(&config).write(&text, &config), since.elapsed());
+        println!("opened in {open:?}, {:?} for {:.1} s", began.elapsed() - open, sound.len() as f32 / RATE as f32);
         assert!(!text.is_empty());
-        assert_eq!(engine.write(&[0.; 100], None, true).unwrap(), "", "too short to be a word");
+        assert_eq!(engine.write(&[0.; 100], &config).unwrap(), "", "too short to be a word");
     }
 }

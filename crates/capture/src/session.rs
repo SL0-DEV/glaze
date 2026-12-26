@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use glaze_app::{
     Handle, Overlay, Place, files,
     glaze_ui::{Event, Image, instance::Instance, next_event, platform::windows::host as system, screen_at},
-    ocr::Word,
+    ocr::{Reading, Word},
     picture::{self, Format},
     when,
 };
@@ -89,6 +89,8 @@ enum Reply {
     Text(usize, Result<Vec<Word>>),
     /// The words on a display that was frozen: which time, and which display.
     Words(usize, usize, Vec<Word>),
+    /// Glaze's own reader is being fetched, with how much of it is here: `Session::getting`.
+    Getting(usize, Option<u8>),
     Pinned(usize, Result<String>),
     Saved(Kept, bool),
     Action(usize, Result<Option<String>>),
@@ -557,16 +559,26 @@ impl Capture {
                 }
                 self.mode = session.borrow().mode;
                 if self.mode == Mode::Text && !std::mem::replace(&mut self.reading, true) {
-                    for (index, display) in displays.iter().enumerate() {
-                        let (pick, image) = (self.picks, display.image.clone());
-                        self.handle.spawn("read-screen", move |h| {
-                            let words = glaze_app::ocr::recognize(&image).unwrap_or_else(|error| {
-                                log::warn!("reading the screen: {error:#}");
-                                vec![]
+                    // The one with the pointer first.
+                    let mut order: Vec<usize> = (0..displays.len()).collect();
+                    order.sort_by_key(|index| *index != here);
+                    let images: Vec<_> = order.iter().map(|index| displays[*index].image.clone()).collect();
+                    let pick = self.picks;
+                    self.handle.spawn("read-screen", move |h| {
+                        let images: Vec<&Image> = images.iter().map(|image| &**image).collect();
+                        glaze_app::ocr::read_for(&images, &mut |reading| {
+                            h.send(match reading {
+                                Reading::Getting(percent) => Reply::Getting(pick, percent),
+                                Reading::Words(at, words) => {
+                                    let words = words.unwrap_or_else(|error| {
+                                        log::warn!("reading the screen: {error:#}");
+                                        vec![]
+                                    });
+                                    Reply::Words(pick, order[at], words)
+                                }
                             });
-                            h.send(Reply::Words(pick, index, words));
                         });
-                    }
+                    });
                 }
                 let choice = session.borrow_mut().choice.take();
                 let Some(choice) = choice else {
@@ -1003,11 +1015,15 @@ impl Capture {
                 }
                 return;
             }
-            Reply::Words(pick, index, words) => {
+            Reply::Words(pick, ..) | Reply::Getting(pick, _) => {
                 if let Stage::Picking(panes, session, _) = &mut self.stage
                     && pick == self.picks
                 {
-                    session.borrow_mut().words[index] = Some(words);
+                    match reply {
+                        Reply::Words(_, index, words) => session.borrow_mut().words[index] = Some(words),
+                        Reply::Getting(_, percent) => session.borrow_mut().getting = percent,
+                        _ => {}
+                    }
                     for pane in panes {
                         pane.update(|_| {});
                     }

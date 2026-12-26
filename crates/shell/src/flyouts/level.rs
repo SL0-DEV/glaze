@@ -1,21 +1,24 @@
 //! What the keyboard's volume and media keys and Win+Space show: a small panel over the dock with
-//! the volume, one program's volume, what is playing now, or the keyboard layout. It takes no focus, goes by itself, and exists only meanwhile.
+//! the volume, one program's volume, what is playing now, or the keyboard layouts. It takes no focus, goes by itself, and exists only meanwhile.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use glaze_bars::actions::MediaAction;
 use glaze_bars::audio::{Audio, Program, Volume};
-use glaze_bars::flyouts::language::Layout;
+use glaze_bars::flyouts::language::{self, Step};
 use glaze_bars::flyouts::winkey::Sound;
 use glaze_bars::media::{Media, MediaInfo};
 use glaze_bars::wake::{Msg, Waker};
 use glaze_ui::icons::Icon;
+use glaze_ui::transition::{Easing, Timing, Transition};
 use glaze_ui::{
-    Align, Button, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Surface, SurfaceId, Text,
-    TextRole, Ui,
+    Align, Button, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Spring, Surface,
+    SurfaceId, Text, TextRole, Ui,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+use super::keyboards::{self, Keys};
 use super::kit::volume_icon;
 use super::look::Look;
 use super::slider::{Drag, level};
@@ -79,6 +82,8 @@ struct Shown {
     place: Place,
     input: Interaction,
     drag: Option<Drag>,
+    /// The accent on its way from one key to another.
+    slide: Option<Transition>,
     /// The pointer is on it: it waits.
     over: bool,
     until: Instant,
@@ -90,7 +95,7 @@ enum What {
     /// One program's icon, name and volume, or that it plays nothing.
     Program(Option<Arc<Image>>, String, Option<Volume>),
     Playing(MediaInfo),
-    Layout(Layout),
+    Layouts(Keys),
 }
 
 impl Level {
@@ -157,9 +162,26 @@ impl Level {
         media.control(action);
     }
 
+    /// The keyboard layout chosen last, while it shows.
+    pub fn layout_now(&self) -> Option<String> {
+        match &self.shown.as_ref()?.what {
+            What::Layouts(keys) => Some(keys.chosen().to_owned()),
+            _ => None,
+        }
+    }
+
     /// Another keyboard layout was chosen.
-    pub fn layout(&mut self, ui: &mut Ui, look: &Look, layout: Layout, place: Place) {
-        self.show(ui, look, What::Layout(layout), place);
+    pub fn layout(&mut self, ui: &mut Ui, look: &Look, step: &Step, place: Place) {
+        let mut keys = Keys::new(&step.all, step.from, step.to);
+        if let Some(What::Layouts(old)) = self.shown.as_ref().map(|shown| &shown.what)
+            && old.same_row(&keys)
+        {
+            keys.spot = old.spot;
+        }
+        self.show(ui, look, What::Layouts(keys), place);
+        if let Some(shown) = &mut self.shown {
+            shown.slide(look);
+        }
     }
 
     /// News from Core Audio or the players. `place` as in [`sound`](Self::sound).
@@ -198,7 +220,7 @@ impl Level {
             None => Surface::new(Kind::Popup { activate: false }, "Volume", Role::Group).map(|surface| {
                 surface.set_no_activate(true);
                 let input = Interaction::default();
-                self.shown.insert(Shown { surface, what, place, input, drag: None, over: false, until })
+                self.shown.insert(Shown { surface, what, place, input, drag: None, slide: None, over: false, until })
             }),
         };
         let done = shown.and_then(|shown| {
@@ -217,11 +239,23 @@ impl Level {
     }
 
     pub fn due(&self) -> Option<Instant> {
-        let shown = self.shown.as_ref().filter(|s| !s.over)?;
-        Some(shown.until.max(Instant::now() + FRAME))
+        let shown = self.shown.as_ref()?;
+        let frame = Instant::now() + FRAME;
+        if shown.slide.is_some() {
+            return Some(frame);
+        }
+        (!shown.over).then(|| shown.until.max(frame))
     }
 
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, ui: &mut Ui, look: &Look, now: Instant) {
+        if let Some(shown) = &mut self.shown
+            && let Some(slide) = shown.slide
+            && let What::Layouts(keys) = &mut shown.what
+        {
+            keys.spot = slide.value(now);
+            shown.slide = Some(slide).filter(|slide| !slide.done(now));
+            let _ = shown.paint(ui, look);
+        }
         let Some(shown) = self.shown.as_mut().filter(|s| !s.over && now >= s.until) else { return };
         let left = 1.0 - (now - shown.until).as_secs_f32() / FADES.as_secs_f32();
         if left <= 0.0 || shown.surface.set_alpha((left * 255.0) as u8).is_err() {
@@ -243,6 +277,30 @@ impl Level {
             }
             Event::Leave => shown.over = shown.drag.is_some(),
             _ => {}
+        }
+        if let What::Layouts(keys) = &mut shown.what {
+            let on = |p: &glaze_ui::Pointer| shown.surface.shown().hit_at(p.at).map(|hit| hit.id);
+            match event {
+                Event::Press(p, Button::Left) | Event::DoubleClick(p, Button::Left) => {
+                    let Some(at) = on(p).and_then(|hit| keys.of(hit)) else { return };
+                    keys.at = at;
+                    // SAFETY: no preconditions. The panel takes no focus: this is still the app.
+                    let front = unsafe { GetForegroundWindow() }.0 as isize;
+                    if let Err(error) = language::switch(front, keys.chosen()) {
+                        log::info!("the keyboard did not change: {error}");
+                    }
+                    shown.slide(look);
+                }
+                Event::Move(_) | Event::Leave => {
+                    let hover = if let Event::Move(p) = event { on(p) } else { None };
+                    if std::mem::replace(&mut shown.input.hover, hover) == hover {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            let _ = shown.paint(ui, look);
+            return;
         }
         // What the slider, its glyph and the wheel change.
         let playing = self.program.as_ref().and_then(|(_, program)| program.as_ref());
@@ -283,6 +341,13 @@ impl Level {
 }
 
 impl Shown {
+    /// Sends the accent to the chosen key.
+    fn slide(&mut self, look: &Look) {
+        let What::Layouts(keys) = &self.what else { return };
+        let timing = Timing::new(look.opening.enabled, 1.0, Easing::Spring(Spring::apple(0.32, 0.12)));
+        self.slide = Some(timing.start(keys.spot, keys.at as f32, Instant::now()));
+    }
+
     fn paint(&mut self, ui: &mut Ui, look: &Look) -> Result<()> {
         let s = self.place.scale;
         let (list, size) = view(&mut ui.text, look, s, &self.input, &self.what);
@@ -303,7 +368,8 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
         What::Volume(_) => (f.px(296.0), f.px(52.0)),
         What::Program(_, _, Some(_)) => (f.px(328.0), f.px(52.0)),
         What::Program(_, _, None) => (f.px(296.0), f.px(60.0)),
-        What::Playing(_) | What::Layout(_) => (f.px(296.0), f.px(60.0)),
+        What::Playing(_) => (f.px(296.0), f.px(60.0)),
+        What::Layouts(keys) => keyboards::size(&mut f, keys),
     };
     let inside = Rect::new(pad, 0.0, width - pad * 2.0, height);
     match what {
@@ -327,11 +393,7 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
             f.icon(sign, icon, 16.0, c.label);
             words(&mut f, inside, sign, &info.title, by);
         }
-        What::Layout(layout) => {
-            let sign = sign(&mut f, inside);
-            f.text_in(sign, &layout.short, TextRole::Footnote, c.label, Align::Center);
-            words(&mut f, inside, sign, &layout.language, &layout.layout);
-        }
+        What::Layouts(keys) => keyboards::view(&mut f, keys, input.hover),
     }
     (f.list, (width as u32, height as u32))
 }
@@ -376,20 +438,32 @@ fn words(f: &mut Frame, inside: Rect, sign: Rect, title: &str, below: &str) {
 pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, DisplayList, (u32, u32))> {
     let playing = MediaInfo { title: "Clair de Lune".into(), artist: "Claude Debussy".into(), app: "Music".into(), playing: true };
     let icon = Arc::new(Image { width: 1, height: 1, pixels: vec![90, 180, 30, 255] });
-    let english = Layout {
-        id: "04090409".into(),
-        language: "English (United States)".into(),
-        layout: "US".into(),
-        short: "ENG".into(),
-        region: "US".into(),
+    let layout = |id: &str, layout: &str| language::Layout {
+        id: id.into(),
+        language: String::new(),
+        layout: layout.into(),
+        short: String::new(),
+        region: String::new(),
     };
+    let two = [layout("04090409", "US"), layout("04010401", "Arabic (101)")];
+    let many = [
+        layout("04090409", "US"),
+        layout("08090409", "United Kingdom"),
+        layout("04070407", "German"),
+        layout("04010401", "Arabic (101)"),
+        layout("04190419", "Russian"),
+        layout("e0010411", "Microsoft IME"),
+    ];
+    let chosen = |layouts: &[language::Layout], at| What::Layouts(Keys::new(layouts, at, at));
     [
         ("volume", What::Volume(Volume { level: 0.64, muted: false })),
         ("muted", What::Volume(Volume { level: 0.64, muted: true })),
         ("program", What::Program(Some(icon.clone()), "Spotify".into(), Some(Volume { level: 0.35, muted: false }))),
         ("program-silent", What::Program(Some(icon), "Notepad".into(), None)),
         ("playing", What::Playing(playing)),
-        ("layout", What::Layout(english)),
+        ("layout", chosen(&two, 0)),
+        ("layout-second", chosen(&two, 1)),
+        ("layout-many", chosen(&many, 2)),
     ]
     .into_iter()
     .map(|(name, what)| {

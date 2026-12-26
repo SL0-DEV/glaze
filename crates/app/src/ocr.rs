@@ -1,4 +1,7 @@
-//! Offline Windows recognition. Run on a worker. Coordinates always refer to the input image.
+//! Words in pictures, read on this PC (docs/reading.md): by Glaze's own reader, or by Windows'
+//! until that one is here. Run on a worker. Coordinates always refer to the input image.
+use std::sync::{Mutex, Once, PoisonError};
+
 use anyhow::{Context, Result, ensure};
 use glaze_ui::{Image, Rect};
 use windows::{
@@ -33,7 +36,90 @@ impl Drop for Apartment {
     }
 }
 
+/// Glaze's own reader is wanted, and here.
+fn own() -> bool {
+    wished() && glaze_reading::ready()
+}
+fn wished() -> bool {
+    glaze_config::Config::load().map_or(true, |config| config.capture.reader)
+}
+
+/// Reads a picture as well as this PC can now. When Glaze's own reader isn't here yet, it is
+/// fetched meanwhile, for the next one.
 pub fn recognize(image: &Image) -> Result<Vec<Word>> {
+    if own() {
+        match glazes(image) {
+            Ok(words) => return Ok(words),
+            Err(error) => log::warn!("Glaze's reader: {error:#}"),
+        }
+    } else if wished() {
+        static GET: Once = Once::new();
+        GET.call_once(|| {
+            std::thread::spawn(|| {
+                if let Err(error) = glaze_reading::get(&mut |_| true) {
+                    log::info!("Glaze's reader isn't here yet: {error:#}");
+                }
+            });
+        });
+    }
+    quick(image)
+}
+
+/// What [`read_for`] hands over.
+pub enum Reading {
+    /// The words of the picture with this number: of each once, or again when better known.
+    Words(usize, Result<Vec<Word>>),
+    /// Glaze's own reader is being fetched, this many percent of it are here; `None` at the end.
+    Getting(Option<u8>),
+}
+
+/// Reads pictures for someone who waits for it: at once with what is here, and once more after
+/// Glaze's own reader was fetched.
+pub fn read_for(images: &[&Image], hand: &mut dyn FnMut(Reading)) {
+    let better = own() || !wished();
+    for (at, image) in images.iter().enumerate() {
+        hand(Reading::Words(at, if better { recognize(image) } else { quick(image) }));
+    }
+    if better {
+        return;
+    }
+    let (all, mut told) = (glaze_reading::left().max(1), None);
+    let got = glaze_reading::get(&mut |got| {
+        let percent = Some((got * 100 / all).min(100) as u8);
+        if percent != told {
+            told = percent;
+            hand(Reading::Getting(percent));
+        }
+        true
+    });
+    match got {
+        Ok(()) => {
+            for (at, image) in images.iter().enumerate() {
+                hand(Reading::Words(at, recognize(image)));
+            }
+        }
+        Err(error) => log::info!("Glaze's reader isn't here yet: {error:#}"),
+    }
+    hand(Reading::Getting(None));
+}
+
+fn glazes(image: &Image) -> Result<Vec<Word>> {
+    // It works on every core and needs some memory: one picture at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let picture = glaze_reading::Picture { width: image.width, height: image.height, pixels: &image.pixels };
+    let words = glaze_reading::Reader::open()?.read(&picture)?;
+    Ok(words
+        .into_iter()
+        .map(|word| {
+            let [left, top, right, bottom] = word.bounds;
+            Word { line: word.line, text: word.text, bounds: Rect::new(left, top, right - left, bottom - top) }
+        })
+        .collect())
+}
+
+/// Reads with Windows' reader: less exact, but several times quicker, for many pictures.
+pub fn quick(image: &Image) -> Result<Vec<Word>> {
     let _apartment = Apartment::enter()?;
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().with_context(|| {
         let language = Language::CurrentInputMethodLanguageTag().map(|s| s.to_string()).unwrap_or_else(|_|"your language".into());
@@ -67,6 +153,10 @@ pub fn recognize(image: &Image) -> Result<Vec<Word>> {
     );
     let mut words = Vec::new();
     for (line, row) in result.Lines()?.into_iter().enumerate() {
+        // Icons and swatches come out as a letter or a sign on a line of their own.
+        if row.Text()?.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).nth(1).is_none() {
+            continue;
+        }
         for word in row.Words()? {
             let r = word.BoundingRect()?;
             words.push(Word {
@@ -82,7 +172,9 @@ pub fn recognize(image: &Image) -> Result<Vec<Word>> {
 /// A user-requested copy should explain why the clipboard did not change.
 /// A search can call recognize directly and cache empty results.
 pub fn read(image: &Image) -> Result<Vec<Word>> {
-    let words = recognize(image)?;
+    recognize(image).and_then(some)
+}
+pub fn some(words: Vec<Word>) -> Result<Vec<Word>> {
     ensure!(
         !words.is_empty(),
         "No text found. Try a clearer picture or a smaller area."

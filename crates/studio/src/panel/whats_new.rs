@@ -62,7 +62,7 @@ pub fn next_label(step: u8) -> &'static str {
 /// The opening's three pictures.
 const FEATURES: [(&str, &str); 3] = [
     ("Windows that arrange themselves", "Side by side, or in a row that scrolls"),
-    ("Speak instead of typing", "Win+H, in any program and many languages"),
+    ("Speak instead of typing", "Hold Ctrl+Win, in any program and many languages"),
     ("Your day in the bar", "Plans, to-dos, music and messages in one place"),
 ];
 

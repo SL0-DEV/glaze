@@ -8,7 +8,7 @@ members = ["crates/*", "plugins/*", "tools/*"]
 exclude = ["crates/assistant", "tools/compatibility", "plugins/obs", "plugins/grok", "plugins/hello", "plugins/docker", "plugins/weather/component", "plugins/hello-ts", "plugins/discord", "plugins/tailscale", "plugins/t3"]
 
 [workspace.package]
-version = "0.6.16"
+version = "0.6.17"
 edition = "2024"
 license = "MIT"
 
@@ -21,9 +21,11 @@ glaze-theme = { path = "crates/theme" }
 glaze-config = { path = "crates/config" }
 glaze-fswatch = { path = "crates/fswatch" }
 glaze-gallery = { path = "crates/gallery" }
+glaze-reading = { path = "crates/reading" }
 glaze-index = { path = "crates/index" }
 glaze-desktop = { path = "crates/desktop" }
 glaze-sound = { path = "crates/sound" }
+glaze-wording = { path = "crates/wording" }
 glaze-workshop = { path = "crates/workshop" }
 glaze-writing = { path = "crates/writing" }
 glaze-inject = { path = "crates/inject" }
@@ -112,6 +114,13 @@ fdeflate = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
 sha2 = { opt-level = 3 }
+glaze-reading = { opt-level = 3 }
+rten = { opt-level = 3 }
+rten-base = { opt-level = 3 }
+rten-gemm = { opt-level = 3 }
+rten-simd = { opt-level = 3 }
+rten-tensor = { opt-level = 3 }
+rten-vecmath = { opt-level = 3 }
 quircs = { opt-level = 3 }
 
 [patch.crates-io]

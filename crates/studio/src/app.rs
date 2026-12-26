@@ -1978,7 +1978,9 @@ impl Frame {
 
 /// The fields where Enter starts a new line.
 fn several_lines(id: &FieldId) -> bool {
-    matches!(id, FieldId::ShaderCode) || crate::panel::editors::snippets::is_text(id)
+    matches!(id, FieldId::ShaderCode)
+        || matches!(id, FieldId::Text(DocId::Config, path) if path.as_ref() == "/dictation/words")
+        || crate::panel::editors::snippets::is_text(id)
 }
 
 /// The key a text field's frame uses (focus survives the field coming and going).

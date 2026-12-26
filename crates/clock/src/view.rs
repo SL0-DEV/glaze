@@ -660,7 +660,7 @@ pub fn page(m: &App) -> V {
             .h(40.)
             .focus_group(Orientation::Horizontal)
     } else {
-        parts::sidebar(186.).focus_group(Orientation::Vertical)
+        parts::sidebar(204.).focus_group(Orientation::Vertical)
     };
     for ((page, name), glyph) in
         PAGES
@@ -686,9 +686,9 @@ pub fn page(m: &App) -> V {
         } else if small {
             12.
         } else {
-            24.
+            28.
         })
-        .gap(16.);
+        .gap(20.);
     if m.busy && m.clock.items.is_empty() && m.page == Alarms {
         main = main.child(note("Checking alarms…"))
     }

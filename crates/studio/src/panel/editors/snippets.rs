@@ -22,7 +22,7 @@ pub fn open_key(index: usize) -> glaze_ui::controls::Key {
     key(("panel-snippet", index))
 }
 
-/// A snippet's text, the one setting with several lines.
+/// A snippet's text, which has several lines.
 pub fn is_text(id: &FieldId) -> bool {
     matches!(id, FieldId::Text(DocId::Bars, path) if path.starts_with(PATH) && path.ends_with("/text"))
 }
@@ -103,7 +103,7 @@ pub fn section(app: &App, b: &mut B, c: &mut Col) {
 }
 
 /// A labelled field of a few lines; Enter starts a new one.
-fn text_area(app: &App, b: &mut B, c: &mut Col, id: FieldId, label: &str, placeholder: &str, value: &str) {
+pub fn text_area(app: &App, b: &mut B, c: &mut Col, id: FieldId, label: &str, placeholder: &str, value: &str) {
     use glaze_ui::controls::Font;
     let caption = crate::panel::controls::font(b, 13.0, 400);
     let h = b.paragraph(c.x, c.y, c.w, label, &caption, height(b, 22.0), b.p.ink1);

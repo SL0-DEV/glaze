@@ -31,7 +31,7 @@ use std::{
 type View = El<App>;
 
 /// The sidebar's width.
-pub const SIDE: f32 = 200.0;
+pub const SIDE: f32 = 228.0;
 /// Under this, the window keeps to the document.
 const NARROW: f32 = 560.0;
 const NOTE: f32 = parts::ROW;
@@ -367,7 +367,7 @@ fn sidebar(m: &App) -> View {
         let which = Segmented::new("Sidebar", ["Notes", "Contents"], usize::from(m.contents))
             .key("side/which")
             .on_change(|m: &mut App, i| m.contents = i == 1);
-        side = side.child(row().w_full().pad_x(10.0).pad_y(6.0).child(which.build().w_full()));
+        side = side.child(row().w_full().pad_x(12.0).pad_y(8.0).child(which.build().w_full()));
     }
     match outline {
         Some(page) if m.contents => side.child(contents(page)),
@@ -478,8 +478,8 @@ fn notes(m: &App) -> View {
     });
     let mut top = col()
         .w_full()
-        .pad(10.0)
-        .gap(8.0)
+        .pad(12.0)
+        .gap(10.0)
         .child(row().w_full().child(search))
         .child(
             row()
@@ -520,15 +520,15 @@ fn notes(m: &App) -> View {
                 Item::Heading(name) => row()
                     .w_full()
                     .h(NOTE)
-                    .pad_x(10.0)
-                    .pad_y(6.0)
+                    .pad_x(12.0)
+                    .pad_y(7.0)
                     .align(Align::End)
                     .child(quiet(*name).weight(600).role(Role::Heading)),
                 Item::Note(note, line) => note_row(note, line, here == Some(&note.path)),
             })
             .collect()
     });
-    side.child(list.w_full().h(0.0).grow(1.0).pad_x(8.0))
+    side.child(list.w_full().h(0.0).grow(1.0).pad_x(10.0))
 }
 fn note_row(note: &Note, line: &str, here: bool) -> View {
     let (open, menu) = (note.path.clone(), note.path.clone());
@@ -542,7 +542,7 @@ fn note_row(note: &Note, line: &str, here: bool) -> View {
         .key(format!("note/{}", note.path.display()))
         .w_full()
         .h(NOTE)
-        .pad_x(10.0)
+        .pad_x(12.0)
         .radius(8.0)
         .align(Align::Center)
         .role(Role::Button)
@@ -575,12 +575,12 @@ fn formatting() -> View {
         .child(row().pad_x(6.0).child(parts::rule()))
         .child(tool(icons::LINK, "Link (Ctrl+K)", Link))
         .child(tool(icons::CODE, "Code", Mark("`")));
-    row().w_full().h(34.0).pad_x(8.0).fill(parts::PAPER).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
+    row().w_full().h(46.0).pad_x(10.0).fill(parts::PAPER).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
 }
 
 fn panel(m: &App, p: Panel) -> View {
     let close = parts::tool(Icon::Close, "Dismiss", App::dismiss).key("dismiss");
-    let bar = line().w_full().h(40.0).pad_x(10.0).gap(4.0);
+    let bar = line().w_full().h(46.0).pad_x(12.0).gap(6.0);
     let compact = m.room() < NARROW;
     let wide = (m.room() - if compact { 230.0 } else { 390.0 }).clamp(100.0, 400.0);
     let panel = col().w_full().fill(parts::SIDE);
@@ -846,7 +846,7 @@ fn status(m: &App) -> View {
     let t = m.tab();
     let narrow = m.room() < NARROW;
     let (chars, words) = t.count;
-    let bar = line().w_full().h(parts::ROW).pad_x(6.0);
+    let bar = line().w_full().h(parts::ROW).pad_x(10.0);
     let small = |label: &str, key: &str, tip: &'static str, press: fn(&mut App)| {
         line()
             .key(key.to_owned())

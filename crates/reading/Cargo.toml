@@ -1,0 +1,19 @@
+[package]
+name = "glaze-reading"
+description = "Reads the text in a picture, on this PC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glaze-theme = { workspace = true, features = ["get"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_TextServices"]
+
+[lints]
+workspace = true

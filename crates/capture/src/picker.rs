@@ -74,6 +74,8 @@ pub struct Session {
     pub mode: Mode,
     /// The words on each display, once they are read: asked for with the first look for text.
     pub words: Vec<Option<Vec<Word>>>,
+    /// Glaze's own reader is on its way, this many percent of it are here.
+    pub getting: Option<u8>,
     /// Draw on a picture before it is kept, and the display where that goes on.
     pub markup: bool,
     pub sketching: Option<usize>,
@@ -575,7 +577,7 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
     let size = on(tool(Icon::Resize, "What to take (S)"), session.preset != 0)
         .on_press(|m: &mut Picker| m.menu = Some(Opened::Size))
         .overlay((open == Some(Opened::Size)).then(|| sizes(session, screen).overlay()));
-    let hint = |words: &'static str| text(words).color(token::SECONDARY).pad_x(6.0);
+    let hint = |words: &str| text(words.to_owned()).color(token::SECONDARY).pad_x(6.0);
     let options = match mode {
         Mode::Picture => row()
             .child(
@@ -617,7 +619,10 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
         }
         _ if compact => row(),
         Mode::Text if session.words.iter().any(Option::is_none) => row().child(hint("Reading the screen…")),
-        Mode::Text => row().child(hint("Drag over words, or click a line")),
+        Mode::Text => row().child(match session.getting {
+            Some(percent) => hint(&format!("Getting a better reader… {percent}%")),
+            None => hint("Drag over words, or click a line"),
+        }),
         Mode::Scroll => row().child(hint("Click the page to scroll")),
         Mode::Live => row().child(hint("Click a window, or drag over a piece")),
     };

@@ -52,6 +52,10 @@ pub struct CaptureConfig {
     /// Draw on each one before it is kept: Capture remembers the last choice here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub markup: bool,
+    /// Words in pictures are read by Glaze's own reader, fetched when it is first wanted
+    /// (docs/reading.md), instead of Windows'. In every app, not just here.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub reader: bool,
     #[serde(skip_serializing_if = "RecordingConfig::is_default")]
     pub recording: RecordingConfig,
 }
@@ -97,6 +101,7 @@ impl Default for CaptureConfig {
             cursor: false,
             shelf: false,
             markup: false,
+            reader: true,
             recording: RecordingConfig::default(),
         }
     }

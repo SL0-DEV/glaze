@@ -14,7 +14,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, WaitForMultipleObjects,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -90,6 +90,13 @@ fn let_go() -> bool {
         std::thread::sleep(Duration::from_millis(10));
     }
     false
+}
+
+/// Whether Ctrl and the Windows key are both down: somebody holds them to speak.
+pub fn talk_keys_held() -> bool {
+    // SAFETY: read-only queries of the keyboard.
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
+    down(VK_CONTROL) && (down(VK_LWIN) || down(VK_RWIN))
 }
 
 /// The name of the window's class; empty for one that is gone.
@@ -268,43 +275,67 @@ fn with_clipboard<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
     None
 }
 
-/// The program that writes down speech (docs/dictation.md) listens while this event is there, and
-/// writes once it is set.
-const LISTENING: PCWSTR = w!("Local\\glaze-dictation");
+/// What the program that writes down speech (docs/dictation.md) is told by the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Pressed again: write what was said, or listen anew.
+    Again,
+    /// Let go after they were held: write what was said.
+    Up,
+    /// They were for something else.
+    Forget,
+}
+
+impl Told {
+    const ALL: [Self; 3] = [Self::Again, Self::Up, Self::Forget];
+
+    /// The event that says it. The first is there while a program listens.
+    fn event(self) -> PCWSTR {
+        match self {
+            Self::Again => w!("Local\\glaze-dictation"),
+            Self::Up => w!("Local\\glaze-dictation-up"),
+            Self::Forget => w!("Local\\glaze-dictation-forget"),
+        }
+    }
+}
 
 /// This process is the one that listens, until it ends.
-pub struct Listening(isize);
+pub struct Listening([isize; Told::ALL.len()]);
 
 impl Listening {
     /// `None`: another one does already.
     pub fn begin() -> Option<Self> {
-        // SAFETY: a named event of this session; the handle stays with the process, or is closed.
+        // SAFETY: named events of this session; the handles stay with the process, or are closed.
         unsafe {
-            let event = CreateEventW(None, false, false, LISTENING).ok()?;
+            let first = CreateEventW(None, false, false, Told::Again.event()).ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                let _ = CloseHandle(event);
+                let _ = CloseHandle(first);
                 return None;
             }
-            Some(Self(event.0 as isize))
+            let [up, forget] = [Told::Up, Told::Forget].map(|told| CreateEventW(None, false, false, told.event()));
+            Some(Self([first, up.ok()?, forget.ok()?].map(|event| event.0 as isize)))
         }
     }
 
-    /// Calls `then` each time the key is pressed again, or let go after it was held.
-    pub fn on_finish(self, mut then: impl FnMut() + Send + 'static) {
+    /// Calls `then` with what the keys say, each time.
+    pub fn on_keys(self, mut then: impl FnMut(Told) + Send + 'static) {
         let _ = std::thread::Builder::new().name("dictation-key".into()).spawn(move || {
-            // SAFETY: the event outlives the thread: nothing closes it.
-            while unsafe { WaitForSingleObject(HANDLE(self.0 as _), INFINITE) } == WAIT_OBJECT_0 {
-                then();
+            let events = self.0.map(|event| HANDLE(event as _));
+            // SAFETY: the events outlive the thread: nothing closes them.
+            while let Some(told) =
+                Told::ALL.get(unsafe { WaitForMultipleObjects(&events, false, INFINITE) }.0.wrapping_sub(WAIT_OBJECT_0.0) as usize)
+            {
+                then(*told);
             }
         });
     }
 }
 
-/// Has the program that listens write what it heard. `false`: none listens.
-pub fn finish_listening() -> bool {
+/// Tells the program that listens. `false`: none does.
+pub fn tell_listener(told: Told) -> bool {
     // SAFETY: opened and closed here.
     unsafe {
-        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, LISTENING) else { return false };
+        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, told.event()) else { return false };
         let set = SetEvent(event).is_ok();
         let _ = CloseHandle(event);
         set

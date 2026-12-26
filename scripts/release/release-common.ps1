@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
-$GlazeVersion = '0.6.16'
+$GlazeVersion = '0.6.17'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
 $GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop',

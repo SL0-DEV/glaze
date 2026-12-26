@@ -26,6 +26,7 @@ mod filter;
 mod home;
 #[cfg(test)]
 mod glass_live;
+mod keyboards;
 pub(crate) mod kit;
 mod language;
 pub(crate) mod launcher;
@@ -836,7 +837,7 @@ pub struct Flyouts {
     arranging: arranging::Arranging,
     /// The launcher's, for those that unfold while typing.
     snippets: Vec<glaze_bars::config::Snippet>,
-    /// Since when Win+H is held, if it started the listening.
+    /// Since when Ctrl and the Windows key are held to speak.
     speaking: Option<Instant>,
     /// New notifications, where Windows shows none.
     toasts: toasts::Toasts,
@@ -1214,7 +1215,7 @@ impl Flyouts {
             }
         });
         let now = Instant::now();
-        self.level.tick(now);
+        self.level.tick(ui, &self.look, now);
         self.arranging.tick(ui, &self.look, now);
         self.toasts.tick(&self.look, now);
         self.remind(ui, bars, now);
@@ -1430,24 +1431,43 @@ impl Flyouts {
         }
     }
 
-    /// Win+H: it starts listening, and the next one ends it. Held, it listens until it comes up.
-    fn dictate(&mut self, down: bool) {
-        use glaze_desktop::typing::finish_listening;
-        const HELD: Duration = Duration::from_millis(500);
-        if down {
-            let started = !finish_listening()
-                && glaze_bars::system::open_app(glaze_config::programs::Program::Capture, &["--dictate"]);
-            self.speaking = started.then(Instant::now);
-        } else if self.speaking.take().is_some_and(|since| since.elapsed() >= HELD) {
-            // A PC under load may still be starting it.
-            let _ = std::thread::Builder::new().name("dictated".into()).spawn(|| {
+    /// Ctrl and the Windows key, held: it listens until one of them comes up. With Space it
+    /// listens without them, until the keys are pressed again or nothing more is said.
+    fn dictate(&mut self, key: winkey::Talk) {
+        use glaze_desktop::typing::{Told, tell_listener};
+        use winkey::Talk;
+        /// Another key this soon after them was for one of Windows' own shortcuts.
+        const SLOW: Duration = Duration::from_millis(1000);
+        let press = || {
+            if !tell_listener(Told::Again) {
+                glaze_bars::system::open_app(glaze_config::programs::Program::Capture, &["--dictate"]);
+            }
+        };
+        // A PC under load may still be starting it.
+        let tell = |told| {
+            let _ = std::thread::Builder::new().name("dictated".into()).spawn(move || {
                 for _ in 0..100 {
-                    if finish_listening() {
+                    if tell_listener(told) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
             });
+        };
+        match key {
+            Talk::Held => {
+                press();
+                self.speaking = Some(Instant::now());
+            }
+            Talk::Free if self.speaking.take().is_none() => press(),
+            Talk::Free => {}
+            Talk::Up if self.speaking.take().is_some() => tell(Told::Up),
+            Talk::Up => {}
+            Talk::Other => {
+                if self.speaking.take_if(|since| since.elapsed() < SLOW).is_some() {
+                    tell(Told::Forget);
+                }
+            }
         }
     }
 
@@ -1471,12 +1491,13 @@ impl Flyouts {
             Target::Tile(command) => self.arranging.command(command),
             Target::App(place) => bars.dock_app(place.into()),
             Target::Desk(what) => glaze_bars::system::desk(what),
-            Target::Dictate(down) => self.dictate(down),
+            Target::Dictate(key) => self.dictate(key),
             Target::Layout(side) => {
                 // SAFETY: no preconditions.
                 let front = unsafe { GetForegroundWindow() }.0 as isize;
-                if let (Some(layout), Some(place)) = (language::step(front, side), panel_place(bars)) {
-                    self.level.layout(ui, &self.look, layout, place);
+                let step = language::step(front, side, self.level.layout_now());
+                if let (Some(step), Some(place)) = (step, panel_place(bars)) {
+                    self.level.layout(ui, &self.look, &step, place);
                 }
             }
             _ => return false,

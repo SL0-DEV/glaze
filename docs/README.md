@@ -13,6 +13,7 @@ Back to the [project README](../README.md).
 | [launcher.md](launcher.md) | The launcher: search, answers, clipboard, emoji, commands, links and its keys |
 | [desktop-tools.md](desktop-tools.md) | Every app and the small tools around windows and the screen, with their keys |
 | [tiling.md](tiling.md) | How windows arrange themselves: the layout, what it leaves alone, and how windows come back |
+| [reading.md](reading.md) | How words in pictures are read, on the PC alone |
 | [dictation.md](dictation.md) | Speaking instead of typing, and writing down sound and video files, on the PC alone |
 | [bars.md](bars.md) | The top bar, dock and taskbar: presets, styles, modules, tray host, flyouts, and their live measurements |
 | [widgets.md](widgets.md) | Native desktop widgets: windows and glass, edit mode, sizes, scheduling, storage, Studio settings |

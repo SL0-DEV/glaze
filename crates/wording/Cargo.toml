@@ -1,0 +1,17 @@
+[package]
+name = "glaze-wording"
+description = "Makes dictated words read as if they had been typed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+regex = "1"
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

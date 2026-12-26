@@ -561,7 +561,7 @@ pub fn time(app: &App, b: &mut B, c: &mut Col) {
 pub fn capture(app: &App, b: &mut B, c: &mut Col) {
     page_title(app, b, c, "Capture", "");
     group(b, c, "Screenshots", |b, c| {
-        rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_markup", "capture_copy", "capture_save", "capture_shelf"]);
+        rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_markup", "capture_copy", "capture_save", "capture_shelf", "capture_reader"]);
         crate::ui::anchor(app, "capture_folder", c.view, c.y);
         let s = crate::settings::Setting::get("capture_folder").unwrap();
         let folder = app.get(s.doc, s.path).and_then(Value::as_str);
@@ -586,7 +586,12 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
             if chosen.language.is_some() && chosen.spoken().is_none() {
                 notice(b, c, "This language needs “99 languages”.");
             }
-            rows(app, b, c, &["dictation_tidy"]);
+            rows(app, b, c, &["dictation_pause", "dictation_tidy"]);
+            let words = crate::settings::Setting::get("dictation_words").unwrap();
+            crate::ui::anchor(app, words.id, c.view, c.y);
+            if let crate::settings::Kind::Text { placeholder } = words.kind {
+                super::snippets::text_area(app, b, c, FieldId::Text(words.doc, words.path.into()), words.label, placeholder, &chosen.words);
+            }
         }
         crate::ui::anchor(app, "dictation_files", c.view, c.y);
         let label = crate::settings::Setting::get("dictation_files").unwrap().label;

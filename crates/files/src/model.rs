@@ -325,8 +325,8 @@ pub fn size_label(size: u64) -> String {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Density {
-    #[default]
     Compact,
+    #[default]
     Comfortable,
 }
 
@@ -639,7 +639,7 @@ mod tests {
         let old: Preferences = serde_json::from_str(r#"{"pins":[],"view":"Details"}"#).unwrap();
         assert_eq!(old.session(), (vec!["shell:profile".into()], 0));
         assert_eq!(old.icon_size, 72);
-        assert_eq!(old.density, Density::Compact);
+        assert_eq!(old.density, Density::Comfortable);
         assert_eq!(step_icon_size(72, 1), 96);
         assert_eq!(step_icon_size(72, -1), 64);
         assert_eq!(step_icon_size(256, 1), 256);
