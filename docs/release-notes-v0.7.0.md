@@ -76,6 +76,7 @@ All of this is off until you switch it on in **Studio → Settings → Desktop**
 
 - **Less memory than Windows alone.** On a fresh Windows 11 we measured 1,725 MB in use after signing in instead of 2,278 MB, with wallpaper, bars and widgets, once Windows' own background apps are off. Beside Explorer, Glaze adds about 50 MB. [How it was measured](https://github.com/Snowy7/glaze/blob/v0.7.0/docs/performance.md)
 - **Notifications work fully:** a click opens what they are about, their buttons work, and you reply right in the card.
+- **Windows' Settings and other Store apps open at their proper size**, with their title buttons, and can be resized, snapped and maximized. Before, they were tiny and stuck in the corner.
 - **Store apps that start with Windows start here too**, and Task Manager lists them and switches them on and off.
 - Desktop menus with View, Sort, New and Paste work, installers can start programs without administrator rights, and dropped files land on the desktop.
 

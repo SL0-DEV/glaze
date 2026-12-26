@@ -10,12 +10,14 @@ use std::ffi::c_void;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     IServiceProvider,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Ole::IOleCommandTarget;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, interface, s, w};
 
@@ -133,6 +135,38 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         }
     }
     LRESULT(0)
+}
+
+/// Sizes the maximized windows of Store apps to what is free of their screens now. Windows does
+/// that itself for all others and leaves these to Explorer.
+pub fn fit_maximized() {
+    // SAFETY: queries into locals; a window that has gone fails them. The move is only posted, so a
+    // program that hangs holds nobody up.
+    unsafe {
+        let mut last = None;
+        while let Ok(hwnd) = FindWindowExW(None, last, w!("ApplicationFrameWindow"), None) {
+            last = Some(hwnd);
+            if !IsWindowVisible(hwnd).as_bool() || !IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                continue;
+            }
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut now = RECT::default();
+            let read = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool();
+            if !read || GetWindowRect(hwnd, &mut now).is_err() {
+                continue;
+            }
+            // A maximized window's border lies outside of the free part.
+            let dpi = GetDpiForWindow(hwnd);
+            let border = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            let free = screen.rcWork;
+            let (left, top) = (free.left - border, free.top - border);
+            let (width, height) = (free.right + border - left, free.bottom + border - top);
+            if (now.left, now.top, now.right - now.left, now.bottom - now.top) != (left, top, width, height) {
+                let how = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+                let _ = SetWindowPos(hwnd, None, left, top, width, height, how);
+            }
+        }
+    }
 }
 
 /// Shows Windows' own tray items and runs them until the process ends.

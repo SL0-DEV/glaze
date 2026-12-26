@@ -9,12 +9,18 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualProtect};
-use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HMENU, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_TOOLWINDOW};
-use windows::core::{HSTRING, PCSTR, PCWSTR, s, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, GetClassNameW, HMENU, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, s, w};
 
-const MODULES: [&str; 6] = [
+const MODULES: [&str; 7] = [
+    // Measures the frame of a Store app's window with one of its own: without it such windows are
+    // tiny, in the corner, and their contents don't follow their size.
+    "ApplicationFrame.dll",
     "twinui.pcshell.dll",
     "twinui.dll",
     "windows.immersiveshell.serviceprovider.dll",
@@ -102,7 +108,29 @@ unsafe extern "system" fn in_band_ex(
     _flags: u32,
 ) -> HWND {
     // SAFETY: as above.
-    unsafe { in_band(ex, class, title, style, x, y, width, height, parent, menu, instance, param, band) }
+    unsafe {
+        let hwnd = in_band(ex, class, title, style, x, y, width, height, parent, menu, instance, param, band);
+        hide_measure(hwnd);
+        hwnd
+    }
+}
+
+/// The frame that only measures covers the whole screen. Windows asks for it hidden from the start
+/// (one of the flags), which it allows only to Explorer; hiding one's own window afterwards is open
+/// to everyone.
+unsafe fn hide_measure(hwnd: HWND) {
+    let mut class = [0u16; 32];
+    // SAFETY: a window this process just made, and locals of the sizes given.
+    unsafe {
+        let length = GetClassNameW(hwnd, &mut class) as usize;
+        if String::from_utf16_lossy(&class[..length]) == "ApplicationFrameWindow" {
+            let on = BOOL::from(true);
+            let hidden = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), size_of_val(&on) as u32);
+            if let Err(error) = hidden {
+                log::warn!("hiding the frame that measures: {error}");
+            }
+        }
+    }
 }
 
 /// Changes the two functions in a loaded module's import tables.

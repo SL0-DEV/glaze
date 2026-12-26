@@ -241,6 +241,7 @@ fn apply_work() {
                             log::warn!("reserving room at a screen's edge: {error}");
                         }
                     }
+                    crate::store_apps::fit_maximized();
                     crate::desktop::keep_icons_in(&areas);
                 }
             });
