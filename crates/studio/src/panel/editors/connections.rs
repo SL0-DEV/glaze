@@ -517,7 +517,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     });
 }
 
-fn module_shown(app: &App, id: &str, bar: crate::actions::Bar) -> bool {
+pub fn module_shown(app: &App, id: &str, bar: crate::actions::Bar) -> bool {
     ["left", "center", "right"].iter().any(|side| {
         bar_value(app, &format!("/{}/{side}", bar.key()))
             .as_ref()
@@ -527,6 +527,8 @@ fn module_shown(app: &App, id: &str, bar: crate::actions::Bar) -> bool {
 }
 
 pub fn connection_module(app: &mut App, id: &str, bar: crate::actions::Bar, on: bool) {
+    // The live pill has the middle of the top bar.
+    let end = if id == "live" && bar == crate::actions::Bar::Top { "center" } else { "right" };
     let ops = ["left", "center", "right"]
         .into_iter()
         .filter(|side| bar != crate::actions::Bar::Dock || *side != "center")
@@ -540,7 +542,7 @@ pub fn connection_module(app: &mut App, id: &str, bar: crate::actions::Bar, on: 
                 .unwrap_or_default();
             let mut after = before.clone();
             after.retain(|m| m.as_str() != Some(id));
-            if on && side == "right" {
+            if on && side == end {
                 after.push(json!(id));
             }
             (after != before).then_some(crate::docs::Op {

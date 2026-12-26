@@ -2,7 +2,7 @@
 //! new thing has its switch beside it, and nothing changes until one is flipped.
 
 use super::{
-    controls::{group, height, info_row, setting, text},
+    controls::{group, height, info_row, setting, switch_row, text},
     first_run::{centered, ease, photo},
 };
 use crate::{
@@ -12,19 +12,19 @@ use crate::{
     theme::glyph,
     ui::{B, Col},
 };
-use glaze_ui::controls::{Align, key};
+use glaze_ui::controls::Align;
 use glaze_ui::{Rect, Rgba};
 
 /// Advance when a release brings things worth showing to people who already have Glaze.
-pub const REVISION: u64 = 2;
+pub const REVISION: u64 = 3;
 
 /// The steps share the first run's overlay, after its own.
 pub const OPENING: u8 = 16;
-const BARS: u8 = 17;
-const WALLPAPERS: u8 = 18;
+const WINDOWS: u8 = 17;
+const WORDS: u8 = 18;
 pub const LAST: u8 = 19;
 
-pub const STEPS: [u8; 3] = [BARS, WALLPAPERS, LAST];
+pub const STEPS: [u8; 3] = [WINDOWS, WORDS, LAST];
 
 pub fn due(docs: &crate::docs::Docs) -> bool {
     docs.get(crate::docs::DocId::Studio, "/whats_new_revision").and_then(serde_json::Value::as_u64).unwrap_or(0) < REVISION
@@ -34,19 +34,19 @@ pub fn copy(step: u8) -> (&'static str, &'static str) {
     match step {
         OPENING => (
             "What's new in Glaze",
-            "A calmer dock and top bar, wallpapers from the internet, and less of Windows running along.",
+            "Windows that find their place, words you speak instead of type, and your day a click away.",
         ),
-        BARS => (
-            "Out of the way",
-            "Both bars move in step with your screen now. Choose what each one does while a window fills it.",
+        WINDOWS => (
+            "In their place",
+            "Let windows arrange themselves, or put them where you want with the Windows key.",
         ),
-        WALLPAPERS => (
-            "Five that move",
-            "New live wallpapers. Pick one to see it on your desktop, and change its colors in Studio.",
+        WORDS => (
+            "Less typing",
+            "Say it, keep it as a snippet, or draw it on a screenshot. What you say never leaves this PC.",
         ),
         _ => (
-            "Lighter",
-            "Glaze needs little, and can switch off what you don't use of Windows. Nothing here is on until you say so.",
+            "Closer at hand",
+            "The bar and the dock do more where you already are, and the app you use goes first.",
         ),
     }
 }
@@ -61,9 +61,9 @@ pub fn next_label(step: u8) -> &'static str {
 
 /// The opening's three pictures.
 const FEATURES: [(&str, &str); 3] = [
-    ("Wallpapers from everywhere", "Photographs from the internet, and new live ones"),
-    ("A dock that makes room", "Smooth, and gone while a window fills the screen"),
-    ("Less of Windows", "See what its own apps take, and turn them off"),
+    ("Windows that arrange themselves", "Side by side, or in a row that scrolls"),
+    ("Speak instead of typing", "Win+H, in any program and many languages"),
+    ("Your day in the bar", "Plans, to-dos, music and messages in one place"),
 ];
 
 /// The opening: the logo, the words, then three pictures and the button, one after another.
@@ -106,9 +106,9 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     let (name, line) = FEATURES[index];
     let start = b.list.ops.len();
     super::controls::card_picture(b, pic, false, |b, r| match index {
-        0 => pages_picture(app, b, r),
-        1 => dock_picture(app, b, r),
-        _ => apps_picture(app, b, r),
+        0 => windows_picture(app, b, r),
+        1 => words_picture(app, b, r),
+        _ => day_picture(app, b, r),
     });
     if alpha < 1.0 {
         let ops = b.list.ops.split_off(start);
@@ -123,60 +123,53 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     text(b, Rect::new(r.left, top + line_h, r.width(), line_h), line, 13.0, 400, b.p.ink2.with_alpha(alpha), Align::Start);
 }
 
-/// The live wallpapers that came with this version, by their folders.
-const LIVE: [(&str, &str); 5] = [
-    ("mesh-gradient", "Soft colors that drift into each other"),
-    ("god-rays", "Light that turns slowly"),
-    ("warp", "Folds of ink"),
-    ("neuro-noise", "Glowing threads"),
-    ("mesh-beach", "Sand, sun and shallow water"),
-];
-
 pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
+    let offer = |b: &mut B, c: &mut Col, id: &'static str| {
+        let s = Setting::get(id).unwrap();
+        setting(app, b, c, id, s.label, s.hint);
+    };
     match step {
-        BARS => {
-            for (bar, title) in [(Bar::Top, "Top bar"), (Bar::Dock, "Dock")] {
-                group(b, c, title, |b, c| {
-                    super::editors::full_window(app, b, c, bar);
-                    if bar == Bar::Dock {
-                        setting(app, b, c, "dock_extras", "After the apps", "Show Desktop and the Recycle Bin");
-                    }
-                });
-            }
-            group(b, c, "Already yours", |b, c| {
-                info_row(b, c, glyph::BARS, "Every module shows up in the dock", "Add them in Studio, under Bars");
-                info_row(b, c, glyph::DESKTOP, "Two screens, two answers", "Each decides for itself, and waits while you drag a window");
-                info_row(b, c, glyph::CHECK, "Room for other programs", "Their small floating bars move beside the dock instead of behind it");
-            });
-        }
-        WALLPAPERS => {
-            let items = &app.library.items;
-            let shown: Vec<_> =
-                LIVE.iter().filter_map(|(id, line)| Some((items.iter().position(|w| w.id == *id)?, (*line).to_owned()))).collect();
-            let picks: Vec<_> = shown
-                .iter()
-                .map(|&(i, _)| (items[i].name.as_str(), items[i].active && app.wallpaper_enabled(), Action::UseWallpaper(i)))
-                .collect();
-            let lines: Vec<_> = shown.iter().map(|(_, line)| line.clone()).collect();
-            super::choosers::tiles(app, b, c, key("news-wallpapers"), 3, &picks, &lines, |b, i, r| photo(app, b, r, shown[i].0));
-            group(b, c, "And many more", |b, c| {
-                info_row(b, c, glyph::SEARCH, "Discover, under Wallpapers", "Wikimedia Commons\u{2019} featured photographs, Wallhaven, and Wallpaper Engine\u{2019}s Workshop");
-            });
-        }
-        LAST => {
-            group(b, c, "Memory in use after signing in, on our test PC", memory);
-            group(b, c, "", |b, c| {
-                super::editors::windows_apps_row(b, c);
-                super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notes and more, instead of Windows' own");
-                for id in ["without_explorer", "experimental_file_index"] {
-                    let s = Setting::get(id).unwrap();
-                    setting(app, b, c, id, s.label, s.hint);
+        WINDOWS => {
+            let arranged = super::editors::tiling(app, b, c);
+            group(b, c, "With the Windows key", |b, c| {
+                offer(b, c, "arrange_drag");
+                // Windows that arrange themselves have arrows of their own.
+                if !arranged {
+                    offer(b, c, "arrange_keys");
                 }
             });
             group(b, c, "Already yours", |b, c| {
-                info_row(b, c, glyph::GAUGE, "Minimized apps rest", "One could keep a processor core busy until you opened it again");
-                info_row(b, c, glyph::SEARCH, "Search says how far it is", "And shows what it has found so far, instead of nothing");
-                info_row(b, c, glyph::CHECK, "More fits in every window", "A new Task Manager, and tighter rows in all the apps");
+                info_row(b, c, glyph::LAYERS, "Window layouts", "Type \"layout\" in the launcher to save which windows are where, and to bring them back");
+                info_row(b, c, glyph::EYE, "A window that stays on top", "Small and live: right-click an app in the dock, or choose Live in Capture");
+            });
+        }
+        WORDS => {
+            group(b, c, "", |b, c| {
+                for id in ["dictation_shortcut", "capture_markup", "capture_shelf"] {
+                    offer(b, c, id);
+                }
+            });
+            group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::KEYBOARD, "Snippets that unfold", "Give one a short like ;addr and type that anywhere. In Studio, under Bars, Start menu");
+                info_row(b, c, glyph::SEARCH, "Words inside pictures and PDFs", "Write text: and a word in Files' search");
+                info_row(b, c, glyph::VIDEO, "Recordings, written down", "Right-click a sound or video file in Files");
+                info_row(b, c, glyph::CALENDAR, "Plans by typing them", "\"dentist friday 15:30\" in the launcher, or \"tea 5 min\" for a timer");
+            });
+        }
+        LAST => {
+            group(b, c, "", |b, c| {
+                let on = super::editors::module_shown(app, "live", Bar::Top);
+                switch_row(b, c, "What matters now, in the top bar", "The song, a timer, a message or the next plan. A click opens your day", on,
+                    Some(Action::Panel(super::Command::ConnectionModule("live".into(), Bar::Top, !on))));
+                offer(b, c, "dock_app_wheel");
+                offer(b, c, "dock_folders");
+            });
+            group(b, c, "Already on", |b, c| offer(b, c, "foreground_first"));
+            group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::SOUND, "Sound, Wi-Fi and screens in place", "Change a device in quick settings, or arrange your screens by dragging them");
+                info_row(b, c, glyph::SEARCH, "Alt+Tab finds a window", "Type a few letters of its name while it is open");
+                info_row(b, c, glyph::UNDO, "Files takes things back", "Ctrl+Z after a rename, a move or a copy, and names are changed where they stand");
+                info_row(b, c, glyph::CHECK, "Scrolling that keeps up", "As far as in your browser, and as smooth as your screen");
             });
         }
         _ => {}
@@ -200,11 +193,6 @@ fn label(b: &mut B, r: Rect, words: &str, size: f32, ink: Rgba, align: Align, un
 fn plate(b: &mut B, r: Rect, radius: f32, unit: f32) {
     b.fill(r, radius * unit, PLATE);
     b.stroke(r, radius * unit, unit, EDGE);
-}
-
-/// `r`'s middle, `w` by `h`.
-fn middle(r: Rect, w: f32, h: f32) -> Rect {
-    Rect::new(r.left + (r.width() - w) / 2.0, r.top + (r.height() - h) / 2.0, w, h)
 }
 
 /// A Glaze app's own icon.
@@ -232,80 +220,86 @@ fn page(app: &App, b: &mut B, r: Rect, index: usize) {
     }
 }
 
-/// Six wallpapers side by side.
-fn pages_picture(app: &App, b: &mut B, r: Rect) {
-    super::specimens::backdrop(app, b, r);
-    let u = r.width() / 330.0;
-    let (w, h, gap) = (88.0 * u, 56.0 * u, 11.0 * u);
-    let left = r.left + (r.width() - 3.0 * w - 2.0 * gap) / 2.0;
-    let top = r.top + (r.height() - 2.0 * h - gap) / 2.0;
-    for i in 0..6 {
-        let tile = Rect::new(left + (i % 3) as f32 * (w + gap), top + (i / 3) as f32 * (h + gap), w, h);
-        page(app, b, tile, i + 1);
-        if i == 1 {
-            b.stroke(tile.inflate(3.0 * u), 4.0 * u, 1.5 * u, INK);
-        }
-    }
-}
-
-/// The dock below a window that leaves it room.
-fn dock_picture(app: &App, b: &mut B, r: Rect) {
-    super::specimens::backdrop(app, b, r);
-    let u = r.width() / 330.0;
-    let window = Rect::new(r.left + (r.width() - 236.0 * u) / 2.0, r.top + 20.0 * u, 236.0 * u, 112.0 * u);
-    plate(b, window, 10.0, u);
-    page(app, b, Rect::new(window.left + 10.0 * u, window.top + 22.0 * u, 100.0 * u, 80.0 * u), 2);
-    for (line, length) in [0.7, 1.0, 0.9, 1.0, 0.5].into_iter().enumerate() {
-        let thick = if line == 0 { 5.0 } else { 3.0 } * u;
+/// Lines of writing: how long each is, of `r`'s width.
+fn writing(b: &mut B, r: Rect, lengths: &[f32], unit: f32) {
+    for (line, length) in lengths.iter().enumerate() {
+        let thick = if line == 0 { 5.0 } else { 3.0 } * unit;
         let ink = if line == 0 { INK } else { DIM };
-        b.fill(Rect::new(window.left + 122.0 * u, window.top + (28.0 + line as f32 * 14.0) * u, 100.0 * u * length, thick), thick / 2.0, ink);
-    }
-    let programs = ["files", "photos", "media", "notes", "settings"];
-    let dock = Rect::new(r.left + (r.width() - 196.0 * u) / 2.0, r.bottom - 56.0 * u, 196.0 * u, 44.0 * u);
-    plate(b, dock, 13.0, u);
-    for (i, program) in programs.into_iter().enumerate() {
-        icon(app, b, Rect::new(dock.left + (9.0 + i as f32 * 37.0) * u, dock.top + 7.0 * u, 30.0 * u, 30.0 * u), program);
+        b.fill(Rect::new(r.left, r.top + line as f32 * 13.0 * unit, r.width() * length, thick), thick / 2.0, ink);
     }
 }
 
-/// Windows' apps with what each takes, and their switches.
-fn apps_picture(app: &App, b: &mut B, r: Rect) {
+/// Three windows that share the screen, the one in use with a frame.
+fn windows_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    let panel = middle(r, 262.0 * u, 158.0 * u);
-    plate(b, panel, 13.0, u);
-    for (i, (name, takes, on)) in [("Phone Link", 0.95, false), ("Widgets", 0.4, false), ("Edge", 0.75, true), ("Tips", 0.2, false)].into_iter().enumerate() {
-        let row = Rect::new(panel.left + 16.0 * u, panel.top + (11.0 + i as f32 * 34.0) * u, panel.width() - 32.0 * u, 34.0 * u);
-        label(b, Rect::new(row.left, row.top, 86.0 * u, row.height()), name, 10.5, INK, Align::Start, u);
-        let bar = Rect::new(row.left + 90.0 * u, row.top + 15.0 * u, 96.0 * u, 4.0 * u);
-        b.fill(bar, 2.0 * u, LIFT);
-        b.fill(Rect::new(bar.left, bar.top, bar.width() * takes, bar.height()), 2.0 * u, if on { INK } else { DIM });
-        let switch = Rect::new(row.right - 28.0 * u, row.top + 9.0 * u, 28.0 * u, 16.0 * u);
-        b.fill(switch, 8.0 * u, if on { INK } else { Rgba::new(1.0, 1.0, 1.0, 0.2) });
-        let knob = if on { switch.right - 14.0 * u } else { switch.left + 2.0 * u };
-        b.fill(Rect::new(knob, switch.top + 2.0 * u, 12.0 * u, 12.0 * u), 6.0 * u, if on { Rgba::new(0.05, 0.06, 0.08, 1.0) } else { INK });
+    let screen = r.inflate(-14.0 * u);
+    let (gap, side) = (7.0 * u, screen.width() * 0.56);
+    let right = Rect::new(screen.left + side + gap, screen.top, screen.width() - side - gap, screen.height());
+    let half = (right.height() - gap) / 2.0;
+    let main = Rect::new(screen.left, screen.top, side, screen.height());
+    let above = Rect::new(right.left, right.top, right.width(), half);
+    let below = Rect::new(right.left, right.top + half + gap, right.width(), half);
+    for (window, lines) in [(main, &[0.55, 1.0, 0.92, 1.0, 0.4][..]), (below, &[0.6, 1.0, 0.8][..])] {
+        plate(b, window, 9.0, u);
+        writing(b, Rect::new(window.left + 14.0 * u, window.top + 18.0 * u, window.width() - 28.0 * u, 0.0), lines, u);
+    }
+    let picture = Rect::new(main.left + 14.0 * u, main.top + 88.0 * u, main.width() - 28.0 * u, main.height() - 102.0 * u);
+    page(app, b, picture, 2);
+    plate(b, above, 9.0, u);
+    page(app, b, above.inflate(-9.0 * u), 3);
+    b.stroke(main.inflate(1.5 * u), 10.0 * u, 1.5 * u, INK);
+}
+
+/// Words that appear where somebody types, and the pill that listens.
+fn words_picture(app: &App, b: &mut B, r: Rect) {
+    super::specimens::backdrop(app, b, r);
+    let u = r.width() / 330.0;
+    let note = Rect::new(r.left + (r.width() - 244.0 * u) / 2.0, r.top + 24.0 * u, 244.0 * u, 104.0 * u);
+    plate(b, note, 11.0, u);
+    for (i, line) in ["Let's meet at the harbour at six,", "and bring the photos from"].into_iter().enumerate() {
+        label(b, Rect::new(note.left + 18.0 * u, note.top + (20.0 + i as f32 * 24.0) * u, note.width() - 36.0 * u, 22.0 * u), line, 13.0, INK, Align::Start, u);
+    }
+    let written = b.measure("and bring the photos from", &super::controls::font(b, 13.0 * u / b.s, 500)).0;
+    b.fill(Rect::new(note.left + 21.0 * u + written, note.top + 47.0 * u, 1.5 * u, 17.0 * u), 0.0, INK);
+    let pill = Rect::new(r.left + (r.width() - 128.0 * u) / 2.0, r.bottom - 58.0 * u, 128.0 * u, 36.0 * u);
+    plate(b, pill, 18.0, u);
+    b.fill(Rect::new(pill.left + 14.0 * u, pill.top + 14.0 * u, 8.0 * u, 8.0 * u), 4.0 * u, Rgba::new(1.0, 0.35, 0.32, 1.0));
+    for (i, tall) in [6.0, 12.0, 20.0, 14.0, 22.0, 10.0, 17.0, 24.0, 13.0, 8.0, 15.0, 6.0].into_iter().enumerate() {
+        let bar = Rect::new(pill.left + (34.0 + i as f32 * 7.0) * u, pill.top + (18.0 - tall / 2.0) * u, 3.0 * u, tall * u);
+        b.fill(bar, 1.5 * u, INK);
     }
 }
 
-/// What our test PC had in use after signing in, in MB (docs/no-explorer.md).
-const MEMORY: [(&str, f32); 3] = [
-    ("Windows alone", 2570.0),
-    ("Glaze, without Explorer", 2240.0),
-    ("And with the safe choices for Windows\u{2019} own apps", 1920.0),
-];
-
-fn memory(b: &mut B, c: &mut Col) {
-    c.y += b.px(4.0);
-    for (i, (name, megabytes)) in MEMORY.into_iter().enumerate() {
-        let line = Rect::new(c.x, c.y, c.w, height(b, 20.0));
-        text(b, line, name, 13.0, 500, b.p.ink1, Align::Start);
-        text(b, line, &format!("{:.1} GB", megabytes / 1000.0), 13.0, 500, b.p.ink1, Align::End);
-        let track = Rect::new(c.x, line.bottom + b.px(4.0), c.w, b.px(6.0));
-        b.fill(track, b.px(3.0), b.p.fill);
-        let part = Rect::new(c.x, track.top, c.w * megabytes / MEMORY[0].1, track.height());
-        b.fill(part, b.px(3.0), if i == 0 { b.p.ink3 } else { b.p.ink1 });
-        c.y = track.bottom + b.px(12.0);
+/// The top bar with its pill, and the day under it.
+fn day_picture(app: &App, b: &mut B, r: Rect) {
+    super::specimens::backdrop(app, b, r);
+    let u = r.width() / 330.0;
+    b.fill(Rect::new(r.left, r.top, r.width(), 24.0 * u), 0.0, PLATE);
+    let pill = Rect::new(r.left + (r.width() - 116.0 * u) / 2.0, r.top + 4.0 * u, 116.0 * u, 16.0 * u);
+    b.fill(pill, 8.0 * u, Rgba::new(1.0, 1.0, 1.0, 0.16));
+    b.icon(Rect::new(pill.left + 6.0 * u, pill.top, 12.0 * u, pill.height()), glyph::CALENDAR, 9.0 * u / b.s, INK);
+    label(b, Rect::new(pill.left + 22.0 * u, pill.top, 88.0 * u, pill.height()), "Standup in 10 min", 9.0, INK, Align::Start, u);
+    let panel = Rect::new(r.left + (r.width() - 196.0 * u) / 2.0, r.top + 32.0 * u, 196.0 * u, r.height() - 44.0 * u);
+    plate(b, panel, 13.0, u);
+    let row = |line: f32, tall: f32| Rect::new(panel.left + 14.0 * u, panel.top + line * u, panel.width() - 28.0 * u, tall * u);
+    label(b, row(9.0, 16.0), "Friday", 12.0, INK, Align::Start, u);
+    label(b, row(9.0, 16.0), "09:50", 12.0, INK, Align::End, u);
+    for (i, (what, when)) in [("Standup", "10:00"), ("Dentist", "15:30")].into_iter().enumerate() {
+        let r = row(32.0 + i as f32 * 19.0, 17.0);
+        b.fill(Rect::new(r.left, r.top + 3.0 * u, 2.5 * u, 11.0 * u), 1.0 * u, INK);
+        label(b, Rect::new(r.left + 9.0 * u, r.top, r.width(), r.height()), what, 10.5, INK, Align::Start, u);
+        label(b, r, when, 9.5, DIM, Align::End, u);
     }
+    for (i, (what, done)) in [("Water the plants", false), ("Buy milk", true)].into_iter().enumerate() {
+        let r = row(76.0 + i as f32 * 19.0, 17.0);
+        let ring = Rect::new(r.left, r.top + 3.5 * u, 10.0 * u, 10.0 * u);
+        if done { b.fill(ring, 5.0 * u, DIM) } else { b.stroke(ring, 5.0 * u, u, DIM) }
+        label(b, Rect::new(r.left + 17.0 * u, r.top, r.width() - 17.0 * u, r.height()), what, 10.5, if done { DIM } else { INK }, Align::Start, u);
+    }
+    let field = row(121.0, 20.0);
+    b.stroke(field, 10.0 * u, u, EDGE);
+    label(b, Rect::new(field.left + 9.0 * u, field.top, field.width(), field.height()), "Add a plan, a to-do or a timer", 9.5, DIM, Align::Start, u);
 }
 
 #[cfg(test)]
@@ -329,7 +323,7 @@ mod tests {
             assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: s, .. }) if s == step));
         }
         app.run(Action::Panel(super::super::Command::FirstRunBack));
-        assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: WALLPAPERS, .. })));
+        assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: WORDS, .. })));
         app.run(Action::FirstRunNext);
         app.run(Action::FirstRunNext);
         assert!(app.overlay.is_none() && !due(&app.docs));

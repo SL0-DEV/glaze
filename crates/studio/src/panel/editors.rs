@@ -9,7 +9,7 @@ pub use bars::{
 };
 pub use connections::{
     connected,
-    connect, connection_module, disconnect, hide_connection_widget, summary as connections_summary,
+    connect, connection_module, disconnect, hide_connection_widget, module_shown, summary as connections_summary,
 };
 mod look;
 mod settings;
@@ -17,7 +17,7 @@ pub(crate) mod snippets;
 pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
-pub use settings::{dictation, forget, frame_cap, replace_all, replace_from_the_start, replace_switch, replaces_all, windows_apps_row};
+pub use settings::{dictation, forget, frame_cap, replace_all, replace_from_the_start, replace_switch, replaces_all, tiling};
 pub(crate) mod wallpapers;
 pub(crate) mod widgets;
 pub use widgets::{can_add_widget, pick_asset};

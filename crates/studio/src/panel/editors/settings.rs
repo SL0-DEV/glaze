@@ -286,8 +286,8 @@ const TILING_KEYS: [(&str, &str); 11] = [
     ("Show windows above one another as tabs", "Win T"),
 ];
 
-/// The first choice of the page. True when windows arrange themselves.
-fn tiling(app: &App, b: &mut B, c: &mut Col) -> bool {
+/// The first choice of the page, also in What's new. True when windows arrange themselves.
+pub fn tiling(app: &App, b: &mut B, c: &mut Col) -> bool {
     let s = crate::settings::Setting::get("tiling").unwrap();
     crate::ui::anchor(app, s.id, c.view, c.y);
     crate::panel::controls::section(b, c, s.label);
@@ -488,7 +488,7 @@ pub fn replace(app: &App, b: &mut B, c: &mut Col) {
 }
 
 /// The way to Glaze's own Settings, where Windows' apps show their cost and can be turned off.
-pub fn windows_apps_row(b: &mut B, c: &mut Col) {
+fn windows_apps_row(b: &mut B, c: &mut Col) {
     action_row(b, c, "Windows\u{2019} own apps", "What each one takes, and a switch to turn it off", "Look", true,
         Action::Open("glaze-settings:windows-apps".into()));
 }

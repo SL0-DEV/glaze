@@ -651,7 +651,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
                     attempt(app, move |_| {
                         // SAFETY: Windows arranges the screens itself.
                         let done = unsafe { SetDisplayConfig(None, None, SDC_APPLY | TOGETHER[to].1) };
-                        ensure!(done == 0, "Windows could not do that (it says {done}).");
+                        ensure!(done == 0, "These screens can’t do that together (Windows says {done}).");
                         Ok(())
                     });
                 }
