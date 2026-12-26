@@ -947,7 +947,7 @@ fn whatever_happens_every_window_keeps_one_place() {
     use Direction::*;
     let directions = [Left, Right, Up, Down];
     for seed in 1..=400 {
-        let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15);
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
         let share = seed % 2 == 0;
         let mut l = if share { sharing() } else { layout() };
         for _ in 0..150 {

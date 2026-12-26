@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Error, Result, ensure};
 use glaze_app::{
     glaze_ui::icons::Icon,
-    kit::AlertDialog,
+    kit::Dialog,
 };
 use glaze_bars::flyouts::{lights::Light, quick::QuickLane, toggles::night_light};
 use std::{
@@ -498,8 +498,18 @@ fn attempt(app: &mut App, apply: impl FnOnce(&Layout) -> Result<()> + Send + 'st
                 let _ = before.set(SDC_APPLY);
                 return Err(error);
             }
-            shown.send(Box::new(move |app| app.state.display.trial = Some(Trial { until: Instant::now() + TRY, keep })));
-            if kept.recv_timeout(TRY).unwrap_or(false) {
+            let until = Instant::now() + TRY;
+            shown.send(Box::new(move |app| app.state.display.trial = Some(Trial { until, keep })));
+            let keep = loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match kept.recv_timeout(left.min(Duration::from_secs(1))) {
+                    Ok(keep) => break keep,
+                    // The question shows how many seconds are left.
+                    Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => shown.send(Box::new(|_| {})),
+                    Err(_) => break false,
+                }
+            };
+            if keep {
                 Layout::read()?.set(SDC_APPLY | SDC_SAVE_TO_DATABASE)
             } else {
                 before.set(SDC_APPLY | SDC_SAVE_TO_DATABASE)
@@ -529,8 +539,8 @@ pub fn dialog(app: &App) -> Option<ui::Dialog> {
     let trial = app.state.display.trial.as_ref()?;
     let left = trial.until.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u64;
     let body = format!("It goes back by itself in {left} {}.", if left == 1 { "second" } else { "seconds" });
-    let dialog = AlertDialog::new("Keep the screen like this?", body, |app: &mut App| answer(app, false));
-    Some(dialog.confirm("Keep it", |app: &mut App| answer(app, true)).build())
+    let dialog = Dialog::new("Keep the screen like this?", body, |app: &mut App| answer(app, false));
+    Some(dialog.cancel_label("Go back").confirm("Keep it", |app: &mut App| answer(app, true)).build())
 }
 
 /// The size of a screen's picture on the desktop.

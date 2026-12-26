@@ -5,7 +5,7 @@ use crate::{
     ui,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
-use glaze_app::{Handle, glaze_ui::icons::Icon, kit::AlertDialog};
+use glaze_app::{Handle, glaze_ui::icons::Icon, kit::Dialog};
 use glaze_bars::flyouts::{
     bluetooth::{self as devices, Device, PROTOCOLS},
     controls,
@@ -238,7 +238,7 @@ pub fn dialog(app: &App) -> Option<ui::Dialog> {
     } else {
         (format!("Does {device} show {code}?"), "Pair only when both show the same.")
     };
-    let dialog = AlertDialog::new(title, body, reply(*shown_only));
+    let dialog = Dialog::new(title, body, reply(*shown_only));
     Some(dialog.confirm(if *shown_only { "Done" } else { "Yes, pair" }, reply(true)).build())
 }
 

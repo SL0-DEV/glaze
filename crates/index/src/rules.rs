@@ -19,6 +19,8 @@ const DEFAULTS: &[&str] = &[
     "**/system volume information",
     "*/windows/winsxs",
     "*/windows/installer",
+    // The tests work in this very folder.
+    #[cfg(not(test))]
     "**/appdata/local/temp",
     "**/appdata/local/**/cache*",
     "**/npm-cache",

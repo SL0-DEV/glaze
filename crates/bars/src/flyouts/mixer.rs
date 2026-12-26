@@ -73,6 +73,22 @@ pub struct MixerState {
     pub sessions: Vec<Session>,
 }
 
+/// Windows counts the times a device was plugged in somewhere new: "Speakers (3- USB Headset)".
+/// The number goes, unless two devices would then have the same name.
+fn plain_names(devices: &mut [Device]) {
+    let plain = |name: &str| {
+        let (kind, rest) = name.split_once(" (")?;
+        let (count, device) = rest.split_once("- ")?;
+        (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{kind} ({device}"))
+    };
+    let names: Vec<String> = devices.iter().map(|d| plain(&d.name).unwrap_or_else(|| d.name.clone())).collect();
+    for (i, name) in names.iter().enumerate() {
+        if names.iter().filter(|other| *other == name).count() == 1 {
+            devices[i].name.clone_from(name);
+        }
+    }
+}
+
 /// Orders the sessions as the flyout lists them: system sounds first, then playing apps, then
 /// the rest, each by name.
 pub fn order(sessions: &mut [Session]) {
@@ -306,7 +322,7 @@ impl MixerLane {
             let Ok(collection) = enumerator.EnumAudioEndpoints(side.flow(), DEVICE_STATE_ACTIVE) else {
                 return Vec::new();
             };
-            (0..collection.GetCount().unwrap_or(0))
+            let mut devices: Vec<Device> = (0..collection.GetCount().unwrap_or(0))
                 .filter_map(|i| {
                     let device = collection.Item(i).ok()?;
                     let id = device_id(&device)?;
@@ -327,7 +343,9 @@ impl MixerLane {
                         name,
                     })
                 })
-                .collect()
+                .collect();
+            plain_names(&mut devices);
+            devices
         }
     }
 
@@ -555,6 +573,21 @@ fn process_exe(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_counter_is_no_part_of_a_device_name() {
+        let named = |names: &[&str]| {
+            let mut devices: Vec<Device> =
+                names.iter().map(|name| Device { id: name.to_string(), name: name.to_string(), default: false }).collect();
+            plain_names(&mut devices);
+            devices.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            named(&["Speakers (3- USB Headset)", "Headphones (USB Headset)", "C24F390 (NVIDIA High Definition Audio)", "Line (2-in-1)", "Desk"]),
+            ["Speakers (USB Headset)", "Headphones (USB Headset)", "C24F390 (NVIDIA High Definition Audio)", "Line (2-in-1)", "Desk"]
+        );
+        assert_eq!(named(&["Speakers (USB Headset)", "Speakers (2- USB Headset)"]), ["Speakers (USB Headset)", "Speakers (2- USB Headset)"]);
+    }
 
     #[test]
     #[ignore = "requires a Windows output device"]
