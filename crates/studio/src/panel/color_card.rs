@@ -394,18 +394,29 @@ fn swatch(b: &mut B, k: glaze_ui::controls::Key, cell: Rect, rgb: [u8; 3], selec
 /// The colors of the wallpaper `edit` is about: the one whose own look it changes, else the
 /// one on the desktop.
 fn wallpaper_colors(app: &App, edit: &Edit) -> Vec<[u8; 3]> {
-    let item = colors::subject(app, edit).or_else(|| app.library.items.get(app.library.active()?));
-    let Some(item) = item else { return Vec::new() };
+    let subject = colors::subject(app, edit);
+    let shown = || app.library.active().filter(|_| app.wallpaper_enabled() || app.fixture).map(|i| &app.library.items[i]);
+    let place = match subject.or_else(shown) {
+        Some(item) => item.dir.clone(),
+        None => match super::specimens::windows_background().filter(|_| !app.wallpaper_enabled()) {
+            Some(picture) => picture,
+            None => return Vec::new(),
+        },
+    };
     let mut cache = state(app).picture.borrow_mut();
-    if let Some((dir, list)) = &*cache
-        && *dir == item.dir
+    if let Some((of, list)) = &*cache
+        && *of == place
     {
         return list.clone();
     }
     // Still decoding: the next frame asks again.
-    let Some(image) = super::specimens::wallpaper_image(app, item) else { return Vec::new() };
+    let image = match subject {
+        Some(item) => super::specimens::wallpaper_image(app, item),
+        None => super::specimens::wallpaper(app),
+    };
+    let Some(image) = image else { return Vec::new() };
     let list = picture_colors(&image, ACROSS);
-    *cache = Some((item.dir.clone(), list.clone()));
+    *cache = Some((place, list.clone()));
     list
 }
 

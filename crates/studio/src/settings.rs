@@ -947,7 +947,6 @@ pub static SETTINGS: &[Setting] = &[
         .words("transparent glass solid body plate see-through clear"),
     sw("top_hide", "Hide until pointed at", "", B, "/top/autohide", false, TOP).words("visibility auto hide autohide"),
     sw("top_reserve", "Keep windows clear of it", "Off: windows go under the bar", B, "/top/reserve", true, TOP).more("Layout").words("reserve space overlap"),
-    ch("top_align", "Position", "Where a narrower bar sits", B, "/top/align", &[(r#""start""#, "Left"), (r#""center""#, "Middle"), (r#""end""#, "Right")], r#""center""#, TOP).more("Layout"),
     sel("top_maximized", "When a window fills the screen", "", B, "/top/maximized", FILLED, "null", TOP).words("maximized full screen transparent solid blend hide"),
     ch(
         "top_edge",
@@ -1001,6 +1000,7 @@ pub static SETTINGS: &[Setting] = &[
         TOP,
     )
     .more("Layout"),
+    ch("top_align", "Position", "Where a narrower bar sits", B, "/top/align", &[(r#""start""#, "Left"), (r#""center""#, "Middle"), (r#""end""#, "Right")], r#""center""#, TOP).more("Layout"),
     sl(
         "top_margin",
         "Margin",

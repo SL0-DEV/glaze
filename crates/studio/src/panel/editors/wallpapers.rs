@@ -510,21 +510,12 @@ fn windows_card(app: &App, b: &mut B, r: Rect) {
 
 /// The picture set in Windows, or a plain mark when there is none to show.
 fn windows_picture(app: &App, b: &mut B, r: Rect) {
-    let image = (!app.fixture).then(windows_background).flatten()
+    let image = (!app.fixture).then(crate::panel::specimens::windows_background).flatten()
         .and_then(|path| app.images.borrow_mut().get(&path, (r.width() as u32, r.height() as u32)));
     match image {
         Some(image) => crate::stage::image_round(b, r, &image, 1.0, b.px(8.0)),
         None => b.icon(r, glyph::DESKTOP, 24.0, b.p.ink3),
     }
-}
-
-fn windows_background() -> Option<std::path::PathBuf> {
-    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
-    let mut path = [0u16; 260];
-    // SAFETY: `path` holds MAX_PATH characters, which is what this call writes at most.
-    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), Default::default()) }.ok()?;
-    let len = path.iter().position(|&c| c == 0)?;
-    (len > 0).then(|| String::from_utf16_lossy(&path[..len]).into())
 }
 
 fn card(app: &App, b: &mut B, r: Rect, i: usize) {

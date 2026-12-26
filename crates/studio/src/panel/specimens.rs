@@ -56,7 +56,11 @@ fn cached_image(app: &App, key: &str) -> Option<Arc<Image>> {
     state.specimens.borrow().get(key).cloned()
 }
 
+/// What is behind the desktop: Glaze's wallpaper, or the picture set in Windows without it.
 pub fn wallpaper(app: &App) -> Option<Arc<Image>> {
+    if !app.fixture && !app.wallpaper_enabled() {
+        return app.images.borrow_mut().get(&windows_background()?, wallpaper_size(app));
+    }
     let item = app
         .library
         .active()
@@ -65,12 +69,22 @@ pub fn wallpaper(app: &App) -> Option<Arc<Image>> {
 }
 
 pub fn wallpaper_image(app: &App, item: &crate::library::Wallpaper) -> Option<Arc<Image>> {
-    app.images
-        .borrow_mut()
-        .get(item.preview.as_ref().or(item.video.as_ref())?, {
-            let width = app.size.0.clamp(384, 1024);
-            (width, width * 2 / 3)
-        })
+    app.images.borrow_mut().get(item.preview.as_ref().or(item.video.as_ref())?, wallpaper_size(app))
+}
+
+fn wallpaper_size(app: &App) -> (u32, u32) {
+    let width = app.size.0.clamp(384, 1024);
+    (width, width * 2 / 3)
+}
+
+/// The file of the picture set in Windows. None for a plain color.
+pub fn windows_background() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
+    let mut path = [0u16; 260];
+    // SAFETY: `path` holds MAX_PATH characters, which is what this call writes at most.
+    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), Default::default()) }.ok()?;
+    let len = path.iter().position(|&c| c == 0)?;
+    (len > 0).then(|| String::from_utf16_lossy(&path[..len]).into())
 }
 
 pub fn wallpaper_color(app: &App) -> Option<Rgba> {

@@ -109,12 +109,12 @@ top_background	Background	Top bar	transparent glass solid body plate see-through
 dock_background	Background	Dock	transparent glass solid body plate see-through clear
 top_hide	Hide until pointed at	Top bar	visibility auto hide autohide
 top_reserve	Keep windows clear of it	Top bar	reserve space overlap
-top_align	Position	Top bar	
 top_maximized	When a window fills the screen	Top bar	maximized full screen transparent solid blend hide
 top_edge	Edge	Top bar	
 top_height	Height	Top bar	
 top_shape	Shape	Top bar	
 top_width	Bar width	Top bar	
+top_align	Position	Top bar	
 top_margin	Margin	Top bar	
 top_padding	Padding	Top bar	
 top_spacing	Spacing	Top bar	
