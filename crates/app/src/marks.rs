@@ -16,6 +16,24 @@ pub const COLOURS: [(&str, Rgba); 7] = [
 ];
 pub const WIDTHS: [(&str, f32); 3] = [("Thin", 0.6), ("Medium", 1.0), ("Thick", 1.8)];
 
+/// How wide a text mark's words are, in its text size: a mark is placed and picked up where
+/// nothing can measure text. A little generous, by the semibold letters of [`VARIABLE`].
+fn text_width(text: &str) -> f32 {
+    text.chars()
+        .map(|c| match c {
+            'i' | 'j' | 'l' | 'I' | '!' | ' ' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.28,
+            'f' | 't' | 'r' | 'J' | '1' | '(' | ')' | '[' | ']' | '-' | '/' | '\\' | '*' | '_' | '"' => 0.41,
+            's' | 'z' | 'c' | 'x' | 'v' | 'L' | '?' => 0.50,
+            'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.92,
+            // Arabic letters join.
+            '\u{600}'..='\u{6ff}' => 0.45,
+            'A'..='Z' | '&' | '+' | '=' | '<' | '>' | '#' => 0.70,
+            '\u{2e80}'.. => 1.05,
+            _ => 0.59,
+        })
+        .sum()
+}
+
 /// A medium line on a picture of this size: it looks the same on a phone photo and on a small
 /// screenshot.
 pub fn line_width((w, h): (f32, f32)) -> f32 {
@@ -196,7 +214,7 @@ impl Mark {
                 Rect::new(
                     at.x,
                     at.y,
-                    size * (0.56 * text.chars().count() as f32 + 0.8),
+                    size * (text_width(text) + 0.56),
                     size * 1.6,
                 )
             }
@@ -256,7 +274,7 @@ impl Mark {
                 let at = to(*at);
                 let mut style = TextStyle::new(VARIABLE, size);
                 style.weight = 600;
-                let wide = size * (0.62 * text.chars().count() as f32 + 1.0);
+                let wide = size * (text_width(text) + 0.56);
                 let edge = if luma(color) > 0.5 { 0.0 } else { 1.0 };
                 ops.push(Op::Fill {
                     rect: Rect::new(at.x - size * 0.28, at.y, wide, size * 1.5),
@@ -264,7 +282,8 @@ impl Mark {
                     radius: size * 0.25,
                 });
                 ops.push(Op::Text {
-                    rect: Rect::new(at.x, at.y, wide, size * 1.5),
+                    // Never cut, should the font's letters be wider than thought.
+                    rect: Rect::new(at.x, at.y, wide * 1.5 + size, size * 1.5),
                     text: text.clone(),
                     style,
                     color,
@@ -410,6 +429,18 @@ pub fn drag(start: Rect, (gx, gy): Grip, (dx, dy): (f32, f32), ratio: Option<f32
 }
 
 #[cfg(test)]
+#[test]
+fn a_text_mark_is_as_wide_as_its_words() {
+    let mut ui = Ui::new().unwrap();
+    let mut style = TextStyle::new(VARIABLE, 100.0);
+    style.weight = 600;
+    for words in ["Hello", "illicit fill", "WWW MMM", "Click here first, then Save", "2026-12-26 (07:48)", "مرحبا بالعالم", "日本語"] {
+        let real = ui.text.measure(words, &style).0 / 100.0;
+        let thought = text_width(words);
+        assert!(thought > real * 0.98 && thought < real * 1.3 + 0.1, "{words}: {thought} for {real}");
+    }
+}
+
 #[test]
 fn shift_keeps_lines_and_boxes_even() {
     let (from, to) = (Point::new(10.0, 10.0), Point::new(110.0, 14.0));

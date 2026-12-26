@@ -116,6 +116,9 @@ unsafe extern "system" fn hook(
     } else {
         let mods = host::modifiers();
         let here = editor(hwnd.0 as isize);
+        if msg == WM_SETFOCUS {
+            post(Message::Writing);
+        }
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
             if let Some(action) = shortcut(w.0 as u16, mods) {
                 post(Message::Action(action));

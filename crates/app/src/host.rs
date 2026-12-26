@@ -101,6 +101,7 @@ pub struct Window {
     headless: bool,
     placed: Option<(i32, i32, i32, i32)>,
     focus: Option<String>,
+    blur: bool,
     reveal: Option<String>,
     requests: Vec<Request>,
 }
@@ -162,6 +163,10 @@ impl Window {
     /// Focus a keyed control on the next frame, e.g. when a global shortcut opens search.
     pub fn focus(&mut self, key: impl Into<String>) {
         self.focus = Some(key.into());
+    }
+    /// The keys went to a window of the app's own over the view: nothing in the view has them.
+    pub fn blur(&mut self) {
+        self.blur = true;
     }
     /// Scroll a keyed element into sight on the next frame, e.g. a tab chosen by its shortcut.
     pub fn reveal(&mut self, key: impl Into<String>) {
@@ -501,6 +506,9 @@ fn sync_scroll<M: Model>(rt: &mut Runtime<M>) {
 }
 
 fn apply_focus<M: Model>(rt: &mut Runtime<M>) {
+    if rt.touch(|model| std::mem::take(&mut model.window().blur)) {
+        rt.blur();
+    }
     if let Some(key) = rt.touch(|model| model.window().focus.take()) {
         rt.focus(&key);
     }

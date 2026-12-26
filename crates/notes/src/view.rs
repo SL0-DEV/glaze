@@ -19,7 +19,7 @@ use glaze_app::{
     },
     icons,
     kit::{Menu, MenuItem, Segmented, Tab, TabStrip},
-    parts::{self, TitleBar, count},
+    parts::{self, TitleBar, count, counted},
 };
 use glaze_writing::Page as _;
 use std::{
@@ -616,12 +616,14 @@ fn panel(m: &App, p: Panel) -> View {
             panel.child(bar.child(number).child(button("Go", "go", |m| m.find(Task::Line)).fill(token::WELL)).child(close))
         }
         Panel::Find | Panel::Replace => {
+            // The fields come first and in one column, so that Tab goes from one to the other.
             let query = field("query", "Find", &m.search.query, |m, s| {
                 m.search.query = s.into();
-                m.look();
-            });
-            let mut find = bar.child(query.on_submit(|m, _| m.find(Task::Next)).grow(0.0).w(wide));
-            find = find.children(hits(m).map(quiet));
+                m.look(true);
+            })
+            .select_all_on_focus();
+            let mut find = line().w_full().h(40.0);
+            find = find.child(line().pad_x(6.0).min_w(if compact { 0.0 } else { 76.0 }).children(hits(m).map(quiet)));
             if !matches!(m.tab().show, Show::Grid(_)) {
                 find = find
                     .child(parts::tool(Icon::ChevronUp, "Previous match (Shift+F3)", |m: &mut App| m.find(Task::Previous)))
@@ -630,6 +632,10 @@ fn panel(m: &App, p: Panel) -> View {
             let mut extra = None;
             if m.tab().writing() {
                 let option = |label: &str, tip: &'static str, on: bool, press: fn(&mut App)| {
+                    let press = move |m: &mut App| {
+                        press(m);
+                        m.look(true);
+                    };
                     parts::chosen(button(label, tip, press).label(tip).tooltip(tip), on)
                 };
                 let mut options = line()
@@ -645,22 +651,22 @@ fn panel(m: &App, p: Panel) -> View {
                     find = find.child(options);
                 }
             }
-            let mut panel = panel.child(find.child(row().grow(1.0)).child(close)).children(extra);
+            let mut fields = col().w(wide).child(line().w_full().h(40.0).child(query.on_submit(|m, _| m.find(Task::Next))));
+            let mut buttons = col().w(0.0).grow(1.0).child(find.child(row().grow(1.0)).child(close));
             if p == Panel::Replace {
                 let with = field("replace", "Replace with", &m.search.replacement, |m, s| m.search.replacement = s.into())
                     .on_submit(|m, _| m.find(Task::Replace));
-                panel = panel.child(
+                fields = fields.child(line().w_full().h(38.0).align(Align::Start).child(with));
+                buttons = buttons.child(
                     line()
-                        .w_full()
-                        .pad_x(12.0)
+                        .h(30.0)
+                        .pad_x(4.0)
                         .gap(8.0)
-                        .child(with.grow(0.0).w(wide))
                         .child(button("Replace", "replace-one", |m| m.find(Task::Replace)).fill(token::WELL))
                         .child(button("Replace all", "replace-all", |m| m.find(Task::All)).fill(token::WELL)),
                 );
-                panel = panel.child(el::el().h(8.0));
             }
-            panel
+            panel.child(row().w_full().pad_x(10.0).gap(4.0).child(fields).child(buttons)).children(extra)
         }
     }
 }
@@ -684,6 +690,10 @@ fn hits(m: &App) -> Option<String> {
         Show::Pdf(p) => {
             let p = p.borrow();
             (p.find.at, p.find.hits.len(), p.progress().is_some())
+        }
+        Show::Text => {
+            let now = m.matched.as_ref().filter(|(id, version, _)| (*id, *version) == (m.tab().id, m.tab().version));
+            return now.map(|(.., said)| said.clone());
         }
         _ => return None,
     };
@@ -856,9 +866,9 @@ fn status(m: &App) -> View {
             said = if selected > 0 {
                 format!("{} selected of {}", count(selected), count(chars))
             } else if narrow || t.notepad() {
-                format!("{} characters", count(chars))
+                counted(chars, "character", "characters")
             } else {
-                format!("{} words    {} characters", count(words), count(chars))
+                format!("{}    {}", counted(words, "word", "words"), counted(chars, "character", "characters"))
             };
             bar.child(small(&place, "position", "Go to line", |m| m.action(Line)))
         }
@@ -868,7 +878,7 @@ fn status(m: &App) -> View {
                     minutes @ ..90 => format!("{minutes} min"),
                     minutes => format!("{} hours", count((minutes + 30) / 60)),
                 };
-                said = format!("{} words    {time} to read", count(words));
+                said = format!("{}    {time} to read", counted(words, "word", "words"));
             }
             bar
         }

@@ -172,11 +172,11 @@ impl Grid {
             return format!("Sum {}    Average {}    {} numbers", short(sum), short(sum / numbers.len() as f64), numbers.len());
         }
         let total = sheet.len() - usize::from(self.head);
-        let rows = if self.shown.len() == total { format!("{total} rows") } else { format!("{} of {total} rows", self.shown.len()) };
+        let rows = if self.shown.len() == total { glaze_app::parts::counted(total, "row", "rows") } else { format!("{} of {total} rows", self.shown.len()) };
         if sheet.columns > COLUMNS {
             format!("{rows}    {COLUMNS} of {} columns", sheet.columns)
         } else {
-            format!("{rows}    {} columns", sheet.columns)
+            format!("{rows}    {}", glaze_app::parts::counted(sheet.columns, "column", "columns"))
         }
     }
     fn column_at(&self, x: f32) -> usize {

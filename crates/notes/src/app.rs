@@ -152,6 +152,8 @@ pub enum Message {
     PagePoint(u64, f32, f32),
     Caret,
     Focus,
+    /// The text has the keys now, by a click in it.
+    Writing,
     Action(Action),
     /// Something to tell the person.
     Say(String),
@@ -167,7 +169,8 @@ pub enum Message {
     /// What a text reads as now.
     Ready(u64, u64, Result<Content>),
     Count(u64, u64, (usize, usize)),
-    Found(u64, u64, Result<Match>),
+    /// A search in a version of a tab's text: what was looked for, and how it went.
+    Found(u64, u64, Search, Task, Result<Match>),
     Closed(Result<()>),
     Picture(u64, String, Option<Arc<Image>>),
     PdfPage(u64, usize, pdf::Shape, Arc<Image>),
@@ -359,6 +362,10 @@ pub struct App {
     pub panel: Option<Panel>,
     pub menu: Option<OpenMenu>,
     pub search: Search,
+    /// What a search said of a version of a tab's text: which match of how many.
+    pub matched: Option<(u64, u64, String)>,
+    /// A replacement is on its way; the match after it is looked for next.
+    look_on: bool,
     pub settings: Settings,
     pub dark_pages: bool,
     /// Whether the sidebar shows, and in it the headings of what is read instead of the notes.
@@ -426,6 +433,8 @@ impl App {
             panel: None,
             menu: None,
             search: Search::default(),
+            matched: None,
+            look_on: false,
             dark_pages: settings.dark_pages,
             // A file opened from somewhere else has the window to itself.
             side: settings.side && blank && !plain,
@@ -501,6 +510,10 @@ impl App {
             return;
         }
         self.count(self.active);
+        let searching = matches!(self.panel, Some(Panel::Find | Panel::Replace));
+        if searching && self.tab().writing() && self.matched.as_ref().is_none_or(|m| m.1 != self.tab().version) {
+            self.look(false);
+        }
         self.spell(None);
         self.keep(self.active, false);
         self.name();
@@ -873,10 +886,16 @@ impl App {
         }
         self.open(files);
     }
-    /// The words searched for changed.
-    pub fn look(&mut self) {
+    /// The words searched for changed: by `typing`, or by opening the search with some in it,
+    /// which leaves the caret where it is.
+    pub fn look(&mut self, typing: bool) {
+        self.matched = None;
         let query = self.search.query.clone();
+        let line = matches!(self.panel, Some(Panel::Line));
         match &mut self.current().show {
+            Show::Text if !query.is_empty() && !line => {
+                self.search_text(if typing { Task::Look } else { Task::Count })
+            }
             Show::Page(p) => {
                 p.search(&query);
                 if let Some(first) = p.hits.first() {
@@ -918,6 +937,9 @@ impl App {
             }
             _ => return,
         }
+        self.search_text(task);
+    }
+    fn search_text(&mut self, task: Task) {
         if let Err(e) = self.current().sync() {
             self.notice = e.to_string();
             return;
@@ -928,11 +950,8 @@ impl App {
         let offset = t.section.offset;
         let query = self.search.clone();
         self.handle.spawn("note-find", move |h| {
-            h.send(Message::Found(
-                id,
-                v,
-                query.run(&s, (offset + range.cpMin, offset + range.cpMax), task),
-            ))
+            let result = query.run(&s, (offset + range.cpMin, offset + range.cpMax), task);
+            h.send(Message::Found(id, v, query, task, result))
         });
     }
     pub fn compare(&mut self) {
@@ -1341,7 +1360,7 @@ impl App {
                         self.search.query = chosen;
                     }
                 }
-                self.look();
+                self.look(false);
                 self.window.focus("query");
             }
             Again => self.find(Task::Next),
@@ -1563,6 +1582,7 @@ impl App {
                     self.focus()
                 }
             }
+            Message::Writing => self.window.blur(),
             Message::Action(a) => self.action(a),
             Message::Open(paths) => self.open(paths),
             Message::Loaded(docs) => {
@@ -1593,6 +1613,9 @@ impl App {
                     .find(|t| t.edit.as_ref().is_some_and(|e| e.hwnd.0 as isize == hwnd))
                 {
                     t.changed();
+                    if std::mem::take(&mut self.look_on) {
+                        self.look(true);
+                    }
                 }
             }
             Message::SaveTo(id, path, close) => {
@@ -1738,7 +1761,7 @@ impl App {
                         e.hide();
                     }
                     if self.panel.is_some() {
-                        self.look();
+                        self.look(false);
                     } else if wrote && i == self.active {
                         self.focus()
                     }
@@ -1751,9 +1774,28 @@ impl App {
                     self.tabs[i].count = count
                 }
             }
-            Message::Found(id, v, result) => {
-                if self.tab().id == id && self.tab().version == v {
+            Message::Found(id, v, search, task, result) => {
+                // Typing went on: the answer to the last letter is still to come.
+                let late = matches!(task, Task::Look | Task::Count) && search != self.search;
+                if self.tab().id == id && self.tab().version == v && !late {
+                    // Beside the field, while it is there to say it.
+                    if matches!(self.panel, Some(Panel::Find | Panel::Replace)) {
+                        let said = match &result {
+                            Ok(hit) if task == Task::Count => format!("{} found", glaze_app::parts::count(hit.place.1)),
+                            Ok(hit) => format!("{} of {}", hit.place.0, glaze_app::parts::count(hit.place.1)),
+                            Err(e) if e.to_string() == "No matches." => "Not found".into(),
+                            Err(e) => e.to_string().trim_end_matches('.').to_owned(),
+                        };
+                        self.matched = Some((id, v, said));
+                        if result.is_err() {
+                            return Ok(());
+                        }
+                    }
                     let hit = result?;
+                    if task == Task::Count {
+                        return Ok(());
+                    }
+                    self.look_on = matches!(task, Task::Replace | Task::All);
                     let t = self.tab();
                     if !t.section.whole(&t.doc.text) {
                         if hit.end == -1 {

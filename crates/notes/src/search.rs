@@ -10,7 +10,7 @@ pub enum Panel {
     Close,
     Disk,
 }
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Search {
     pub query: String,
     pub replacement: String,
@@ -22,6 +22,10 @@ pub struct Search {
 pub enum Task {
     Next,
     Previous,
+    /// While typing: the match at the selection still, else the next one.
+    Look,
+    /// Only how many there are.
+    Count,
     Replace,
     All,
     Line,
@@ -31,6 +35,8 @@ pub struct Match {
     pub start: i32,
     pub end: i32,
     pub insert: Option<String>,
+    /// Which match it is, from 1, and how many there are.
+    pub place: (usize, usize),
 }
 impl Search {
     pub fn run(&self, s: &str, selection: (i32, i32), task: Task) -> Result<Match> {
@@ -56,6 +62,7 @@ impl Search {
                 start,
                 end: start,
                 insert: None,
+                place: (0, 0),
             });
         }
         ensure!(!self.query.is_empty(), "Enter text to find.");
@@ -84,6 +91,7 @@ impl Search {
                 start: 0,
                 end: -1,
                 insert: Some(insert.into_owned()),
+                place: (0, 0),
             });
         }
         let byte = |index: i32| {
@@ -108,7 +116,7 @@ impl Search {
         } else {
             re.find_at(
                 s,
-                byte(if task == Task::Replace {
+                byte(if matches!(task, Task::Replace | Task::Look | Task::Count) {
                     selection.0
                 } else {
                     selection.1
@@ -117,6 +125,13 @@ impl Search {
             .or_else(|| re.find(s))
         }
         .context("No matches.")?;
+        let (mut at, mut all) = (0, 0);
+        for found in re.find_iter(s) {
+            all += 1;
+            if found.start() == hit.start() {
+                at = all;
+            }
+        }
         let start = s[..hit.start()].encode_utf16().count() as i32;
         let end = start + hit.as_str().encode_utf16().count() as i32;
         let insert = if task == Task::Replace {
@@ -132,9 +147,22 @@ impl Search {
         } else {
             None
         };
-        Ok(Match { start, end, insert })
+        Ok(Match { start, end, insert, place: (at, all) })
     }
 }
+#[test]
+fn typing_keeps_the_match_and_counts_them() {
+    let text = "one, two, one, One";
+    let run = |query: &str, from, task| Search { query: query.into(), ..Default::default() }.run(text, from, task);
+    let look = run("on", (0, 2), Task::Look).unwrap();
+    assert_eq!((look.start, look.place), (0, (1, 3)));
+    let look = run("one", (look.start, look.end), Task::Look).unwrap();
+    assert_eq!((look.start, look.end, look.place), (0, 3, (1, 3)));
+    let next = run("one", (look.start, look.end), Task::Next).unwrap();
+    assert_eq!((next.start, next.place), (10, (2, 3)));
+    assert!(run("three", (0, 0), Task::Look).is_err());
+}
+
 #[test]
 fn unicode_search_offsets() {
     let q = Search {

@@ -207,6 +207,11 @@ pub fn rule<M>() -> El<M> {
     el::el().w(1.0).h(16.0).fill(token::SEPARATOR)
 }
 
+/// A number of things, by their names for one and for several: "1 word", "12,045 words".
+pub fn counted(n: usize, one: &str, several: &str) -> String {
+    format!("{} {}", count(n), if n == 1 { one } else { several })
+}
+
 /// A number with its thousands apart: 12045 as 12,045.
 pub fn count(n: usize) -> String {
     let digits = n.to_string();

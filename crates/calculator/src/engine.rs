@@ -415,7 +415,8 @@ pub fn date(s: &str) -> Result<String> {
     let value = tokens.next().unwrap_or("");
     ensure!(tokens.next().is_none(), "Check the dates");
     if op == "to" {
-        return Ok(format!("{} days", (read(value)? - start).num_days().abs()));
+        let days = (read(value)? - start).num_days().abs();
+        return Ok(format!("{days} day{}", if days == 1 { "" } else { "s" }));
     }
     let days = Days::new(value.parse().context("Enter a number of days")?);
     Ok(match op {
