@@ -3,6 +3,7 @@
 //! goes through the same guards as the Storage page, and nothing is ever deleted for good.
 use crate::{
     recycle::{self, Receipt, Work},
+    search::Notice,
     shell::Apartment,
     storage::{self, Mode, Update, data},
     trash,
@@ -75,6 +76,8 @@ struct Find {
 fn forty() -> usize {
     40
 }
+/// How long one `text:` search reads new pictures and PDFs before it answers.
+const READING: Duration = Duration::from_secs(20);
 
 fn find(Find { words, limit, folder }: &Find) -> Result<Answer> {
     if let Some(phrase) = words.strip_prefix("text:") {
@@ -84,13 +87,25 @@ fn find(Find { words, limit, folder }: &Find) -> Result<Answer> {
         ensure!(!phrase.is_empty(), "Enter text to look for.");
         let mut rows = Vec::new();
         let limit = (*limit).clamp(1, 200);
-        let skipped = crate::search::contents(folder, phrase, &|| false, |entry, _| {
+        // Pictures and PDFs take a while each. What was read is kept, so asking again goes on.
+        let (mut reading, mut unread) = (None, 0);
+        let skipped = crate::search::contents(folder, phrase, &|| false, |entry, notice| {
             if let Some(e) = entry { rows.push(json!({"path":e.path})); }
-            rows.len() <= limit
+            let mut late = false;
+            if let Notice::Reading(done, all) = notice {
+                unread = all - done;
+                late = reading.get_or_insert_with(Instant::now).elapsed() > READING;
+            }
+            rows.len() <= limit && !late
         });
         let more = rows.len() > limit;
         rows.truncate(limit);
-        return Ok(json!({"found":rows, "more":more, "skipped":skipped}).into());
+        let mut value = json!({"found":rows, "more":more, "skipped":skipped});
+        if unread > 0 && !more {
+            value["unread"] = json!(unread);
+            value["note"] = json!("These pictures and PDFs were not read yet. Ask again to go on.");
+        }
+        return Ok(value.into());
     }
     let request = Request::Search { query: words.clone(), limit: (*limit).clamp(1, 100) };
     let found = pipe::request(&request, 3000)

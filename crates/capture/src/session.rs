@@ -304,6 +304,7 @@ impl Capture {
             with_pointer: self.with_pointer,
             displays: displays.len(),
             recording: self.config.recording,
+            markup: self.config.markup && !(self.record || self.scroll || self.text || self.color),
             ..Default::default()
         };
         let session = Rc::new(RefCell::new(session));
@@ -497,9 +498,13 @@ impl Capture {
                 Ok(count.frame()?.into_iter().chain([next]).min())
             }
             Stage::Picking(panes, session, displays) => {
-                let before = session.borrow().here;
+                let (before, sketching) = (session.borrow().here, session.borrow().sketching);
                 let wakes = panes.iter_mut().map(Overlay::frame).collect::<Result<Vec<_>>>()?;
                 let here = session.borrow().here;
+                if let Some(at) = session.borrow().sketching.filter(|_| sketching.is_none()) {
+                    // Words are typed into it, wherever the pointer was when this began.
+                    panes[at].focus();
+                }
                 if before != here {
                     panes[before].update(Picker::left);
                     panes[here].update(|_| {});
@@ -513,7 +518,13 @@ impl Capture {
                 self.record = session.borrow().record;
                 self.scroll = session.borrow().scroll;
                 let recording = session.borrow().recording;
-                remember(&mut self.config, recording);
+                let marks = std::mem::take(&mut session.borrow_mut().marks);
+                // Taking text or a video once says nothing about the next capture.
+                let markup = match self.record || self.scroll || self.text || self.color {
+                    true => self.config.markup,
+                    false => session.borrow().markup,
+                };
+                remember(&mut self.config, recording, markup);
                 if (self.record || self.scroll)
                     && let Choice::Area(index, area) = choice
                 {
@@ -628,6 +639,12 @@ impl Capture {
                                 area.width() as u32,
                                 area.height() as u32,
                             ))
+                        };
+                        let image = if marks.is_empty() {
+                            image
+                        } else {
+                            let size = (image.width as f32, image.height as f32);
+                            Arc::new(glaze_app::marks::drawn(image, size, &marks)?)
                         };
                         self.keep(image, display.at)?;
                     }
@@ -990,18 +1007,18 @@ fn copy_text(image: &Image, owner: HWND) -> Result<Vec<glaze_app::ocr::Word>> {
 }
 
 /// Keeps what the switches beside a new recording were left at, for the next one.
-fn remember(config: &mut CaptureConfig, recording: RecordingConfig) {
-    if config.recording == recording {
+fn remember(config: &mut CaptureConfig, recording: RecordingConfig, markup: bool) {
+    if (config.recording, config.markup) == (recording, markup) {
         return;
     }
-    config.recording = recording;
+    (config.recording, config.markup) = (recording, markup);
     // Right here: after a cancel the process is over in a moment.
     let kept = Config::load().and_then(|mut config| {
-        config.capture.recording = recording;
+        (config.capture.recording, config.capture.markup) = (recording, markup);
         config.save()
     });
     if let Err(error) = kept {
-        log::warn!("keeping the recording options: {error:#}");
+        log::warn!("keeping the choices: {error:#}");
     }
 }
 

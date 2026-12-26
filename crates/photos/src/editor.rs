@@ -1,7 +1,7 @@
 //! The editor: crop and turn, light, and drawing on a picture. It also marks up screenshots.
 use crate::{
     app::{Message, Photos},
-    edit::{self, Changes, Grip, Light, Mark, Paper, Shape},
+    edit::{self, Changes, Light},
 };
 use glaze_app::{
     Handle, Window,
@@ -15,6 +15,7 @@ use glaze_app::{
     },
     icons,
     kit::{Button, ButtonKind, Dialog, Segmented, Slider},
+    marks::{self, COLOURS, Grip, Mark, Paper, Shape, WIDTHS},
     parts::{self, TITLE, TitleBar},
     picture,
 };
@@ -32,17 +33,6 @@ const RATIOS: [(&str, Option<f32>); 6] = [
     ("16 : 9", Some(16.0 / 9.0)),
     ("9 : 16", Some(9.0 / 16.0)),
 ];
-const COLOURS: [(&str, Rgba); 7] = [
-    ("Red", Rgba::new(0.93, 0.22, 0.21, 1.0)),
-    ("Orange", Rgba::new(0.98, 0.55, 0.12, 1.0)),
-    ("Yellow", Rgba::new(0.98, 0.80, 0.18, 1.0)),
-    ("Green", Rgba::new(0.20, 0.72, 0.38, 1.0)),
-    ("Blue", Rgba::new(0.18, 0.50, 0.96, 1.0)),
-    ("Black", Rgba::new(0.07, 0.07, 0.08, 1.0)),
-    ("White", Rgba::new(1.0, 1.0, 1.0, 1.0)),
-];
-const WIDTHS: [(&str, f32); 3] = [("Thin", 0.6), ("Medium", 1.0), ("Thick", 1.8)];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Crop,
@@ -304,12 +294,10 @@ impl Editor {
         }
     }
     fn mark(&self, shape: Shape) -> Mark {
-        // Lines look the same on a phone photo and on a small screenshot.
-        let base = (self.changes.size.0.max(self.changes.size.1) / 320.0).max(2.5);
         Mark {
             shape,
             colour: COLOURS[self.colour].1,
-            width: base * WIDTHS[self.width].1,
+            width: marks::line_width(self.changes.size) * WIDTHS[self.width].1,
         }
     }
     /// Makes the finished picture on a worker.
@@ -933,7 +921,7 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         k: k * s,
     };
     let mut ops = Vec::new();
-    for mark in editor.changes.ordered_marks() {
+    for mark in marks::ordered(&editor.changes.marks) {
         mark.draw(&mut ops, &paper);
     }
     if editor.mode == Mode::Draw {
@@ -1138,7 +1126,7 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
     match (e.phase, editor.mode) {
         (PointerPhase::Hover, _) | (_, Mode::Light) => false,
         (PointerPhase::Down, Mode::Crop) => {
-            let Some(grip) = edit::grip(editor.changes.crop, at, REACH / k) else {
+            let Some(grip) = marks::grip(editor.changes.crop, at, REACH / k) else {
                 return false;
             };
             editor.step();
@@ -1158,11 +1146,11 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
                     let travel = e.travel();
                     let ratio = editor.ratio_value();
                     editor.changes.crop =
-                        edit::drag(start, grip, (travel.x / k, travel.y / k), ratio, editor.changes.size);
+                        marks::drag(start, grip, (travel.x / k, travel.y / k), ratio, editor.changes.size);
                 }
                 Some(Held::Drawing) => {
                     if let Some(mark) = editor.changes.marks.last_mut() {
-                        mark.shape.extend(at);
+                        mark.shape.extend(at, e.mods.shift);
                     }
                 }
                 Some(Held::Moving(index)) => {
@@ -1177,7 +1165,7 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
         (PointerPhase::Up, _) => {
             // The last stretch may come with the release itself.
             if let (Some(Held::Drawing), Some(mark)) = (&editor.held, editor.changes.marks.last_mut()) {
-                mark.shape.extend(at);
+                mark.shape.extend(at, e.mods.shift);
             }
             editor.release()
         }
@@ -1205,19 +1193,7 @@ impl Editor {
                 }
                 return;
             }
-            Tool::Step => Shape::Step(
-                at,
-                self.changes
-                    .marks
-                    .iter()
-                    .filter_map(|m| match m.shape {
-                        Shape::Step(_, n) => Some(n),
-                        _ => None,
-                    })
-                    .max()
-                    .unwrap_or(0)
-                    + 1,
-            ),
+            Tool::Step => Shape::Step(at, marks::next_step(&self.changes.marks)),
             Tool::Pen => Shape::Pen(vec![at]),
             Tool::Marker => Shape::Marker(at, at),
             Tool::Arrow => Shape::Arrow(at, at),
@@ -1352,7 +1328,7 @@ mod tests {
         assert!(e.release());
         assert!(!e.is_changed() && e.undo.is_empty());
         e.press(Point::new(20.0, 20.0), false, &mut tx);
-        e.changes.marks[0].shape.extend(Point::new(90.0, 60.0));
+        e.changes.marks[0].shape.extend(Point::new(90.0, 60.0), false);
         e.release();
         assert_eq!((e.changes.marks.len(), e.undo.len()), (1, 1));
         // Taken hold of and dropped again: still one step.

@@ -549,7 +549,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "files_find",
         title: "Find files",
-        about: "Finds files and folders by name on every drive. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. With `folder`, `text:phrase` looks inside text and Office files there.",
+        about: "Finds files and folders by name on every drive. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. With `folder`, `text:phrase` looks inside text, Office files, PDFs and pictures there.",
         program: Files,
         effect: Reads,
         first: "words",

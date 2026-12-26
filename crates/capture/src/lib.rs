@@ -4,7 +4,7 @@
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
-//! `--fixture picker|record|card <picture>` draws one of its views from a picture instead of the
+//! `--fixture picker|markup|record|card <picture>` draws one of its views from a picture instead of the
 //! screen, with the shared headless flags (see `glaze_app`).
 mod agent;
 mod card;
@@ -17,6 +17,7 @@ mod record;
 mod screen;
 mod scroll;
 mod session;
+mod sketch;
 mod sound;
 
 use glaze_app::{Options, Process, picture};
@@ -35,7 +36,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "record" | "color" | "scroll")) => {
+        Some(view @ ("picker" | "record" | "color" | "scroll" | "markup")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -62,6 +63,7 @@ pub fn main() -> ExitCode {
                 displays: 2,
                 scroll: view == "scroll",
                 record: view == "record",
+                markup: view == "markup",
                 color,
                 ..Default::default()
             };

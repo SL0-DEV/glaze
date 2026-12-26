@@ -34,6 +34,7 @@ hijri_offset	Hijri day offset	Time & calendar	islamic calendar moon sighting adj
 calendar_first_day	Week starts on	Time & calendar	calendar week first day weekday
 week_numbers	Week numbers	Time & calendar	
 capture_shortcuts	Use Glaze for screenshots	Capture	print screen snipping tool prtsc win shift s hotkeys
+capture_markup	Mark up before copying	Capture	screenshot annotate edit draw blur
 capture_copy	Copy to clipboard	Capture	screenshot
 capture_save	Save screenshots as PNG	Capture	
 capture_shelf	Keep screenshots on the shelf	Capture	screenshot drag bar dock drop

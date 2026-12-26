@@ -25,6 +25,7 @@ mod tabs;
 mod transfer;
 mod trash;
 mod view;
+mod words;
 
 use app::picker::dialog;
 

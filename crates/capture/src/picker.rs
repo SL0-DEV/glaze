@@ -12,7 +12,7 @@ use glaze_app::{
 use glaze_config::RecordingConfig;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use crate::screen::Display;
+use crate::{screen::Display, sketch::{Leave, Sketch}};
 
 /// Seconds to wait before freezing the screen again, for menus that close when clicked away from.
 const DELAYS: [u8; 3] = [3, 5, 10];
@@ -44,6 +44,10 @@ pub struct Session {
     pub text: bool,
     pub record: bool,
     pub scroll: bool,
+    /// Draw on the chosen area before it is kept, and the display where that goes on.
+    pub markup: bool,
+    pub sketching: Option<usize>,
+    pub marks: Vec<glaze_app::marks::Mark>,
     /// Only a color is wanted: no bar and no areas, the magnifier follows the pointer.
     pub color: bool,
     pub recording: RecordingConfig,
@@ -64,6 +68,7 @@ pub struct Picker {
     adjusted: Option<Rect>,
     pub space: bool,
     sizes: bool,
+    pub sketch: Option<Sketch>,
 }
 
 impl Picker {
@@ -80,6 +85,7 @@ impl Picker {
             adjusted: None,
             space: false,
             sizes: false,
+            sketch: None,
         }
     }
     /// The pointer is on another display now.
@@ -150,14 +156,40 @@ impl Picker {
         let image = &self.display.image;
         Some(image.pixel((at.x as u32).min(image.width - 1), (at.y as u32).min(image.height - 1)))
     }
-    fn choose(&self, choice: Choice) {
-        self.session.borrow_mut().choice = Some(choice);
-    }
-    fn toggle_text(&self) {
+    pub fn choose(&mut self, choice: Choice) {
         let mut session = self.session.borrow_mut();
-        session.text = !session.text;
-        session.record = false;
-        session.scroll = false;
+        match choice {
+            Choice::Area(index, area) if session.markup && index == self.index && self.sketch.is_none() => {
+                session.sketching = Some(index);
+                self.sketch = Some(Sketch::new(area, self.display.size(), self.display.scale));
+                (self.pressed, self.adjusted) = (None, None);
+            }
+            _ => session.choice = Some(choice),
+        }
+    }
+    /// Changes the marks being drawn.
+    pub fn sketching(&mut self, change: impl FnOnce(&mut Sketch)) {
+        if let Some(sketch) = &mut self.sketch {
+            change(sketch);
+        }
+    }
+    /// Ends the drawing: on to what becomes of the capture, or back to choosing an area.
+    pub fn leave(&mut self, how: Leave) {
+        let Some(sketch) = self.sketch.take() else { return };
+        let mut session = self.session.borrow_mut();
+        session.sketching = None;
+        if how == Leave::Done {
+            session.choice = Some(Choice::Area(self.index, sketch.area));
+            session.marks = sketch.finish();
+        }
+    }
+    /// One way to take it, instead of the others: record, text, scroll or markup.
+    fn mode(&self, of: impl Fn(&mut Session) -> &mut bool) {
+        let mut session = self.session.borrow_mut();
+        let on = !*of(&mut session);
+        let s = &mut *session;
+        (s.record, s.text, s.scroll, s.markup) = (false, false, false, false);
+        *of(s) = on;
     }
     /// One of the switches under the bar, by its key.
     fn flip(&self, option: &str) {
@@ -169,18 +201,6 @@ impl Picker {
             _ => &mut on.gif,
         };
         *on = !*on;
-    }
-    fn toggle_record(&self) {
-        let mut s = self.session.borrow_mut();
-        s.record = !s.record;
-        s.text = false;
-        s.scroll = false;
-    }
-    fn toggle_scroll(&self) {
-        let mut s = self.session.borrow_mut();
-        s.scroll = !s.scroll;
-        s.record = false;
-        s.text = false;
     }
     fn whole(&self) -> Choice {
         Choice::Area(self.index, self.display.whole())
@@ -229,17 +249,20 @@ impl Model for Picker {
 
     fn view(&self) -> El<Self> {
         let color = self.session.borrow().color;
-        let dragged = self.dragged().filter(|_| !color);
+        let sketch = self.sketch.as_ref();
+        let dragged = sketch.map(|s| s.area).or_else(|| self.dragged().filter(|_| !color));
         let bright = dragged.or_else(|| self.under().filter(|_| self.pressed.is_none()));
         let picture = self.display.image.clone();
-        let (scale, at) = (self.display.scale, self.at.filter(|_| color || dragged.is_some()));
+        let (scale, at) = (self.display.scale, self.at.filter(|_| sketch.is_none() && (color || dragged.is_some())));
         let zoomed = at.map(|at| Arc::new(magnified(&picture, at, (TIMES * scale).round() as u32)));
+        let marks = sketch.map(|s| s.draw(&picture)).unwrap_or_default();
         let mut root = el()
             .key("screen")
             .w_full()
             .h_full()
-            .cursor(Cursor::Crosshair)
+            .cursor(sketch.map_or(Cursor::Crosshair, Sketch::cursor))
             .on_pointer(pointer)
+            .on_wheel(|m: &mut Self, e, _| m.sketch.as_mut().is_some_and(|s| s.wheel(e.delta)))
             .on_key(keys)
             .child(
                 el::paint(move |f, rect, _| {
@@ -274,12 +297,15 @@ impl Model for Picker {
                         width: line,
                         color: Rgba::new(1.0, 1.0, 1.0, 0.95),
                     });
+                    for op in &marks {
+                        f.push(op.clone());
+                    }
                 })
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full(),
             );
-        if let Some(area) = dragged {
+        if let Some(area) = dragged.filter(|_| sketch.is_none_or(Sketch::resizing)) {
             root = root.child(badge(area, scale, self.display.size()));
         }
         if let (Some(at), Some(image)) = (at, zoomed) {
@@ -291,8 +317,11 @@ impl Model for Picker {
                 colour_text(self.colour().unwrap(), false),
             ));
         }
+        if let Some(sketch) = sketch {
+            return root.children(sketch.typing()).children((!sketch.resizing()).then(|| sketch.bar()));
+        }
         let session = self.session.borrow();
-        if session.here == self.index && self.pressed.is_none() && !color {
+        if session.here == self.index && session.sketching.is_none() && self.pressed.is_none() && !color {
             let width = self.window.size().0;
             root = root
                 .children(session.record.then(|| recording(session.recording, width)))
@@ -397,12 +426,12 @@ fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32), colour: S
 }
 
 fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Picker> {
-    let max = if width < 720. {
-        if session.scroll { 370. } else { 460. }
-    } else if session.scroll {
-        704.
-    } else {
-        864.
+    let compact = width < 840.;
+    let max = match (compact, session.scroll) {
+        (true, true) => 410.,
+        (true, false) => 500.,
+        (false, true) => 810.,
+        (false, false) => 970.,
     };
     let wide = (width - 20.).min(max);
     use glaze_app::kit::{Menu, MenuItem};
@@ -438,7 +467,6 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         );
     }
     let labelled = |key: &'static str, glyph: Icon, label: String, hint: &'static str| {
-        let compact = width < 720.;
         row()
             .key(key)
             .h(36.0)
@@ -457,7 +485,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         .align(Align::Center)
         .gap(2.0)
         .child(
-            text(if width < 860. && !(session.scroll && width >= 720.) {
+            text(if width < 990. && !(session.scroll && !compact) {
                 ""
             } else if session.record {
                 "Record an area or window"
@@ -465,6 +493,8 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 "Pick a page to scroll"
             } else if session.text {
                 "Drag to copy text"
+            } else if session.markup {
+                "Pick what to draw on"
             } else {
                 "Drag or click a window"
             })
@@ -474,18 +504,23 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         )
         .child(parts::chosen(
             labelled("record", Icon::Video, "Record".into(), "Record a video (V)")
-                .on_press(|m: &mut Picker| m.toggle_record()),
+                .on_press(|m: &mut Picker| m.mode(|s| &mut s.record)),
             session.record,
         ))
         .child(parts::chosen(
             labelled("text", Icon::Notes, "Text".into(), "Copy text in an area (T)")
-                .on_press(|m: &mut Picker| m.toggle_text()),
+                .on_press(|m: &mut Picker| m.mode(|s| &mut s.text)),
             session.text,
         ))
         .child(parts::chosen(
             labelled("scroll", Icon::ArrowDown, "Scroll".into(), "Scroll down a page (L)")
-                .on_press(|m: &mut Picker| m.toggle_scroll()),
+                .on_press(|m: &mut Picker| m.mode(|s| &mut s.scroll)),
             session.scroll,
+        ))
+        .child(parts::chosen(
+            labelled("markup", Icon::Edit, "Mark up".into(), "Draw on it before it is copied (D)")
+                .on_press(|m: &mut Picker| m.mode(|s| &mut s.markup)),
+            session.markup,
         ));
     if !session.scroll {
         tools = tools.child(
@@ -520,7 +555,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             .overlay(sizes.then(|| menu.overlay())),
         session.preset != 0,
     ));
-    if !session.record && width >= 460. {
+    if !session.record && width >= 520. {
         tools = tools.children(delays);
     }
     tools = tools
@@ -599,6 +634,12 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
     tx.instant();
     let scale = m.display.scale;
     let at = Point::new(e.at.x * scale, e.at.y * scale);
+    if let Some(sketch) = &mut m.sketch {
+        return sketch.pointer(e, at, tx);
+    }
+    if m.session.borrow().sketching.is_some() {
+        return false;
+    }
     match e.phase {
         PointerPhase::Hover => {
             m.session.borrow_mut().here = m.index;
@@ -653,6 +694,13 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
 }
 
 fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
+    if let Some(sketch) = &mut m.sketch {
+        let (handled, leave) = sketch.key(key, tx);
+        if let Some(how) = leave {
+            m.leave(how);
+        }
+        return handled;
+    }
     if m.session.borrow().color {
         match (key, m.colour()) {
             (KeyCode::ESCAPE, _) => m.choose(Choice::Cancel),
@@ -677,8 +725,8 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
             let rect = m.dragged().or_else(|| m.under()).unwrap_or_else(|| m.display.whole());
             m.adjusted = Some(placed(rect, dx, dy, tx.modifiers().shift, m.display.size()));
         }
-        _ if key == KeyCode::of('L') => m.toggle_scroll(),
-        _ if key == KeyCode::of('V') => m.toggle_record(),
+        _ if key == KeyCode::of('L') => m.mode(|s| &mut s.scroll),
+        _ if key == KeyCode::of('V') => m.mode(|s| &mut s.record),
         _ if key == KeyCode::of('P') && m.session.borrow().record => m.flip("sound"),
         _ if key == KeyCode::of('M') && m.session.borrow().record => m.flip("mic"),
         _ if key == KeyCode::of('S') => m.sizes = !m.sizes,
@@ -691,7 +739,8 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
             m.choose(Choice::Repeat)
         }
         KeyCode::ESCAPE => m.choose(Choice::Cancel),
-        _ if key == KeyCode::of('T') => m.toggle_text(),
+        _ if key == KeyCode::of('T') => m.mode(|s| &mut s.text),
+        _ if key == KeyCode::of('D') => m.mode(|s| &mut s.markup),
         KeyCode::ENTER if m.session.borrow().scroll && m.dragged().is_none() => {
             if let Some(area) = m.under() {
                 m.session.borrow_mut().window = m.display.windows.iter().find(|(r, _)| *r == area).map(|(_, id)| *id);

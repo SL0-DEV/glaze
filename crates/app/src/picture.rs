@@ -49,7 +49,7 @@ pub fn is_picture(path: &Path) -> bool {
 
 /// A decoded file, upright and in sRGB.
 pub struct Picture {
-    /// The pixels, at most [`MAX_PIXELS`] of them.
+    /// The pixels, at most [`MAX_PIXELS`] of them, or as many as were asked for.
     pub image: Image,
     /// The file's own size, upright.
     pub size: (u32, u32),
@@ -88,6 +88,12 @@ pub fn metadata(path: &Path) -> Result<Details> {
 
 /// Opens a file whole.
 pub fn open(path: &Path) -> Result<Picture> {
+    open_within(path, MAX_PIXELS)
+}
+
+/// Opens a file with at most `most` pixels: a larger one is decoded smaller from the start, where
+/// its codec can.
+pub fn open_within(path: &Path, most: u64) -> Result<Picture> {
     let wic = factory()?;
     // SAFETY: a read-only decoder over a name that outlives the call.
     let decoder = unsafe {
@@ -101,7 +107,7 @@ pub fn open(path: &Path) -> Result<Picture> {
     .map_err(|error| explain(path, &error))?;
     // SAFETY: the decoder and its frame live through the calls below.
     let frame = unsafe { decoder.GetFrame(0)? };
-    decode(&wic, &frame)
+    decode(&wic, &frame, most)
 }
 
 /// A picture from a stream, such as another app's output.
@@ -116,7 +122,7 @@ pub fn read(mut from: impl std::io::Read) -> Result<Image> {
         stream.InitializeFromMemory(&bytes)?;
         let decoder =
             wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        Ok(decode(&wic, &decoder.GetFrame(0)?)?.image)
+        Ok(decode(&wic, &decoder.GetFrame(0)?, MAX_PIXELS)?.image)
     }
 }
 
@@ -136,7 +142,7 @@ fn explain(path: &Path, error: &windows::core::Error) -> anyhow::Error {
     }
 }
 
-fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Result<Picture> {
+fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, most: u64) -> Result<Picture> {
     // SAFETY: every WIC object here belongs to this call; sizes and buffers match.
     unsafe {
         let (mut w, mut h) = (0, 0);
@@ -146,8 +152,8 @@ fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Result<Pic
         let turn = turn(meta.as_ref().and_then(|m| field::<u16>(m, w!("System.Photo.Orientation"))));
         let mut source: IWICBitmapSource = frame.cast()?;
         let pixels = u64::from(w) * u64::from(h);
-        if pixels > MAX_PIXELS {
-            let k = (MAX_PIXELS as f64 / pixels as f64).sqrt();
+        if pixels > most {
+            let k = (most as f64 / pixels as f64).sqrt();
             let (iw, ih) = ((f64::from(w) * k) as u32, (f64::from(h) * k) as u32);
             let scaler = wic.CreateBitmapScaler()?;
             scaler.Initialize(&source, iw.max(1), ih.max(1), WICBitmapInterpolationModeFant)?;
@@ -329,7 +335,7 @@ pub fn steps(path: &Path, budget: usize) -> Result<Vec<Step>> {
             let (x, y) = (at(w!("/imgdesc/Left")), at(w!("/imgdesc/Top")));
             let shown = at(w!("/grctlext/Delay")) * 10;
             let disposal = field::<u16>(&meta, w!("/grctlext/Disposal")).unwrap_or(0);
-            let piece = decode(&wic, &frame)?.image;
+            let piece = decode(&wic, &frame, MAX_PIXELS)?.image;
             let before = (disposal == 3).then(|| canvas.clone());
             lay(&mut canvas, &piece, x, y);
             steps.push(Step {

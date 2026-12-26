@@ -16,17 +16,25 @@ pub struct Word {
     pub bounds: Rect,
 }
 
-pub fn recognize(image: &Image) -> Result<Vec<Word>> {
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            // SAFETY: balances the successful initialization on this worker.
-            unsafe { RoUninitialize() };
-        }
+/// Windows' components on this worker, for as long as it is kept. Held over many pictures, they
+/// aren't set up again for each.
+pub struct Apartment(std::marker::PhantomData<*const ()>);
+impl Apartment {
+    pub fn enter() -> Result<Self> {
+        // SAFETY: balanced by the drop, on the same thread: a `!Send` value stays there.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+        Ok(Self(std::marker::PhantomData))
     }
-    // SAFETY: recognition and WinRT objects are confined to this worker.
-    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-    let _apartment = Apartment;
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: balances the successful initialization on this worker.
+        unsafe { RoUninitialize() };
+    }
+}
+
+pub fn recognize(image: &Image) -> Result<Vec<Word>> {
+    let _apartment = Apartment::enter()?;
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().with_context(|| {
         let language = Language::CurrentInputMethodLanguageTag().map(|s| s.to_string()).unwrap_or_else(|_|"your language".into());
         format!("Install basic typing for {language} in Windows Settings → Time & language → Language options, then try again.")

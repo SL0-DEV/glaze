@@ -337,6 +337,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/capture/save": { "type": "boolean", "default": true },
                 "/capture/folder": { "type": "string" },
                 "/capture/cursor": { "type": "boolean", "default": false },
+                "/capture/markup": { "type": "boolean", "default": false },
                 "/capture/recording/sound": { "type": "boolean", "default": true },
                 "/capture/recording/mic": { "type": "boolean", "default": false },
                 "/capture/recording/pointer": { "type": "boolean", "default": true },

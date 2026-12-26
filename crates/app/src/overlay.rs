@@ -77,6 +77,11 @@ impl<M: Model> Overlay<M> {
         self.surface.set_no_activate(false);
         self.surface.set_click_activates(vec![glaze_ui::Rect::new(0., 0., 65536., 65536.)]);
     }
+    /// Takes the keyboard, also where [`new`](Self::new) left it alone.
+    pub fn focus(&self) {
+        self.surface.set_no_activate(false);
+        log::debug!("overlay focus {}", self.surface.take_focus());
+    }
     pub fn click_through(&self, through: bool) {
         self.surface.set_click_through(through);
     }
@@ -122,9 +127,13 @@ impl<M: Model> Overlay<M> {
     }
     /// Draws what changed. Returns when it wants to be called again without any event.
     pub fn frame(&mut self) -> Result<Option<Instant>> {
+        // Typing in a field goes through Windows' own editor: it follows the focus, and takes back
+        // a refused value after.
+        self.rt.sync_text_input(&self.surface);
         if self.rt.frame(self.started.elapsed().saturating_sub(self.rt.now())) {
             self.rt.present(&mut self.surface, self.place.at)?;
         }
+        self.rt.sync_text_input(&self.surface);
         let cursor = self.rt.cursor();
         if cursor != self.cursor {
             self.surface.set_cursor(cursor);

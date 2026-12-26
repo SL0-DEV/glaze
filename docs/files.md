@@ -242,11 +242,20 @@ folder, even when the global index is available. Combine filename terms with `ki
 `kind:folder`, `ext:pdf` or `*.pdf`. For example, `here: design ext:pdf` finds PDFs
 whose names contain design. Ctrl+E selects the query so you can replace it for global search.
 
-Use `text:winter day` to search inside UTF-8 text, DOCX, XLSX, PPTX and ODT files in this
-folder and its subfolders. The search skips links, offline placeholders and files over
-8 MiB. For documents it reads selected XML parts directly from the ZIP, with limits of
+Use `text:winter day` to search inside UTF-8 text, DOCX, XLSX, PPTX, ODT, PDF files and pictures
+in this folder and its subfolders. The search skips links, offline placeholders and files over
+8 MiB (256 MiB for PDFs and pictures). For documents it reads selected XML parts directly from the ZIP, with limits of
 4,096 entries, 8 MiB per part and 24 MiB of XML per document. The XML reader rejects DTDs.
-This search runs on demand. The index stores no document content. PDF text is not searched.
+This search runs on demand. The index stores no document content.
+
+Words in PDFs and pictures (`words.rs`) are read by Windows on this PC, and nothing leaves it. A PDF
+that carries text is read with the component Windows' own search uses, always that one and never
+another program's; the first 20 pages of a scan, and pictures, go through Windows' text recognition
+in the languages it is set up for. Files that need this come last, the newest first, on at most
+three threads below normal priority, and leaving the search ends it. The words read are kept in
+`%LOCALAPPDATA%\glaze\words.jsonl` (at most 64 MiB, the oldest go first), so the next search only
+reads what is new or changed; words of files that are gone leave it with the next search there.
+For agents, one call reads new files for 20 seconds, then says how many are left.
 
 The Files tools use the same readers. `files_find` takes `words` and a `folder` for
 `text:` searches. `files_places` lists registered cloud folders and WSL names.

@@ -49,6 +49,9 @@ pub struct CaptureConfig {
     /// Also put each saved one on the shelf (`crate::shelf`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shelf: bool,
+    /// Draw on each one before it is kept: Capture remembers the last choice here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub markup: bool,
     #[serde(skip_serializing_if = "RecordingConfig::is_default")]
     pub recording: RecordingConfig,
 }
@@ -93,6 +96,7 @@ impl Default for CaptureConfig {
             folder: None,
             cursor: false,
             shelf: false,
+            markup: false,
             recording: RecordingConfig::default(),
         }
     }

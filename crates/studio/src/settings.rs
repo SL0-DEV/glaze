@@ -499,6 +499,8 @@ pub static SETTINGS: &[Setting] = &[
     // Capture
     sw("capture_shortcuts", "Use Glaze for screenshots", "Print Screen and Win+Shift+S", C, "/capture/shortcuts", false, CAPTURE)
         .words("print screen snipping tool prtsc win shift s hotkeys"),
+    sw("capture_markup", "Mark up before copying", "Draw arrows, boxes and words on it first (D)", C, "/capture/markup", false, CAPTURE)
+        .words("screenshot annotate edit draw blur"),
     sw("capture_copy", "Copy to clipboard", "", C, "/capture/copy", true, CAPTURE).words("screenshot"),
     sw("capture_save", "Save screenshots as PNG", "", C, "/capture/save", true, CAPTURE),
     sw("capture_shelf", "Keep screenshots on the shelf", "In the bar, to drag them where you need them", C, "/capture/shelf", false, CAPTURE)

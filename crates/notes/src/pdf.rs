@@ -1,7 +1,7 @@
 //! PDF pages, drawn by Windows' own PDF component. The words on them are read by Windows' text
 //! recognition, a page at a time and only when asked for, so scans can be searched and copied too.
 use crate::app::{App, Message};
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use glaze_app::{
     Handle, Pool,
     glaze_ui::{
@@ -10,28 +10,15 @@ use glaze_app::{
     },
     ocr::{self, Word},
     parts,
+    pdf::READ_AT,
 };
-use std::{cell::RefCell, collections::HashMap, ops::RangeInclusive, path::Path, sync::Arc};
-use windows::{
-    Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions},
-    Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream},
-    Win32::{
-        Foundation::ERROR_WRONG_PASSWORD,
-        System::{
-            Com::{STGM_READ, STGM_SHARE_DENY_NONE},
-            WinRT::*,
-        },
-        UI::Shell::SHCreateStreamOnFileEx,
-    },
-    core::{GUID, HSTRING},
-};
+pub use glaze_app::pdf::{Loaded, load, start};
+use std::{cell::RefCell, collections::HashMap, ops::RangeInclusive, sync::Arc};
 
 /// Pictures of pages kept, in bytes. A page at full width of a 4K display is about 30 MB.
 const KEPT: usize = 72 << 20;
 /// Between pages.
 pub const GAP: f32 = 18.0;
-/// How wide a page is drawn for reading its words.
-const READ_AT: u32 = 1800;
 
 pub enum Job {
     /// A page, how wide, and whether light on dark.
@@ -74,102 +61,6 @@ pub struct Find {
     from: usize,
 }
 
-/// A document as the opening thread hands it over: the component may be used from any thread.
-pub struct Loaded(PdfDocument, Vec<(f32, f32)>);
-// SAFETY: PdfDocument is an agile, free-threaded Windows Runtime class.
-unsafe impl Send for Loaded {}
-// SAFETY: as above.
-unsafe impl Sync for Loaded {}
-
-/// Lets this thread use Windows' components.
-pub fn start() {
-    // SAFETY: a worker thread of this app; the apartment lasts as long as the thread.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-}
-
-/// `None` when the document asks for a password, or for another one.
-pub fn load(path: &Path, password: Option<&str>) -> Result<Option<Loaded>> {
-    start();
-    // Read as it goes, without keeping others from writing the file or putting another in its place.
-    // SAFETY: the path outlives the call, and the stream is counted.
-    let stream: IRandomAccessStream = unsafe {
-        let file = SHCreateStreamOnFileEx(&HSTRING::from(path), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, false, None)?;
-        CreateRandomAccessStreamOverStream(&file, BSOS_DEFAULT)?
-    };
-    let load = match password {
-        Some(password) => PdfDocument::LoadFromStreamWithPasswordAsync(&stream, &HSTRING::from(password))?.join(),
-        None => PdfDocument::LoadFromStreamAsync(&stream)?.join(),
-    };
-    let document = match load {
-        Err(error) if error.code() == ERROR_WRONG_PASSWORD.to_hresult() => return Ok(None),
-        document => document.with_context(|| {
-            // The newest way of locking a PDF is one Windows' reader doesn't know.
-            let locked = std::fs::read(path).is_ok_and(|b| b.windows(8).any(|w| w == b"/Encrypt"));
-            if locked { "This PDF is locked in a way Windows can’t open yet. A web browser can." } else { "Windows can’t read this PDF. It may be damaged." }
-        })?,
-    };
-    let count = document.PageCount()?;
-    ensure!(count > 0, "This PDF has no pages.");
-    let size = |i| -> Result<(f32, f32)> {
-        let size = document.GetPage(i)?.Size()?;
-        Ok((size.Width.max(1.0), size.Height.max(1.0)))
-    };
-    let sizes = (0..count).map(size).collect::<Result<_>>()?;
-    Ok(Some(Loaded(document, sizes)))
-}
-
-impl Loaded {
-    pub fn pages(&self) -> usize {
-        self.1.len()
-    }
-    pub fn page(&self, page: usize) -> Result<PdfPage> {
-        Ok(self.0.GetPage(page as u32)?)
-    }
-    /// The words of some pages, each under its number.
-    pub fn text(&self, from: usize, count: usize) -> Result<String> {
-        let mut out = String::new();
-        for page in from..self.pages().min(from.saturating_add(count)) {
-            let words = ocr::recognize(&draw(&self.0, page, READ_AT)?)?;
-            out.push_str(&format!("[Page {}]\n{}\n\n", page + 1, ocr::text(&words)));
-        }
-        Ok(out)
-    }
-}
-
-fn draw(document: &PdfDocument, page: usize, width: u32) -> Result<Image> {
-    let page = document.GetPage(page as u32)?;
-    let options = PdfPageRenderOptions::new()?;
-    options.SetDestinationWidth(width)?;
-    // Windows' BMP encoder: no time spent on compressing what is read back at once.
-    options.SetBitmapEncoderId(GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782))?;
-    let stream = InMemoryRandomAccessStream::new()?;
-    page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
-    let size = u32::try_from(stream.Size()?)?;
-    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-    reader.LoadAsync(size)?.join()?;
-    let mut bytes = vec![0; size as usize];
-    reader.ReadBytes(&mut bytes)?;
-    bitmap(&bytes)
-}
-/// The pixels of a BMP file with 24 or 32 bits each.
-fn bitmap(b: &[u8]) -> Result<Image> {
-    let word = |at: usize| -> Result<i32> { Ok(i32::from_le_bytes(b.get(at..at + 4).context("no picture arrived")?.try_into()?)) };
-    let (start, width, height) = (word(10)? as usize, word(18)?, word(22)?);
-    let depth = (word(26)? as u32 >> 16) as usize / 8;
-    ensure!(width > 0 && height != 0 && matches!(depth, 3 | 4), "an unexpected picture arrived");
-    let (w, h) = (width as usize, height.unsigned_abs() as usize);
-    let stride = (w * depth).next_multiple_of(4);
-    let rows = b.get(start..start + stride * h).context("no picture arrived")?;
-    let mut pixels = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let y = if height > 0 { h - 1 - y } else { y };
-        for p in rows[y * stride..][..w * depth].chunks_exact(depth) {
-            pixels.extend([p[0], p[1], p[2], 255]);
-        }
-    }
-    Ok(Image { width: w as u32, height: h as u32, pixels })
-}
-
 /// Light words on a dark page: upside down in brightness, a little softer than black and white.
 fn darken(image: &mut Image) {
     for p in image.pixels.chunks_exact_mut(4) {
@@ -187,7 +78,7 @@ impl Pdf {
             start();
             let document = &shared;
             match job {
-                Job::Draw(page, width, dark) => match draw(&document.0, page, width) {
+                Job::Draw(page, width, dark) => match document.draw(page, width) {
                     Ok(mut image) => {
                         if dark {
                             darken(&mut image);
@@ -197,7 +88,7 @@ impl Pdf {
                     Err(error) => log::warn!("drawing a page: {error:#}"),
                 },
                 Job::Read(page) => {
-                    let words = draw(&document.0, page, READ_AT).and_then(|image| {
+                    let words = document.draw(page, READ_AT).and_then(|image| {
                         let (w, h) = (image.width as f32, image.height as f32);
                         let mut words = ocr::recognize(&image)?;
                         for word in &mut words {
@@ -211,7 +102,7 @@ impl Pdf {
             }
         });
         Self {
-            sizes: document.1.clone(),
+            sizes: document.sizes.clone(),
             document,
             pool,
             drawn: HashMap::new(),
@@ -468,6 +359,7 @@ fn lines(words: &[Word]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
     #[test]
     fn a_phrase_is_found_across_words() {
         let word = |text: &str| Word { line: 0, text: text.into(), bounds: Rect::default() };
@@ -482,12 +374,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("glaze-notes-{}.pdf", std::process::id()));
         std::fs::write(&path, sample("Glaze reads this page"))?;
         let loaded = load(&path, None)?.context("no password was set")?;
-        assert_eq!(loaded.1.len(), 1);
-        let image = draw(&loaded.0, 0, 800)?;
+        assert_eq!(loaded.sizes.len(), 1);
+        let image = loaded.draw(0, 800)?;
         assert_eq!(image.width, 800);
         assert_eq!(image.pixel(2, 2), [255, 255, 255, 255]);
         assert!(image.pixels.chunks_exact(4).any(|p| p[0] < 60), "nothing was drawn");
-        if let Ok(words) = ocr::recognize(&draw(&loaded.0, 0, READ_AT)?) {
+        if let Ok(words) = ocr::recognize(&loaded.draw(0, READ_AT)?) {
             assert!(ocr::text(&words).contains("Glaze reads"), "{:?}", ocr::text(&words));
         }
         // Whoever made the document can write it again while it is open here.
