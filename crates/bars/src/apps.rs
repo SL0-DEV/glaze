@@ -444,10 +444,13 @@ pub fn is_menu_of(hwnd: isize, window: isize) -> bool {
         && !taskbar_eligible(&menu)
 }
 
-/// The top-level window that owns `hwnd` (itself if unowned).
+/// The top-level window that owns `hwnd` (itself if unowned). Glaze's open and save window belongs
+/// to the program that asked for it.
 pub fn root_owner(hwnd: isize) -> isize {
+    let window = HWND(hwnd as _);
+    let window = glaze_desktop::file_dialogs::stands_for(window).unwrap_or(window);
     // SAFETY: a read-only query; an invalid handle gives a null result.
-    let root = unsafe { GetAncestor(HWND(hwnd as _), GA_ROOTOWNER) };
+    let root = unsafe { GetAncestor(window, GA_ROOTOWNER) };
     if root.is_invalid() {
         hwnd
     } else {

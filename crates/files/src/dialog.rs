@@ -14,7 +14,7 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{Com::*, Variant::VARIANT},
-        UI::{Accessibility::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, Input::KeyboardAndMouse::{GetFocus, SetFocus}, WindowsAndMessaging::*},
     },
     core::{BOOL, HSTRING},
 };
@@ -293,36 +293,11 @@ impl Dialog {
         let name = text(edit, None)?;
         let labels = extras.iter().map(|&b| Ok(text(b, None)?.replace('&', "").trim().to_owned())).collect::<Result<Vec<_>>>()?;
         ensure!(labels.iter().all(|label| !label.is_empty()), "A button without a name");
-        let path = if let Some(path) = located(&place) {
-            path.to_owned()
-        } else if mode == Mode::Open {
-            RECENT.into()
-        } else {
-            use windows::Win32::UI::Shell::*;
-            [
-                FOLDERID_Desktop,
-                FOLDERID_Documents,
-                FOLDERID_Downloads,
-                FOLDERID_Pictures,
-                FOLDERID_Videos,
-                FOLDERID_Music,
-            ]
-            .iter()
-            .filter_map(crate::shell::known_folder)
-            .find(|path| {
-                // Shown by the name it has in the person's language.
-                crate::shell::item(path)
-                    .and_then(|i| crate::shell::display(&i, SIGDN_NORMALDISPLAY))
-                    .is_ok_and(|name| {
-                        !name.is_empty()
-                            && place.trim_end().strip_suffix(&*name).is_some_and(|before| {
-                                before.trim_end().is_empty()
-                                    || before.trim_end().ends_with([':', '：'])
-                            })
-                    })
-            })
-            .context("Unknown save folder")?
-        };
+        let path = located(&place)
+            .map(str::to_owned)
+            .or_else(|| known(&place))
+            .or_else(|| (mode == Mode::Open).then(|| RECENT.into()))
+            .context("Unknown save folder")?;
         ensure!(!title.is_empty() && !button.is_empty(), "Incomplete dialog");
         let request = Request {
             mode,
@@ -444,6 +419,30 @@ fn asked(dialog: HWND) -> Option<HWND> {
         let _ = EnumThreadWindows(thread, Some(look), LPARAM(&raw mut found as isize));
     }
     found.1
+}
+
+/// The folder in "Address: Documents": the person's own ones are shown by the name they have in
+/// the language of Windows.
+fn known(address: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::*;
+    [
+        FOLDERID_Desktop,
+        FOLDERID_Documents,
+        FOLDERID_Downloads,
+        FOLDERID_Pictures,
+        FOLDERID_Videos,
+        FOLDERID_Music,
+    ]
+    .iter()
+    .filter_map(crate::shell::known_folder)
+    .find(|path| {
+        crate::shell::item(path).and_then(|i| crate::shell::display(&i, SIGDN_NORMALDISPLAY)).is_ok_and(|name| {
+            !name.is_empty()
+                && address.trim_end().strip_suffix(&*name).is_some_and(|before| {
+                    before.trim_end().is_empty() || before.trim_end().ends_with([':', '：'])
+                })
+        })
+    })
 }
 
 /// The path in "Address: C:\\Users", whatever the word before it is.
@@ -611,6 +610,11 @@ impl Focus {
         unsafe {
             let front = GetForegroundWindow();
             if front == self.window {
+                // The dialog can have let go of the keyboard after this window came to the front:
+                // then nobody has it.
+                if GetFocus() != self.window {
+                    let _ = SetFocus(Some(self.window));
+                }
                 self.waits = false;
             } else if front == self.dialog || (self.waits && process(front) == process(self.dialog)) {
                 self.waits = true;

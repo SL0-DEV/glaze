@@ -482,6 +482,7 @@ fn choose(title: Option<&str>, extensions: &[String]) -> windows::core::Result<O
                 .collect::<Vec<_>>()
                 .join(";"),
         );
+        glaze_desktop::file_dialogs::begin(&dialog, &pattern.to_string_lossy());
         if !extensions.is_empty() {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: PCWSTR(name.as_ptr()),
@@ -489,7 +490,7 @@ fn choose(title: Option<&str>, extensions: &[String]) -> windows::core::Result<O
             }])?;
         }
         let owner = (!owner.0.is_invalid()).then_some(owner.0);
-        if let Err(e) = dialog.Show(owner) {
+        if let Err(e) = glaze_desktop::file_dialogs::own(|| dialog.Show(owner)) {
             return if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 Ok(None)
             } else {

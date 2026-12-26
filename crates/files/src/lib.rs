@@ -139,6 +139,7 @@ fn run() -> anyhow::Result<()> {
             }
             Ok((start.path, Some(start.request)))
         })?;
+        glaze_desktop::file_dialogs::stand_in(app.surface.hwnd(), target);
         dialog::place(app.surface.hwnd(), target, app.surface.scale())?;
         app
     } else {

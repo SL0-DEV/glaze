@@ -1,5 +1,5 @@
-//! Windows' own open dialog for picking a file or a folder (wallpaper sources, programs, widget
-//! pictures). Modal on Studio's window; `None` when cancelled.
+//! Picking a file or a folder (wallpaper sources, programs, widget pictures) and saving one.
+//! Modal on Studio's window; `None` when cancelled. Windows' dialogs, with Glaze's in their place.
 
 use std::path::PathBuf;
 
@@ -33,10 +33,11 @@ pub fn pick(hwnd: Option<HWND>, title: &str, folder: bool, filters: &[(&str, &st
                 pszSpec: PCWSTR(s.as_ptr()),
             })
             .collect();
+        glaze_desktop::file_dialogs::begin(&dialog, filters.first().map_or("", |(_, endings)| endings));
         if !folder && !spec.is_empty() {
             let _ = dialog.SetFileTypes(&spec);
         }
-        dialog.Show(hwnd).ok()?;
+        glaze_desktop::file_dialogs::own(|| dialog.Show(hwnd)).ok()?;
         let item = dialog.GetResult().ok()?;
         let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let text = path.to_string().ok();
@@ -54,6 +55,7 @@ pub fn save(hwnd: Option<HWND>, title: &str, name: &str, filters: &[(&str, &str)
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT).ok()?;
         let _ = dialog.SetTitle(&HSTRING::from(title));
+        glaze_desktop::file_dialogs::begin(&dialog, "");
         let _ = dialog.SetFileName(&HSTRING::from(name));
         let _ = dialog.SetDefaultExtension(&HSTRING::from("json"));
         let names: Vec<HSTRING> = filters.iter().map(|(n, _)| HSTRING::from(*n)).collect();
@@ -64,7 +66,7 @@ pub fn save(hwnd: Option<HWND>, title: &str, name: &str, filters: &[(&str, &str)
             .map(|(n, s)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) })
             .collect();
         let _ = dialog.SetFileTypes(&spec);
-        dialog.Show(hwnd).ok()?;
+        glaze_desktop::file_dialogs::own(|| dialog.Show(hwnd)).ok()?;
         let item = dialog.GetResult().ok()?;
         let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let text = path.to_string().ok();

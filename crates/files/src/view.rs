@@ -292,6 +292,7 @@ pub(crate) fn compose_scaled(
         }),
         0.,
     );
+    let choosing = app.picker.as_ref().is_some_and(|p| p.mode != picker::Mode::Save);
     let show_preview = app.preferences.preview && (!picking || width as f32 >= px(890.));
     let (sidebar, main) = body.take_left(
         px(if bounds.width() < px(950.) {
@@ -936,7 +937,7 @@ pub(crate) fn compose_scaled(
                     bring_focus,
                     indexed,
                     bin,
-                    picking,
+                    choosing,
                     searching: busy,
                     query_text: &app.query_text,
                     loading: app.loading,
@@ -978,7 +979,7 @@ pub(crate) fn compose_scaled(
                         bring_focus: false,
                         indexed: other_indexed,
                         bin: trash::is(&other.path),
-                        picking,
+                        choosing,
                         searching: false,
                         query_text: &other.query_text,
                         loading: other.loading,
@@ -1025,7 +1026,7 @@ pub(crate) fn compose_scaled(
                     bring_focus,
                     indexed,
                     bin,
-                    picking,
+                    choosing,
                     searching: busy,
                     query_text: &app.query_text,
                     loading: app.loading,
@@ -1551,7 +1552,8 @@ struct PaneInput<'a> {
     indexed: bool,
     /// The Recycle Bin, where every item has an old folder and was deleted at some time.
     bin: bool,
-    picking: bool,
+    /// Something here is to be chosen, not only a place to save in.
+    choosing: bool,
     searching: bool,
     query_text: &'a str,
     loading: bool,
@@ -1766,7 +1768,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 "No matching files",
                 Some("Try another name, or clear the search."),
             );
-        } else if p.picking {
+        } else if p.choosing {
             f.empty(
                 center,
                 Some(Icon::Folder),

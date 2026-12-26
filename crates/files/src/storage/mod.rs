@@ -788,7 +788,8 @@ impl App {
             }
             Browse => {
                 let start = Path::new(&st.root).to_path_buf();
-                if let Some(path) = glaze_ui::dialog::pick_folder("Choose a folder to measure", Some(&start)) {
+                let pick = || glaze_ui::dialog::pick_folder("Choose a folder to measure", Some(&start));
+                if let Some(path) = glaze_desktop::file_dialogs::own(pick) {
                     self.navigate(address(&path.to_string_lossy()), true)?;
                 }
             }

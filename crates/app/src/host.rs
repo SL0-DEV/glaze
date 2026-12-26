@@ -176,7 +176,8 @@ impl Window {
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.requests.push(Request::Title(title.into()));
     }
-    /// Runs something modal with this window as its owner, such as a system file dialog. It
+    /// Runs something modal with this window as its owner, such as a file dialog (Glaze's own
+    /// shows in place of Windows'). It
     /// runs after the handler, outside any borrow of the app: report back through a [`Handle`].
     pub fn modal(&mut self, run: impl FnOnce(HWND) + 'static) {
         self.requests.push(Request::Modal(Box::new(run)));
@@ -1007,7 +1008,7 @@ fn window<M: Model>(
     );
     loop {
         for run in modal.drain(..) {
-            run(hwnd);
+            glaze_desktop::file_dialogs::own(|| run(hwnd));
         }
         {
             let mut host = host.borrow_mut();
