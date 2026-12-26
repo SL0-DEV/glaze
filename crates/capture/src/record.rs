@@ -98,7 +98,7 @@ impl Pill {
     /// A source's button: struck out while it is off, with a meter under it while it is on.
     fn source(&self, i: usize) -> El<Self> {
         let (name, glyph, heard) = [
-            ("PC sound", Icon::Speaker, &self.live.sound),
+            ("PC sound", Icon::Volume(2), &self.live.sound),
             ("Microphone", Icon::Mic, &self.live.mic),
         ][i];
         let (on, (level, trouble)) = (heard.on(), self.heard[i]);
@@ -134,31 +134,31 @@ impl Model for Pill {
     }
     fn message(&mut self, _: ()) {}
     fn view(&self) -> El<Self> {
+        let failed = self.done && self.result.is_none();
+        let sign = match (self.done, failed) {
+            // The light of a camera that is on.
+            (false, _) => el::el().size(10.).radius(5.).fill(parts::DANGER),
+            (true, true) => el::icon(Icon::Warning).size(17.).color(parts::DANGER),
+            (true, false) => el::icon(Icon::Check).size(17.).color(token::ACCENT),
+        };
+        let trouble = self.heard.iter().find_map(|h| h.1).filter(|_| !self.done);
         let mut pill = row()
-            .absolute(16., 16.)
-            .w(322.)
-            .h(56.)
-            .pad_x(12.)
-            .gap(8.)
-            .radius(22.)
+            .key("pill")
+            .h(48.)
+            .max_w(Self::SIZE.0 - 32.)
+            .pad_x(10.)
+            .gap(4.)
+            .radius(24.)
             .align(Align::Center)
             .fill(el::Paint::Theme(|t| t.color.elevated.with_alpha(1.)))
             .shadow_level(ShadowLevel::Popover)
-            .child(
-                el::icon(if self.done && self.result.is_none() {
-                    Icon::Warning
-                } else {
-                    Icon::Video
-                })
-                .size(18.)
-                .color(el::token::ACCENT),
-            )
+            .child(row().pad_x(6.).child(sign))
             .child(
                 col()
-                    .grow(1.)
                     .min_w(0.)
-                    .child(text(self.label.clone()).w_full().wrap(2).tooltip(self.label.clone()))
-                    .children(self.heard.iter().find_map(|h| h.1).filter(|_| !self.done).map(|trouble| {
+                    .pad_x(4.)
+                    .child(text(self.label.clone()).wrap(2).tooltip(self.label.clone()))
+                    .children(trouble.map(|trouble| {
                         text(trouble).font(TextRole::Caption).color(token::SECONDARY).tooltip(trouble)
                     })),
             );
@@ -176,19 +176,23 @@ impl Model for Pill {
                         .key("done")
                         .on_timeout(Duration::from_secs(10), |m: &mut Self| m.close = true),
                 );
-        } else {
-            let stopping = self.live.stop.load(Ordering::Relaxed);
-            pill = pill
-                .children((!stopping).then(|| row().children([self.source(0), self.source(1)])))
-                .child(
-                    glaze_app::kit::Button::new("Stop")
-                        .key("stop")
-                        .disabled(stopping)
-                        .on_press(|m: &mut Self| m.live.stop.store(true, Ordering::Relaxed))
-                        .build(),
-                );
+        } else if !self.live.stop.load(Ordering::Relaxed) {
+            pill = pill.child(self.source(0)).child(self.source(1)).child(
+                row()
+                    .key("stop")
+                    .size(30.)
+                    .radius(15.)
+                    .align(Align::Center)
+                    .justify(el::Justify::Center)
+                    .role(Role::Button)
+                    .label("Stop")
+                    .tooltip("Stop, and keep the video")
+                    .fill(token::FILL)
+                    .on_press(|m: &mut Self| m.live.stop.store(true, Ordering::Relaxed))
+                    .child(el::el().size(11.).radius(3.).fill(token::LABEL)),
+            );
         }
-        el::el().w_full().h_full().child(pill)
+        el::el().w_full().h_full().pad_y(16.).align(Align::Center).child(pill)
     }
 }
 

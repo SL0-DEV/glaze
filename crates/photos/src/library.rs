@@ -62,6 +62,8 @@ pub struct Place {
     pub folder: PathBuf,
     /// Whether its folders count too.
     deep: bool,
+    /// All that the file index knows of, on every drive. It has no folder of its own.
+    everywhere: bool,
 }
 impl Place {
     /// A folder the person chose.
@@ -75,6 +77,7 @@ impl Place {
             name,
             folder,
             deep: true,
+            everywhere: false,
         }
     }
 }
@@ -107,9 +110,55 @@ pub fn places() -> Vec<Place> {
             name: name.into(),
             folder: files::meant(id)?,
             deep,
+            everywhere: false,
         })
     })
+    .chain(indexed().then(|| Place {
+        glyph: Icon::Images,
+        name: "Everything".into(),
+        folder: PathBuf::new(),
+        deep: true,
+        everywhere: true,
+    }))
     .collect()
+}
+
+/// Whether the file index is there to ask. It says so at once when it isn't.
+fn indexed() -> bool {
+    glaze_index::pipe::request(&glaze_index::Request::Status, 100).is_ok_and(|status| status.entries > 0)
+}
+
+/// Every picture and video of the person's on this PC, by the file index. Small ones are icons.
+fn everywhere() -> Vec<Photo> {
+    const PAGE: usize = 2000;
+    const LEAST: u64 = 24 * 1024;
+    let endings: Vec<String> = picture::ENDINGS
+        .iter()
+        .chain(glaze_app::media::VIDEO)
+        .filter(|ending| **ending != "ico")
+        .map(|ending| (*ending).to_owned())
+        .collect();
+    let mut found = Vec::new();
+    while found.len() < MOST {
+        let page = glaze_index::Request::Newest { endings: endings.clone(), least: LEAST, skip: found.len(), limit: PAGE };
+        let hits = match glaze_index::pipe::request(&page, 5000) {
+            Ok(response) => response.hits,
+            Err(error) => {
+                log::warn!("asking the file index for pictures: {error:#}");
+                break;
+            }
+        };
+        let last = hits.len() < PAGE;
+        found.extend(hits.into_iter().map(|hit| Photo {
+            changed: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(hit.modified.into()),
+            bytes: hit.size,
+            path: hit.path.into(),
+        }));
+        if last {
+            break;
+        }
+    }
+    found
 }
 
 /// The pictures in a folder, newest first. Folders it may not read, hidden files and links are
@@ -419,6 +468,10 @@ impl Library {
             self.places.len() - 1
         });
     }
+    /// The place with every picture on this PC, while the file index runs.
+    pub fn everything(&self) -> Option<usize> {
+        self.places.iter().position(|place| place.everywhere)
+    }
     pub fn copy_reading(&self, path: PathBuf, handle: &Handle<Message>, owner: isize) {
         let cache = self.readings.clone();
         handle.spawn("copy-history-text", move |h| {
@@ -439,7 +492,7 @@ impl Library {
         self.loading = true;
         let scan_id = self.scan;
         handle.spawn("glaze-scan", move |handle| {
-            let photos = scan(&place.folder, place.deep);
+            let photos = if place.everywhere { everywhere() } else { scan(&place.folder, place.deep) };
             handle.send(Message::Scanned { scan: scan_id, photos });
         });
     }
@@ -574,7 +627,7 @@ impl Library {
     /// Lays the grid out again for new pictures or another width.
     pub fn arrange(&mut self, window: &Window, thumbs: &Thumbs) {
         let rail = if self.photos.len() >= 20 { 38. } else { 0. };
-        let sidebar = if self.history { 0. } else { SIDEBAR };
+        let sidebar = if self.history { parts::SHEET_GAP } else { SIDEBAR } + parts::SHEET_GAP;
         let room = (window.size().0 - sidebar - PAD * 2.0 - rail).max(SIZES[0]);
         self.columns = ((room + GAP) / (SIZES[self.size] + GAP)).round().max(1.0) as usize;
         self.side = ((room + GAP) / self.columns as f32 - GAP).floor();
@@ -656,6 +709,16 @@ pub fn view(m: &Photos) -> El<Photos> {
     let library = &m.library;
     m.thumbs.tick();
     let mut side = parts::sidebar(SIDEBAR);
+    let everything = library.everything();
+    if let Some(at) = everything {
+        side = side.child(parts::place(
+            Icon::Images,
+            "Everything",
+            None,
+            library.here == at && library.filter == Filter::Pictures,
+            move |m: &mut Photos| m.visit(at),
+        ));
+    }
     for (filter, glyph, name) in [
         (Filter::Recent, Icon::Clock, "Recent"),
         (Filter::Stars, Icon::Heart, "Favorites"),
@@ -667,14 +730,18 @@ pub fn view(m: &Photos) -> El<Photos> {
             name,
             None,
             library.filter == filter,
+            // These are about the whole PC, where the file index knows it.
             move |m: &mut Photos| {
+                if let Some(at) = everything.filter(|at| *at != m.library.here) {
+                    m.visit(at);
+                }
                 m.library.filter = filter;
                 m.library.filter(&m.handle);
             },
         ));
     }
     side = side.child(parts::heading("Folders"));
-    for (i, place) in library.places.iter().enumerate() {
+    for (i, place) in library.places.iter().enumerate().filter(|(_, place)| !place.everywhere) {
         side = side.child(
             parts::place(
                 place.glyph,
@@ -709,7 +776,6 @@ pub fn view(m: &Photos) -> El<Photos> {
         .w(SIDEBAR)
         .h_full()
         .pad_y(8.)
-        .fill(parts::SIDE)
         .align(Align::Center)
         .child(search)
         .child(
@@ -809,7 +875,10 @@ pub fn view(m: &Photos) -> El<Photos> {
     parts::page(
         &m.window,
         title,
-        row().h_full().children((!library.history).then_some(side)).child(body),
+        row()
+            .h_full()
+            .children((!library.history).then_some(side))
+            .child(parts::sheet(body, !library.history)),
     )
 }
 

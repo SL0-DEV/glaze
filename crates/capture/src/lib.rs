@@ -41,7 +41,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "record" | "color" | "scroll" | "markup")) => {
+        Some(view @ ("picker" | "record" | "words" | "color" | "scroll" | "markup")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -66,13 +66,21 @@ pub fn main() -> ExitCode {
             };
             let session = picker::Session {
                 displays: 2,
-                scroll: view == "scroll",
-                record: view == "record",
+                mode: match view {
+                    "scroll" => picker::Mode::Scroll,
+                    "record" => picker::Mode::Video,
+                    "words" => picker::Mode::Text,
+                    _ => picker::Mode::Picture,
+                },
+                words: vec![(view == "words").then(|| {
+                    let image = display.image.clone();
+                    std::thread::spawn(move || glaze_app::ocr::recognize(&image)).join().unwrap().unwrap_or_default()
+                })],
                 markup: view == "markup",
                 color,
                 ..Default::default()
             };
-            let at = color.then_some(((w * 0.4) as i32, (h * 0.4) as i32));
+            let at = (color || view == "words").then_some(((w * 0.4) as i32, (h * 0.4) as i32));
             Ok(picker::Picker::new(
                 Rc::new(RefCell::new(session)),
                 0,
@@ -116,9 +124,7 @@ pub fn main() -> ExitCode {
             } else if args.iter().any(|s| s == "text") {
                 match std::thread::spawn(move || glaze_app::ocr::read(&image)).join().unwrap() {
                     Ok(words) => {
-                        card.reading = Some(glaze_app::ocr::text(&words));
-                        card.say("Copied text");
-                        card.snippets = glaze_app::ocr::snippets(&words);
+                        card.read(&words);
                     }
                     Err(e) => card.say(e.to_string()),
                 }

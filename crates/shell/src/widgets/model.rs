@@ -314,6 +314,9 @@ pub struct Model {
     pub scroll: f32,
     pub scroll_max: Cell<f32>,
     pub scroll_page: Cell<f32>,
+    /// The scrollbar as last drawn, and how far into its thumb the pointer holds it.
+    pub rail: Cell<Option<glaze_ui::Rail>>,
+    pub rail_held: Option<f32>,
     /// Where a turned wheel takes the list, and when it last moved on.
     pub glide: Option<(f32, Instant)>,
     pub focus: Option<glaze_ui::HitId>,
@@ -454,6 +457,8 @@ impl Model {
             scroll_max: Cell::new(0.0),
             glide: None,
             scroll_page: Cell::new(100.0),
+            rail: Cell::new(None),
+            rail_held: None,
             focus: None,
             hover: None,
             notice: None,
@@ -584,6 +589,38 @@ impl Model {
         }
         self.hover = None;
         self.dirty = true;
+    }
+
+    /// Offers a pointer event to the scrollbar (`scale`: device px per px of the offset); whether
+    /// it was the bar's.
+    pub fn bar(&mut self, event: &glaze_ui::Event, scale: f32) -> bool {
+        use glaze_ui::{Button, Event};
+        let Some(rail) = self.rail.get() else {
+            self.rail_held = None;
+            return false;
+        };
+        let at = match (*event, self.rail_held) {
+            (Event::Press(p, Button::Left), _) if rail.near(p.at) => {
+                self.rail_held = Some(rail.hold(p.at));
+                p.at
+            }
+            (Event::Move(p), Some(_)) => p.at,
+            (Event::Release(_, Button::Left), Some(_)) => {
+                self.rail_held = None;
+                self.dirty = true;
+                return true;
+            }
+            (Event::CaptureLost | Event::Cancelled | Event::Deactivated, Some(_)) => {
+                self.rail_held = None;
+                self.dirty = true;
+                return false;
+            }
+            _ => return false,
+        };
+        let held = self.rail_held.unwrap_or_default();
+        (self.scroll, self.glide) = (rail.offset(held, at) / scale, None);
+        self.dirty = true;
+        true
     }
 
     /// Moves a glide on to this frame: 90 % of the way after about 125 ms.

@@ -12,7 +12,7 @@ use glaze_ui::icons::Icon;
 use glaze_ui::layout::Stack;
 use glaze_ui::{Accessory, HitId, Lead, ListRow, Rect, Scroll};
 
-use super::kit::{CARD_INSET, Kit, PAGE, header, link, note, note_height, row_separator};
+use super::kit::{CARD_INSET, Kit, PAGE, header, link, note, note_height};
 use super::{Cx, Effect, LIST, Panel, Reply};
 
 const RADIO: HitId = 1;
@@ -150,9 +150,6 @@ impl Panel for Bluetooth {
                     let mut rows = Stack::column(inner, 0.0);
                     for (i, device) in devices.iter().enumerate() {
                         let rect = rows.next(row_h);
-                        if i > 0 {
-                            row_separator(f, inner, rect.top);
-                        }
                         let asked = self.asked.as_ref().is_some_and(|asked| asked.id == device.id);
                         let row = ListRow {
                             id: LIST + i as HitId,
@@ -220,6 +217,10 @@ impl Panel for Bluetooth {
                 Effect::Redraw
             }
         }
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

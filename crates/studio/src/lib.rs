@@ -714,6 +714,11 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
                     editing::plugins::pairing::character(&mut studio.borrow_mut().app, msg.wParam.0);
                     continue;
                 }
+                if msg.message == WM_CHAR && studio.borrow().app.window == Some(msg.hwnd) {
+                    let mut s = studio.borrow_mut();
+                    panel::typing(&mut s.app, msg.wParam.0);
+                    s.sync_field();
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 // Shortcuts read this message's GetKeyState. Consume them before removing

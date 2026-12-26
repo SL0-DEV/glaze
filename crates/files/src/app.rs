@@ -332,7 +332,7 @@ impl App {
         let backdrop = glaze_app::backdrop::Client::new();
         let theme = glaze_app::look::load(scheme_override);
         let s = surface.scale();
-        surface.set_background(theme.color.surface);
+        surface.set_background(glaze_app::parts::ground(theme.dark(), theme.color.surface));
         surface.set_frame(theme.scheme == Scheme::Dark, theme.color.surface);
         let field = || {
             TextField::new(
@@ -1845,7 +1845,12 @@ impl App {
             Command::SortBy(_) | Command::GroupBy(_) => {
                 match command {
                     Command::SortBy(column) => {
-                        self.sort.descending = self.sort.column == column && !self.sort.descending;
+                        // First the newest and the largest, but names from A.
+                        self.sort.descending = if self.sort.column == column {
+                            !self.sort.descending
+                        } else {
+                            matches!(column, Column::Modified | Column::Size)
+                        };
                         self.sort.column = column;
                     }
                     Command::GroupBy(group) => self.sort.group = group,
@@ -3068,6 +3073,51 @@ impl App {
         }
     }
 
+    /// The scroll views on screen, the one on top first: their bars take the pointer before what
+    /// lies under them.
+    fn scroll_views(&mut self) -> Vec<&mut Scroll> {
+        if let Some(palette) = &mut self.palette {
+            return vec![&mut palette.scroll];
+        }
+        if let Some(rename) = &mut self.batch_rename {
+            return vec![&mut rename.scroll];
+        }
+        if self.quick_look {
+            return vec![&mut self.preview_scroll];
+        }
+        let columns = self.columns_open();
+        let mut views = vec![&mut self.sidebar_scroll];
+        if self.storage.active() {
+            return views;
+        }
+        if !self.geometry.preview_pane.is_empty() {
+            views.push(&mut self.preview_scroll);
+        }
+        if let Some(split) = &mut self.split {
+            views.push(&mut split.other.scroll);
+        }
+        if columns {
+            views.extend(self.columns.scrolls());
+        }
+        views.push(&mut self.scroll);
+        views
+    }
+
+    /// Offers a pointer event to the scrollbars; whether one of them took it.
+    fn scrollbars(&mut self, event: &Event) -> glaze_ui::Touch {
+        use glaze_ui::Touch;
+        let now = Instant::now();
+        let mut seen = Touch::None;
+        for view in self.scroll_views() {
+            match view.pointer(event, now) {
+                Touch::Taken => return Touch::Taken,
+                Touch::Seen => seen = Touch::Seen,
+                Touch::None => {}
+            }
+        }
+        seen
+    }
+
     pub fn event(&mut self, ui: &mut Ui, id: SurfaceId, event: Event) -> Result<bool> {
         if self.menu.owns(id) {
             if let Some(Outcome::Chosen(command)) = self.menu.handle(ui, id, &event) {
@@ -3080,6 +3130,15 @@ impl App {
         }
         if matches!(event, Event::Press(..) | Event::DoubleClick(..) | Event::Wheel(..)) {
             self.name_at = None;
+        }
+        let bars = if self.menu.is_open() || self.drag.is_some() || self.tab_drag.carry.is_some() {
+            glaze_ui::Touch::None
+        } else {
+            self.scrollbars(&event)
+        };
+        if bars == glaze_ui::Touch::Taken {
+            self.interaction.hover = None;
+            return Ok(true);
         }
         let hit = |app: &Self, at: Point| {
             app.surface
@@ -3380,7 +3439,7 @@ impl App {
                         }
                     }
                     _ => {
-                        if !changed {
+                        if !changed && bars == glaze_ui::Touch::None {
                             return Ok(false);
                         }
                     }
@@ -3579,7 +3638,7 @@ impl App {
     pub fn reload_look(&mut self) -> Result<()> {
         self.theme = glaze_app::look::load(self.scheme_override);
         self.window_geometry = None;
-        self.surface.set_background(self.theme.color.surface);
+        self.surface.set_background(glaze_app::parts::ground(self.theme.dark(), self.theme.color.surface));
         self.surface
             .set_frame(self.theme.scheme == Scheme::Dark, self.theme.color.surface);
         let field = self.field.clone();
@@ -4347,6 +4406,7 @@ pub(super) mod tests {
             files.filter_map(|entry| entry.name.chars().next()).collect()
         };
         let mut ui = Ui::new()?;
+        crate::order::remember(&path, Sort::default())?;
         let mut app = App::new(path.clone(), Some(Scheme::Dark))?;
         wait(&mut app, |app| !app.loading);
         assert_eq!(names(&app), "abc");
@@ -4380,13 +4440,16 @@ pub(super) mod tests {
         app.key(&mut ui, 0x1b, Default::default())?;
         assert!(app.field == Field::None && root.join("a.txt").exists());
 
-        app.command(Command::SortBy(Column::Modified))?;
+        // The first click on a date puts the newest on top.
         app.command(Command::SortBy(Column::Modified))?;
         wait(&mut app, |app| names(app) == "bca");
-        // Another folder has an order of its own, and this one is as it was left.
+        let newest = app.sort;
+        // A folder without an order of its own follows the one chosen last, and one with an order
+        // keeps it.
         app.navigate(root.join("inside").to_string_lossy().into_owned(), true)?;
         wait(&mut app, |app| !app.loading);
-        assert_eq!(app.sort, Sort::default());
+        assert_eq!(app.sort, newest);
+        app.command(Command::SortBy(Column::Name))?;
         app.navigate(path.clone(), true)?;
         wait(&mut app, |app| !app.loading);
         assert_eq!(names(&app), "bca");

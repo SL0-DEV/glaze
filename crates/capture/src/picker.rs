@@ -5,8 +5,10 @@ use glaze_app::{
     glaze_ui::{
         Cursor, Image, Op, Point, Rect, Rgba, Role, ShadowLevel, TextRole,
         el::{self, Align, El, Handled, KeyCode, PointerEvent, PointerPhase, Tx, el, row, text, token},
-        icons::Icon,
+        icons::{Icon, IconPath},
     },
+    kit::{Menu, MenuItem},
+    ocr::Word,
     parts,
 };
 use glaze_config::RecordingConfig;
@@ -34,6 +36,34 @@ pub enum Choice {
     Cancel,
 }
 
+/// What is made of the chosen part.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Picture,
+    Video,
+    /// Its words, copied.
+    Text,
+    /// All of a page, by scrolling down it.
+    Scroll,
+    /// A window, or a piece of one, kept on top as a live picture.
+    Live,
+}
+
+impl Mode {
+    /// It wants a window, not the whole display.
+    fn of_window(self) -> bool {
+        matches!(self, Self::Scroll | Self::Live)
+    }
+}
+
+/// A menu of the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    Later,
+    Size,
+}
+
 /// What the displays' pickers share.
 #[derive(Default)]
 pub struct Session {
@@ -41,12 +71,10 @@ pub struct Session {
     /// The display the pointer is on: it has the bar.
     pub here: usize,
     pub with_pointer: bool,
-    pub text: bool,
-    pub record: bool,
-    pub scroll: bool,
-    /// Keep a window, or a piece of one, on top as a live picture.
-    pub live: bool,
-    /// Draw on the chosen area before it is kept, and the display where that goes on.
+    pub mode: Mode,
+    /// The words on each display, once they are read: asked for with the first look for text.
+    pub words: Vec<Option<Vec<Word>>>,
+    /// Draw on a picture before it is kept, and the display where that goes on.
     pub markup: bool,
     pub sketching: Option<usize>,
     pub marks: Vec<glaze_app::marks::Mark>,
@@ -60,10 +88,24 @@ pub struct Session {
 }
 
 impl Session {
-    /// It wants a window, not the whole display.
-    fn of_window(&self) -> bool {
-        self.scroll || self.live
+    /// The words of a display with their middle in `area`: what a selection there copies.
+    pub fn taken(&self, display: usize, area: Rect) -> Vec<Word> {
+        let words = self.words.get(display).and_then(Option::as_ref).filter(|_| self.mode == Mode::Text);
+        let inside = |word: &&Word| area.contains(word.bounds.center());
+        words.map(|words| words.iter().filter(inside).cloned().collect()).unwrap_or_default()
     }
+}
+
+/// The lines words stand in, as the places they take, with some air around them.
+fn lines(words: &[Word], air: f32) -> Vec<Rect> {
+    let mut lines: Vec<(usize, Rect)> = Vec::new();
+    for word in words {
+        match lines.last_mut() {
+            Some((line, rect)) if *line == word.line => *rect = rect.union(word.bounds),
+            _ => lines.push((word.line, word.bounds)),
+        }
+    }
+    lines.into_iter().map(|(_, rect)| rect.inflate(air)).collect()
 }
 
 pub struct Picker {
@@ -76,7 +118,7 @@ pub struct Picker {
     pressed: Option<Point>,
     adjusted: Option<Rect>,
     pub space: bool,
-    sizes: bool,
+    menu: Option<Opened>,
     pub sketch: Option<Sketch>,
 }
 
@@ -93,7 +135,7 @@ impl Picker {
             pressed: None,
             adjusted: None,
             space: false,
-            sizes: false,
+            menu: None,
             sketch: None,
         }
     }
@@ -149,9 +191,13 @@ impl Picker {
             self.display.size(),
         ))
     }
-    /// The window under the pointer, or the display when there is none.
+    /// The line of words under the pointer where words are wanted, else the window, or the display
+    /// when there is none.
     fn under(&self) -> Option<Rect> {
         let at = self.at?;
+        if let Some(line) = self.lines().into_iter().find(|line| line.contains(at)) {
+            return Some(line);
+        }
         let window = self
             .display
             .windows
@@ -159,6 +205,12 @@ impl Picker {
             .find(|(w, _)| w.contains(at))
             .map(|(w, _)| *w);
         Some(window.unwrap_or(self.display.whole()))
+    }
+    /// Every line of words on this display, while words are wanted.
+    fn lines(&self) -> Vec<Rect> {
+        let session = self.session.borrow();
+        let words = session.words.get(self.index).and_then(Option::as_ref);
+        words.filter(|_| session.mode == Mode::Text).map_or_else(Vec::new, |words| lines(words, 3.0 * self.display.scale))
     }
     fn colour(&self) -> Option<[u8; 4]> {
         let at = self.at?;
@@ -168,7 +220,12 @@ impl Picker {
     pub fn choose(&mut self, choice: Choice) {
         let mut session = self.session.borrow_mut();
         match choice {
-            Choice::Area(index, area) if session.markup && index == self.index && self.sketch.is_none() => {
+            Choice::Area(index, area)
+                if session.markup
+                    && session.mode == Mode::Picture
+                    && index == self.index
+                    && self.sketch.is_none() =>
+            {
                 session.sketching = Some(index);
                 self.sketch = Some(Sketch::new(area, self.display.size(), self.display.scale));
                 (self.pressed, self.adjusted) = (None, None);
@@ -192,24 +249,21 @@ impl Picker {
             session.marks = sketch.finish();
         }
     }
-    /// One way to take it, instead of the others: record, text, scroll, live or markup.
-    fn mode(&self, of: impl Fn(&mut Session) -> &mut bool) {
+    /// Another thing to make of it. Its key again goes back to a picture.
+    fn mode(&self, mode: Mode, again: bool) {
         let mut session = self.session.borrow_mut();
-        let on = !*of(&mut session);
-        let s = &mut *session;
-        (s.record, s.text, s.scroll, s.live, s.markup) = (false, false, false, false, false);
-        *of(s) = on;
+        session.mode = if again && session.mode == mode { Mode::Picture } else { mode };
     }
-    /// One of the switches under the bar, by its key.
-    fn flip(&self, option: &str) {
+    /// Turns something of the recording on or off.
+    fn flip(&self, option: fn(&mut RecordingConfig) -> &mut bool) {
         let on = &mut self.session.borrow_mut().recording;
-        let on = match option {
-            "sound" => &mut on.sound,
-            "mic" => &mut on.mic,
-            "pointer" => &mut on.pointer,
-            _ => &mut on.gif,
-        };
-        *on = !*on;
+        *option(on) = !*option(on);
+    }
+    /// Whether pictures are drawn on first. Asked for while something else is made: a picture is.
+    fn mark_up(&self) {
+        let mut session = self.session.borrow_mut();
+        session.markup = session.mode != Mode::Picture || !session.markup;
+        session.mode = Mode::Picture;
     }
     fn whole(&self) -> Choice {
         Choice::Area(self.index, self.display.whole())
@@ -262,7 +316,12 @@ impl Model for Picker {
         let dragged = sketch.map(|s| s.area).or_else(|| self.dragged().filter(|_| !color));
         let bright = dragged.or_else(|| self.under().filter(|_| self.pressed.is_none()));
         let picture = self.display.image.clone();
-        let (scale, at) = (self.display.scale, self.at.filter(|_| sketch.is_none() && (color || dragged.is_some())));
+        let words = self.session.borrow().mode == Mode::Text;
+        let (scale, at) = (self.display.scale, self.at.filter(|_| sketch.is_none() && (color || dragged.is_some() && !words)));
+        // What can be copied stands out, and what will be is marked.
+        let readable = self.lines();
+        let taken = bright.map(|area| self.session.borrow().taken(self.index, area)).unwrap_or_default();
+        let (count, taken) = (taken.len(), lines(&taken, 2.0 * scale));
         let zoomed = at.map(|at| Arc::new(magnified(&picture, at, (TIMES * scale).round() as u32)));
         let marks = sketch.map(|s| s.draw(&picture)).unwrap_or_default();
         let mut root = el()
@@ -290,6 +349,10 @@ impl Model for Picker {
                         radius: 0.0,
                         color: Rgba::new(0.0, 0.0, 0.0, 0.42),
                     });
+                    for line in &readable {
+                        let part = line.intersect(rect);
+                        f.push(Op::Image { rect: part, image: picture.clone(), opacity: 1.0, source: Some(part) });
+                    }
                     let Some(area) = bright else { return };
                     // The chosen part on top as it is, so only its own pixels change as it grows.
                     f.push(Op::Image {
@@ -298,6 +361,14 @@ impl Model for Picker {
                         opacity: 1.0,
                         source: Some(area),
                     });
+                    for line in &taken {
+                        let color = f.theme.color.accent.with_alpha(0.38);
+                        f.push(Op::Fill { rect: *line, radius: 3.0 * scale, color });
+                    }
+                    // A line of words is marked, not framed.
+                    if readable.contains(&area) {
+                        return;
+                    }
                     let line = (1.5 * scale).round().max(1.0);
                     let edge = area.inflate(line / 2.0).intersect(rect.inflate(-line / 2.0));
                     f.push(Op::Stroke {
@@ -315,7 +386,11 @@ impl Model for Picker {
                 .h_full(),
             );
         if let Some(area) = dragged.filter(|_| sketch.is_none_or(Sketch::resizing)) {
-            root = root.child(badge(area, scale, self.display.size()));
+            let label = match count {
+                0 => format!("{} × {}", area.width(), area.height()),
+                words => parts::counted(words, "word", "words"),
+            };
+            root = root.child(badge(label, area, scale, self.display.size()));
         }
         if let (Some(at), Some(image)) = (at, zoomed) {
             root = root.child(loupe(
@@ -331,18 +406,14 @@ impl Model for Picker {
         }
         let session = self.session.borrow();
         if session.here == self.index && session.sketching.is_none() && self.pressed.is_none() && !color {
-            let width = self.window.size().0;
-            root = root
-                .children(session.record.then(|| recording(session.recording, width)))
-                .child(bar(&session, width, self.sizes, self.display.size()));
+            root = root.child(bar(&session, self.window.size().0, self.menu, self.display.size()));
         }
         root
     }
 }
 
 /// "640 × 360" by the area's corner, inside the display.
-fn badge(area: Rect, scale: f32, (w, h): (f32, f32)) -> El<Picker> {
-    let label = format!("{} × {}", area.width(), area.height());
+fn badge(label: String, area: Rect, scale: f32, (w, h): (f32, f32)) -> El<Picker> {
     let (width, height) = (label.chars().count() as f32 * 7.6 + 20.0, 26.0);
     let x = (area.left / scale).min(w / scale - width - 8.0).max(8.0);
     let below = area.bottom / scale + 8.0;
@@ -434,30 +505,161 @@ fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32), colour: S
         )
 }
 
-fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Picker> {
-    let compact = width < 840.;
-    let of_window = session.of_window();
-    let max = match (compact, of_window) {
-        (true, true) => 445.,
-        (true, false) => 535.,
-        (false, true) => 890.,
-        (false, false) => 1050.,
+pub const TEXT: Icon = Icon::Path(&IconPath {
+    name: "scan-text",
+    d: "M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M7 8h8 M7 12h10 M7 16h6",
+});
+pub const MIC_OFF: Icon = Icon::Path(&IconPath {
+    name: "mic-off",
+    d: "M12 19v3 M15 9.34V5a3 3 0 0 0-5.68-1.33 M16.95 16.95A7 7 0 0 1 5 12v-2 M18.89 13.23A7 7 0 0 0 19 12v-2 M2 2l20 20 M9 9v3a3 3 0 0 0 5.12 2.12",
+});
+
+/// The kinds of capture, with their keys.
+const MODES: [(Mode, Icon, &str, &str); 5] = [
+    (Mode::Picture, Icon::Camera, "Picture", "A picture"),
+    (Mode::Video, Icon::Video, "Video", "Record a video (V)"),
+    (Mode::Text, TEXT, "Text", "Copy words (T)"),
+    (Mode::Scroll, Icon::ArrowDown, "Scroll", "A whole page, by scrolling down it (L)"),
+    (Mode::Live, Icon::Eye, "Live", "Keep a window, or a piece of it, live on top (W)"),
+];
+
+/// The shapes an area can be held to, by [`Session::preset`]. From the fifth on they are sizes.
+const SHAPES: [&str; 7] = ["Free", "Square", "4 ∶ 3", "16 ∶ 9", "640 × 480", "1280 × 720", "1920 × 1080"];
+
+/// The one bar: what is made of the capture on its left, and how on its right.
+fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) -> El<Picker> {
+    let compact = width < 800.0;
+    let mode = session.mode;
+    let on = |el: El<Picker>, on: bool| if on { el.fill(token::FILL).color(token::LABEL) } else { el.color(token::SECONDARY) };
+    let piece = |key: &'static str, role: Role| {
+        row()
+            .key(key)
+            .h(34.0)
+            .min_w(34.0)
+            .gap(7.0)
+            .radius(9.0)
+            .align(Align::Center)
+            .justify(el::Justify::Center)
+            .role(role)
+            .cascade_ink()
+            .cursor(Cursor::Arrow)
     };
-    let wide = (width - 20.).min(max);
-    use glaze_app::kit::{Menu, MenuItem};
-    let mut menu = Menu::new().on_dismiss(|m: &mut Picker| m.sizes = false);
-    for (i, name) in [
-        "Free",
-        "Square",
-        "4 ∶ 3",
-        "16 ∶ 9",
-        "640 × 480",
-        "1280 × 720",
-        "1920 × 1080",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let modes = MODES.map(|(which, glyph, name, hint)| {
+        let named = !compact || which == mode;
+        on(piece(name, Role::RadioButton), which == mode)
+            .label(name)
+            .checked(which == mode)
+            .tooltip(hint)
+            .pad_x(if named { 11.0 } else { 0.0 })
+            .child(el::icon(glyph).size(16.0))
+            .children(named.then(|| text(name)))
+            .on_press(move |m: &mut Picker| m.mode(which, false))
+    });
+    // Something that is on or off, by its picture and, where there is room, its name.
+    let switch = |glyph: Option<Icon>, name: &'static str, named: bool, hint: &'static str, is: bool| {
+        on(piece(hint, Role::Switch), is)
+            .label(name)
+            .checked(is)
+            .tooltip(hint)
+            .pad_x(if named { 10.0 } else { 0.0 })
+            .children(glyph.map(|glyph| el::icon(glyph).size(16.0)))
+            .children(named.then(|| text(name)))
+    };
+    let tool = |glyph, name: &'static str| {
+        piece(name, Role::Button)
+            .label(name)
+            .tooltip(name)
+            .color(token::SECONDARY)
+            .child(el::icon(glyph).size(16.0))
+    };
+    let size = on(tool(Icon::Resize, "What to take (S)"), session.preset != 0)
+        .on_press(|m: &mut Picker| m.menu = Some(Opened::Size))
+        .overlay((open == Some(Opened::Size)).then(|| sizes(session, screen).overlay()));
+    let hint = |words: &'static str| text(words).color(token::SECONDARY).pad_x(6.0);
+    let options = match mode {
+        Mode::Picture => row()
+            .child(
+                switch(Some(Icon::Edit), "Draw on it", false, "Draw on it before it is kept (D)", session.markup)
+                    .on_press(|m: &mut Picker| m.mark_up()),
+            )
+            .child(
+                tool(Icon::Timer, "In a moment")
+                    .on_press(|m: &mut Picker| m.menu = Some(Opened::Later))
+                    .overlay((open == Some(Opened::Later)).then(|| later().overlay())),
+            )
+            .child({
+                let with = session.with_pointer;
+                switch(Some(Icon::Pointer), "Pointer", false, "Show the pointer", with)
+                    .on_press(move |m: &mut Picker| m.choose(Choice::Pointer(!with)))
+            })
+            .child(size),
+        Mode::Video => {
+            let RecordingConfig { sound, mic, pointer, gif, .. } = session.recording;
+            let (speaker, voice) = (if sound { Icon::Volume(2) } else { Icon::Mute }, if mic { Icon::Mic } else { MIC_OFF });
+            row()
+                .child(
+                    switch(Some(speaker), "Sound", !compact, "Everything you hear (P)", sound)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.sound)),
+                )
+                .child(
+                    switch(Some(voice), "Voice", !compact, "Your microphone (M)", mic)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.mic)),
+                )
+                .child(
+                    switch(Some(Icon::Pointer), "Pointer", false, "Show the pointer", pointer)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.pointer)),
+                )
+                .child(
+                    switch(None, "GIF", true, "Also save the first 15 seconds as a GIF", gif)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.gif)),
+                )
+                .child(size)
+        }
+        _ if compact => row(),
+        Mode::Text if session.words.iter().any(Option::is_none) => row().child(hint("Reading the screen…")),
+        Mode::Text => row().child(hint("Drag over words, or click a line")),
+        Mode::Scroll => row().child(hint("Click the page to scroll")),
+        Mode::Live => row().child(hint("Click a window, or drag over a piece")),
+    };
+    let wide = (width - 16.0).min(if compact { 470.0 } else { 772.0 });
+    row()
+        .key("bar")
+        .absolute(((width - wide) / 2.0).round(), 24.0)
+        .w(wide)
+        .h(50.0)
+        .pad_x(8.0)
+        .gap(2.0)
+        .radius(15.0)
+        .align(Align::Center)
+        .fill(el::Paint::Theme(|t| t.color.elevated.with_alpha(1.0)))
+        .shadow_level(ShadowLevel::Popover)
+        .cursor(Cursor::Arrow)
+        // A press on the bar beside its buttons isn't one on the screen under it.
+        .on_pointer(|_, _, _| false)
+        .children(modes)
+        .child(el().grow(1.0))
+        .child(options.gap(2.0).align(Align::Center))
+        .child(parts::rule())
+        .child(tool(Icon::Close, "Cancel (Esc)").on_press(|m: &mut Picker| m.choose(Choice::Cancel)))
+}
+
+/// What to take in one press, and the shape an area is held to.
+fn sizes(session: &Session, screen: (f32, f32)) -> Menu<Picker> {
+    let mut menu = Menu::new().on_dismiss(|m: &mut Picker| m.menu = None);
+    menu = menu.item(MenuItem::new("This display").shortcut("Enter").on_press(|m: &mut Picker| m.choose(m.whole())));
+    if session.mode == Mode::Picture {
+        if session.displays > 1 {
+            menu = menu.item(
+                MenuItem::new("Every display").shortcut("Ctrl+A").on_press(|m: &mut Picker| m.choose(Choice::Everything)),
+            );
+        }
+        if session.repeat {
+            menu = menu
+                .item(MenuItem::new("The last area again").shortcut("R").on_press(|m: &mut Picker| m.choose(Choice::Repeat)));
+        }
+    }
+    menu = menu.section("Shape of an area");
+    for (i, name) in SHAPES.into_iter().enumerate() {
         let (w, h) = [(640., 480.), (1280., 720.), (1920., 1080.)][i.saturating_sub(4)];
         menu = menu.item(
             MenuItem::new(name)
@@ -469,182 +671,15 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 }),
         );
     }
-    if session.repeat && !session.record && !of_window {
-        menu = menu.item(
-            MenuItem::new("Repeat last area")
-                .shortcut("R")
-                .on_press(|m: &mut Picker| m.choose(Choice::Repeat)),
-        );
-    }
-    let labelled = |key: &'static str, glyph: Icon, label: String, hint: &'static str| {
-        row()
-            .key(key)
-            .h(36.0)
-            .pad_x(if compact { 9. } else { 12. })
-            .gap(8.0)
-            .radius(9.0)
-            .align(Align::Center)
-            .role(Role::Button)
-            .label(label.clone())
-            .tooltip(hint)
-            .cursor(Cursor::Arrow)
-            .child(el::icon(glyph).size(17.0).color(token::LABEL))
-            .children((!compact).then(|| text(label).color(token::LABEL)))
-    };
-    let mut tools = row()
-        .align(Align::Center)
-        .gap(2.0)
-        .child(
-            text(if width < 1070. && !(of_window && !compact) {
-                ""
-            } else if session.record {
-                "Record an area or window"
-            } else if session.scroll {
-                "Pick a page to scroll"
-            } else if session.live {
-                "A window, or a piece of one"
-            } else if session.text {
-                "Drag to copy text"
-            } else if session.markup {
-                "Pick what to draw on"
-            } else {
-                "Drag or click a window"
-            })
-            .color(token::SECONDARY)
-            .grow(1.0)
-            .min_w(0.0),
+    menu
+}
+
+fn later() -> Menu<Picker> {
+    DELAYS.into_iter().fold(Menu::new().on_dismiss(|m: &mut Picker| m.menu = None), |menu, seconds| {
+        menu.item(
+            MenuItem::new(format!("In {seconds} seconds")).on_press(move |m: &mut Picker| m.choose(Choice::Later(seconds))),
         )
-        .child(parts::chosen(
-            labelled("record", Icon::Video, "Record".into(), "Record a video (V)")
-                .on_press(|m: &mut Picker| m.mode(|s| &mut s.record)),
-            session.record,
-        ))
-        .child(parts::chosen(
-            labelled("text", Icon::Notes, "Text".into(), "Copy text in an area (T)")
-                .on_press(|m: &mut Picker| m.mode(|s| &mut s.text)),
-            session.text,
-        ))
-        .child(parts::chosen(
-            labelled("scroll", Icon::ArrowDown, "Scroll".into(), "Scroll down a page (L)")
-                .on_press(|m: &mut Picker| m.mode(|s| &mut s.scroll)),
-            session.scroll,
-        ))
-        .child(parts::chosen(
-            labelled("live", Icon::Eye, "Live".into(), "Keep a window, or a piece of it, live on top (W)")
-                .on_press(|m: &mut Picker| m.mode(|s| &mut s.live)),
-            session.live,
-        ))
-        .child(parts::chosen(
-            labelled("markup", Icon::Edit, "Mark up".into(), "Draw on it before it is copied (D)")
-                .on_press(|m: &mut Picker| m.mode(|s| &mut s.markup)),
-            session.markup,
-        ));
-    if !of_window {
-        tools = tools.child(
-            labelled("display", Icon::Desktop, "Display".into(), "This whole display (Enter)")
-                .on_press(|m: &mut Picker| m.choose(m.whole())),
-        );
-    }
-    if session.displays > 1 && !session.record && !of_window {
-        tools = tools.child(
-            labelled("everything", Icon::Layers, "All".into(), "Every display (Ctrl+A)")
-                .on_press(|m: &mut Picker| m.choose(Choice::Everything)),
-        );
-    }
-    let delays = DELAYS.iter().map(|seconds| {
-        let seconds = *seconds;
-        row()
-            .key(format!("later/{seconds}"))
-            .size(36.0)
-            .radius(9.0)
-            .align(Align::Center)
-            .justify(el::Justify::Center)
-            .role(Role::Button)
-            .label(format!("In {seconds} seconds"))
-            .tooltip(format!("Take it in {seconds} seconds"))
-            .cursor(Cursor::Arrow)
-            .on_press(move |m: &mut Picker| m.choose(Choice::Later(seconds)))
-            .child(text(format!("{seconds}s")).color(token::LABEL))
-    });
-    let with = session.with_pointer;
-    tools = tools.child(parts::rule()).child(parts::chosen(
-        parts::tool(Icon::Resize, "Size and ratio (S)", |m: &mut Picker| m.sizes = true)
-            .overlay(sizes.then(|| menu.overlay())),
-        session.preset != 0,
-    ));
-    if !session.record && width >= 520. {
-        tools = tools.children(delays);
-    }
-    tools = tools
-        .child(parts::rule())
-        .children((!session.record).then(|| {
-            parts::chosen(
-                parts::tool(Icon::Pointer, "Show the pointer", move |m: &mut Picker| {
-                    m.choose(Choice::Pointer(!with))
-                }),
-                with,
-            )
-            .cursor(Cursor::Arrow)
-        }))
-        .child(
-            parts::tool(Icon::Close, "Cancel (Esc)", |m: &mut Picker| m.choose(Choice::Cancel)).cursor(Cursor::Arrow),
-        );
-    strip(tools, "bar", width, wide, 24.0)
-}
-
-/// A floating bar in the middle of the display's top edge.
-fn strip(tools: El<Picker>, key: &'static str, width: f32, wide: f32, top: f32) -> El<Picker> {
-    tools
-        .key(key)
-        .absolute((width - wide) / 2.0, top)
-        .w(wide)
-        .h(52.0)
-        .pad_x(16.0)
-        .radius(14.0)
-        .fill(el::Paint::Theme(|t| t.color.elevated.with_alpha(1.0)))
-        .shadow_level(ShadowLevel::Popover)
-        .cursor(Cursor::Arrow)
-        // A press on the bar beside its buttons isn't one on the screen under it.
-        .on_pointer(|_, _, _| false)
-}
-
-/// What goes into the recording, under the bar and before it starts.
-fn recording(on: RecordingConfig, width: f32) -> El<Picker> {
-    let compact = width < 720.;
-    let option = |key: &'static str, glyph: Icon, name: &'static str, hint: &'static str, on: bool, wide: f32| {
-        row()
-            .key(key)
-            .w(if compact { 84. } else { wide })
-            .h(36.)
-            .gap(8.)
-            .radius(9.)
-            .align(Align::Center)
-            .justify(el::Justify::Center)
-            .role(Role::Switch)
-            .label(name)
-            .checked(on)
-            .tooltip(hint)
-            .cursor(Cursor::Arrow)
-            .on_press(move |m: &mut Picker| m.flip(key))
-            .child(el::icon(glyph).size(17.).color(if on { token::LABEL } else { token::SECONDARY }))
-            .children((!compact).then(|| text(name).color(if on { token::LABEL } else { token::SECONDARY })))
-            .child(
-                el()
-                    .w(34.)
-                    .h(20.)
-                    .radius(10.)
-                    .fill(if on { token::ACCENT } else { token::FILL })
-                    .child(el().absolute(if on { 16. } else { 2. }, 2.).size(16.).radius(8.).fill(token::KNOB)),
-            )
-    };
-    let tools = row()
-        .align(Align::Center)
-        .justify(el::Justify::Between)
-        .child(option("sound", Icon::Speaker, "PC sound", "Everything you hear (P)", on.sound, 144.))
-        .child(option("mic", Icon::Mic, "Microphone", "Your voice (M)", on.mic, 164.))
-        .child(option("pointer", Icon::Pointer, "Pointer", "Show the pointer", on.pointer, 130.))
-        .child(option("gif", Icon::Images, "GIF", "Also save the first 15 seconds as a GIF", on.gif, 108.));
-    strip(tools, "recording", width, if compact { 368. } else { 596. }, 84.0)
+    })
 }
 
 fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
@@ -726,9 +761,12 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
         }
         return Handled::Yes;
     }
+    let mode = m.session.borrow().mode;
+    // A picture, or the words on one.
+    let still = matches!(mode, Mode::Picture | Mode::Text);
     match key {
         // Out of the drag first, then out of the capture.
-        KeyCode::ESCAPE if m.sizes => m.sizes = false,
+        KeyCode::ESCAPE if m.menu.is_some() => m.menu = None,
         KeyCode::ESCAPE if m.pressed.take().is_some() || m.adjusted.is_some() => m.adjusted = None,
         KeyCode::SPACE if m.pressed.is_some() => m.space = true,
         KeyCode::LEFT | KeyCode::RIGHT | KeyCode::UP | KeyCode::DOWN => {
@@ -742,33 +780,29 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
             let rect = m.dragged().or_else(|| m.under()).unwrap_or_else(|| m.display.whole());
             m.adjusted = Some(placed(rect, dx, dy, tx.modifiers().shift, m.display.size()));
         }
-        _ if key == KeyCode::of('L') => m.mode(|s| &mut s.scroll),
-        _ if key == KeyCode::of('W') => m.mode(|s| &mut s.live),
-        _ if key == KeyCode::of('V') => m.mode(|s| &mut s.record),
-        _ if key == KeyCode::of('P') && m.session.borrow().record => m.flip("sound"),
-        _ if key == KeyCode::of('M') && m.session.borrow().record => m.flip("mic"),
-        _ if key == KeyCode::of('S') => m.sizes = !m.sizes,
+        _ if key == KeyCode::of('V') => m.mode(Mode::Video, true),
+        _ if key == KeyCode::of('T') => m.mode(Mode::Text, true),
+        _ if key == KeyCode::of('L') => m.mode(Mode::Scroll, true),
+        _ if key == KeyCode::of('W') => m.mode(Mode::Live, true),
+        _ if key == KeyCode::of('P') && mode == Mode::Video => m.flip(|r| &mut r.sound),
+        _ if key == KeyCode::of('M') && mode == Mode::Video => m.flip(|r| &mut r.mic),
+        _ if key == KeyCode::of('D') => m.mark_up(),
+        _ if key == KeyCode::of('S') => m.menu = if m.menu == Some(Opened::Size) { None } else { Some(Opened::Size) },
         _ if key == KeyCode::of('C') => {
             if let Some(pixel) = m.colour() {
                 m.choose(Choice::Colour(pixel, tx.modifiers().shift));
             }
         }
-        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record && !m.session.borrow().of_window() => {
-            m.choose(Choice::Repeat)
-        }
+        _ if key == KeyCode::of('R') && still && m.session.borrow().repeat => m.choose(Choice::Repeat),
         KeyCode::ESCAPE => m.choose(Choice::Cancel),
-        _ if key == KeyCode::of('T') => m.mode(|s| &mut s.text),
-        _ if key == KeyCode::of('D') => m.mode(|s| &mut s.markup),
-        KeyCode::ENTER if m.session.borrow().of_window() && m.dragged().is_none() => {
+        KeyCode::ENTER if mode.of_window() && m.dragged().is_none() => {
             if let Some(area) = m.under() {
                 m.session.borrow_mut().window = m.display.windows.iter().find(|(r, _)| *r == area).map(|(_, id)| *id);
                 m.choose(Choice::Area(m.index, area));
             }
         }
         KeyCode::ENTER => m.choose(m.dragged().map_or_else(|| m.whole(), |r| Choice::Area(m.index, r))),
-        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record && !m.session.borrow().of_window() => {
-            m.choose(Choice::Everything)
-        }
+        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && still => m.choose(Choice::Everything),
         _ => return Handled::No,
     }
     Handled::Yes

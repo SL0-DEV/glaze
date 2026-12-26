@@ -3,8 +3,10 @@
 //! (`views::plugin`), and clicks go back to the plugin as actions.
 use std::time::Instant;
 
+use glaze_ui::Event;
 use glaze_widgets::plugins::{FaceStatus, Plugins};
 use serde_json::json;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 
 use super::Widgets;
 use super::model::{Model, Widget, plugin_face};
@@ -160,6 +162,34 @@ impl Widgets {
 
     /// A wheel over plugin widget `id`: the `scroll` pane under the pointer moves, and its
     /// `on_reach_end` goes to the plugin when the scroll heads to the end.
+    /// Offers a pointer event to widget `id`'s scrollbars; whether it was theirs.
+    pub(super) fn scrollbars(&mut self, id: &str, event: &Event) -> bool {
+        use glaze_ui::Touch;
+        let Some(entry) = self.entries.get_mut(id) else { return false };
+        let touch = if entry.model.kind == Widget::Plugin {
+            super::views::plugin::scroll::pointer(id, event, Instant::now())
+        } else if entry.model.bar(event, entry.dpi_scale * entry.tokens.scale) {
+            Touch::Taken
+        } else {
+            Touch::None
+        };
+        if touch != Touch::None {
+            entry.model.dirty = true;
+            entry.model.next = Some(Instant::now());
+        }
+        if touch == Touch::Taken {
+            match event {
+                // The bar goes on following beyond the widget.
+                // SAFETY: our own window; the release below or a lost capture ends it.
+                Event::Press(..) => drop(unsafe { SetCapture(entry.surface.hwnd()) }),
+                // SAFETY: this thread's capture, taken by the press.
+                Event::Release(..) => drop(unsafe { ReleaseCapture() }),
+                _ => {}
+            }
+        }
+        touch == Touch::Taken
+    }
+
     pub(super) fn plugin_wheel(&mut self, id: &str, at: glaze_ui::Point, delta: i16) {
         let wheeled = super::views::plugin::scroll::wheel(id, at, delta, Instant::now());
         if let Some(action) = wheeled.reach_end {

@@ -245,9 +245,7 @@ impl Launcher {
             self.draw_field(f, well, text);
             let (tabs, rest) = Rect { top: well.bottom + f.px(4.0), bottom: panel.bottom - f.px(8.0), ..panel }.take_top(f.px(TABS), f.px(8.0));
             self.draw_tabs(f, tabs);
-            f.separator(0.0, panel.right + panel.left, rest.top - f.px(1.0));
             let (footer, body) = rest.take_bottom(f.px(FOOTER), f.px(8.0));
-            f.separator(0.0, panel.right + panel.left, body.bottom);
             self.draw_body(f, body);
             self.draw_footer(f, footer);
             height
@@ -332,7 +330,6 @@ impl Launcher {
             self.draw_list(f, Rect { right: body.left + width, ..body });
             if self.pane() {
                 let line = body.left + width + f.px(6.0);
-                f.separator_v(body.top, body.bottom, line);
                 self.draw_pane(f, Rect { left: line + f.px(12.0), top: body.top + f.px(12.0), bottom: body.bottom - f.px(8.0), ..body });
             }
         }
@@ -590,11 +587,12 @@ impl Launcher {
             Some(details) => details,
             None => &Details::default(),
         };
+        // On a card, apart from the list.
+        let pane = f.card(pane);
         let line = f.px(24.0);
         let (facts_at, body) = pane.take_bottom(facts.len() as f32 * line, f.px(8.0));
         let mut y = facts_at.top;
         for (name, value) in facts {
-            f.separator(pane.left, pane.right, y);
             let row = Rect::new(pane.left, y, pane.width(), line);
             let (name_at, value_at) = row.take_left(f.px(64.0), f.px(8.0));
             f.text_in(name_at, name, TextRole::Footnote, c.tertiary, Align::Start);

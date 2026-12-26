@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use glaze_app::{
     Handle,
     glaze_ui::{Rect, Theme, el::Modifiers, platform::windows::host},
-    picture,
+    parts, picture,
 };
 use glaze_writing::{Dresser, Inks, Page, Wear, color, style};
 use std::{
@@ -380,9 +380,9 @@ impl Editor {
                 },
                 size: size as f32 * 0.75,
                 headings: [1.75, 1.4, 1.18],
-                inks: Inks::of(t, t.color.surface),
+                inks: Inks::of(t, parts::paper(t.dark(), t.color.surface)),
             },
-            background: color(t.color.surface),
+            background: color(parts::paper(t.dark(), t.color.surface)),
             dark: t.dark(),
             zoom,
             wrap: wrap || notes,

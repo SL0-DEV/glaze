@@ -1910,6 +1910,7 @@ dependencies = [
  "glaze-app",
  "glaze-assist",
  "glaze-config",
+ "glaze-index",
  "log",
  "serde",
  "serde_json",

@@ -1,4 +1,5 @@
-//! How each folder was last sorted and grouped, kept between windows and restarts.
+//! How each folder was last sorted and grouped, kept between windows and restarts. A folder
+//! nobody chose an order for is sorted as the last one that was.
 //!
 //! It has its own file, read again for every folder: each Files window writes all of its
 //! preferences at once, so an older window would undo what a newer one remembered.
@@ -13,6 +14,9 @@ const KEPT: usize = 500;
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     folders: Vec<Folder>,
+    /// The order chosen last, wherever that was.
+    #[serde(default)]
+    last: Option<Sort>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -26,16 +30,14 @@ fn file() -> anyhow::Result<PathBuf> {
     Ok(glaze_config::dir()?.join("files-folders.json"))
 }
 
-/// The order chosen for a folder, if there is one. The Recycle Bin starts with what was
-/// deleted last.
+/// The order chosen for a folder, or else the one chosen last anywhere. The Recycle Bin starts
+/// with what was deleted last.
 pub fn of(path: &str) -> Option<Sort> {
-    let chosen = file().ok().and_then(|file| find(&read(&file), path));
-    chosen.or_else(|| {
-        crate::trash::is(path).then_some(Sort {
-            column: Column::Modified,
-            descending: true,
-            group: None,
-        })
+    let saved = file().map(|file| read(&file)).unwrap_or_default();
+    find(&saved, path).or(if crate::trash::is(path) {
+        Some(Sort { column: Column::Modified, descending: true, group: None })
+    } else {
+        saved.last
     })
 }
 
@@ -64,6 +66,10 @@ fn find(saved: &Saved, path: &str) -> Option<Sort> {
 fn write(file: &Path, path: &str, sort: Sort) -> anyhow::Result<()> {
     let mut saved = read(file);
     saved.folders.retain(|f| !same(&f.path, path));
+    // The groups stay with the folder they were made for.
+    if !crate::trash::is(path) {
+        saved.last = Some(Sort { group: None, ..sort });
+    }
     let path = path.to_owned();
     saved.folders.insert(0, Folder { path, sort });
     saved.folders.truncate(KEPT);
@@ -95,6 +101,9 @@ mod tests {
         assert_eq!(find(&saved, r"d:\games\"), Some(newest));
         assert_eq!(find(&saved, "D:"), Some(Sort::default()));
         assert_eq!(find(&saved, r"D:\Games\Mods"), None);
+        assert_eq!(saved.last, Some(Sort::default()), "what the other folders follow");
+        write(&file, r"D:\Games", newest).unwrap();
+        assert_eq!(read(&file).last, Some(Sort { group: None, ..newest }), "without the groups");
 
         for n in 0..KEPT {
             write(&file, &format!(r"D:\{n}"), newest).unwrap();

@@ -1464,7 +1464,6 @@ pub fn performance(m: &App) -> El<App> {
         }
     }
     detail = detail
-        .child(el::el().h(1.).w_full().fill(token::SEPARATOR))
         .child(top_list);
 
     row()
@@ -1473,7 +1472,6 @@ pub fn performance(m: &App) -> El<App> {
         .grow(1.)
         .gap(8.)
         .child(device_list)
-        .child(el::el().w(1.).h_full().fill(token::SEPARATOR))
         .child(detail)
 }
 

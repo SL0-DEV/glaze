@@ -334,6 +334,10 @@ pub trait Panel {
     fn slide(&mut self, _id: HitId, _value: f32, _done: bool, _cx: &mut Cx) -> Effect {
         Effect::None
     }
+    /// The panel's scroll view, whose bar the pointer can hold.
+    fn scrolls(&mut self) -> Option<&mut glaze_ui::Scroll> {
+        None
+    }
     /// The wheel over hit `id` (or the body): lists scroll.
     fn wheel(&mut self, _id: Option<HitId>, _delta: i16, _cx: &mut Cx) -> Effect {
         Effect::None
@@ -2198,6 +2202,24 @@ impl Flyouts {
             }
             event => event,
         };
+        if let Some(open) = &mut self.open
+            && open.drag.is_none()
+            && let Some(scroll) = open.panel.scrolls()
+        {
+            let touch = scroll.pointer(event, Instant::now());
+            open.dirty |= touch != glaze_ui::Touch::None;
+            if touch == glaze_ui::Touch::Taken {
+                match *event {
+                    // The bar goes on following beyond the panel.
+                    // SAFETY: our own window; the release below or a lost capture ends it.
+                    Event::Press(..) => drop(unsafe { SetCapture(self.surface.hwnd()) }),
+                    // SAFETY: this thread's capture, taken by the press.
+                    Event::Release(..) => drop(unsafe { ReleaseCapture() }),
+                    _ => {}
+                }
+                return;
+            }
+        }
         match *event {
             Event::Move(p) => {
                 if self.lift(ui, Some(p.at)) {

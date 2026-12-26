@@ -157,9 +157,6 @@ pub fn draw(
                     if !r.intersects(&body) {
                         continue;
                     }
-                    if i > 0 {
-                        f.separator(r.left, r.right, r.top);
-                    }
                     let (sym, r) = r.take_left(px(28.), px(8.));
                     let color = if h.directory {
                         c.secondary

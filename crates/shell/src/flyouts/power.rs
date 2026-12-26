@@ -9,7 +9,7 @@ use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, ButtonKind, HitId, Lead, ListRow, Rect, TextRole};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
-use super::kit::{Kit, header, list_card, row_separator};
+use super::kit::{Kit, header, list_card};
 use super::{Cx, Effect, LIST, Panel};
 
 const CANCEL: HitId = 1;
@@ -116,8 +116,7 @@ impl Panel for Power {
                 for (i, (_, label, icon)) in ACTIONS.iter().enumerate() {
                     if i == 2 {
                         // Separate immediate low-risk actions (Lock, Sleep) from session-ending ones.
-                        let line = rows.next(sep_h);
-                        row_separator(f, inner, line.top + f.px(4.0));
+                        rows.next(sep_h);
                     }
                     let row = ListRow {
                         id: LIST + i as HitId,

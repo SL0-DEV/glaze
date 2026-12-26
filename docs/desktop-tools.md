@@ -22,7 +22,7 @@ The apps are native and share one window, one set of controls and one theme with
 
 Open a folder or drop pictures onto Photos. `glaze-photos <file or folder>` opens one and `--edit <file>` goes straight to the editor. Windows supplies the decoders for JPEG, PNG, WebP, GIF, HEIC, AVIF, BMP, TIFF, ICO, JPEG XL and camera raw files.
 
-- **Browse** by month or day. Drag the date rail, use Ctrl+wheel to change thumbnail size, and press Ctrl+F to search by name, date, extension or camera. Recent shows up to 200 newest pictures in the folder. Favorites stay in Glaze settings. The stack button groups pictures modified within one second.
+- **Browse** by month or day. Drag the date rail, use Ctrl+wheel to change thumbnail size, and press Ctrl+F to search by name, date, extension or camera. **Everything** shows every picture and video on this PC, found by the [file index](index.md) when it is on, without the pictures that belong to programs. Recent, Screenshots and Videos then look at the whole PC too. Recent shows the 200 newest. Favorites stay in Glaze settings. The stack button groups pictures modified within one second.
 - **Compare** two selected pictures with linked zoom. Use Ctrl+click, Shift+click or Shift+drag to select, then Enter to compare. Drag selected files to another app. Ctrl+A selects the visible collection.
 - **View** with arrows, Home and End. Wheel or + and − zoom, **0** fits, **1** shows actual pixels, **F** or F11 fills the screen, Space runs a slideshow and **I** shows details and a histogram. **T** reads text locally. Drag across words and press Ctrl+C. F2 renames a file and Ctrl+P asks Windows to print. Right-click for Open with, a rotated PNG copy and Set as wallpaper. With the assistant enabled, Describe asks before sending a resized picture.
 - **Edit** with **E**. Crop, turn, straighten before adding marks, adjust Auto strength or choose a look. Draw arrows, numbered steps, text or solid covers. Hold Space to compare with the original. Use History or Ctrl+Z and Ctrl+Y to undo and redo. Ctrl+C copies the result.
@@ -30,7 +30,7 @@ Open a folder or drop pictures onto Photos. `glaze-photos <file or folder>` open
 
 ## Capture
 
-The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top also has a 3, 5 or 10 second delay and whether the pointer is in the picture. A magnifier shows the exact pixel while you drag.
+The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top has what to take on the left (picture, video, text, a scrolling page, a live window) and that kind's options on the right: for a picture, drawing on it, a 3, 5 or 10 second delay, the pointer and the size. A magnifier shows the exact pixel while you drag.
 
 Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex color or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
 
@@ -40,11 +40,11 @@ For a long page, choose **Scroll** (**L** or `glaze-capture --scroll`). Click a 
 
 Choose **View QR code** on the card to see what a code contains. Capture reads codes on this PC. Check the full web address before choosing **Open link**. For Wi-Fi, copy the network name and password separately. Nothing opens or connects automatically.
 
-Choose **Text** (**T**, or `glaze-capture --text`) and drag to copy text without saving an image. The card also has **Copy text** and individual copy actions for links, email addresses and codes. Windows reads the picture locally. In Photos → Draw, choose **Cover private details**, check each suggestion and apply. Windows may miss entire lines. Use **Solid cover** over anything it misses. Blur can leave readable information.
+Choose **Text** (**T**, or `glaze-capture --text`) to copy words off the screen without saving an image. The lines Windows can read are shown bright. Click one to copy it, or drag over several: the words that will be copied are marked as you drag, and the size next to the area counts them. The card shows the text it copied, and also as one line when it was several. The card of a picture also has **Copy text** and individual copy actions for links, email addresses and codes. Windows reads the picture locally. In Photos → Draw, choose **Cover private details**, check each suggestion and apply. Windows may miss entire lines. Use **Solid cover** over anything it misses. Blur can leave readable information.
 
 Hover over a card to keep it. Double-click the picture to edit it in Photos, drag a saved picture to another app to copy the file, or swipe right to dismiss it. Up to five cards stack with the newest on top. Right-click for more actions, including **Keep on the shelf** ([the shelf](bars.md#the-shelf)) and **Close all** on the top card. Drop pictures or a folder onto a card to open them in Photos. With the assistant enabled, choose Describe for a caption or Suggest a name for a saved capture. Photos asks before sending a resized image, and you can edit the result before copying or renaming.
 
-Press **V** or use `glaze-capture --record` to switch to video. The switches under the bar say what goes into it: **PC sound** (P) and the pointer are on, the **microphone** (M) and a silent **GIF** of the first 15 seconds are off. They stay as you leave them, and **Studio → Settings → Capture** has the same four. Drag an area, click a window or choose Display. A three-second countdown precedes the MP4 recording. The stop control shows how loud the PC and the microphone are, says so when Windows has no device for one of them, and switches either on or off while the recording runs. Click Stop or invoke Capture again to finish. Recordings go to the capture folder.
+Press **V** or use `glaze-capture --record` to switch to video. The switches on the right of the bar say what goes into it: **PC sound** (P) and the pointer are on, the **microphone** (M) and a silent **GIF** of the first 15 seconds are off. They stay as you leave them, and **Studio → Settings → Capture** has the same four. Drag an area, click a window or choose Display. A three-second countdown precedes the MP4 recording. The stop control shows how loud the PC and the microphone are, says so when Windows has no device for one of them, and switches either on or off while the recording runs. Click Stop or invoke Capture again to finish. Recordings go to the capture folder.
 
 Open **History** on the card or run `glaze-capture --history` for the newest 100 pictures and videos in that folder. Ctrl+F searches names and text inside pictures. Recognized text stays in memory while history is open. Right-click a picture to edit, pin, copy the picture or text, rename, reveal or recycle it.
 
@@ -58,7 +58,7 @@ Choose **Live** (**W** or `glaze-capture --live`), then click a window or drag a
 
 The picture stands still while the window is minimized, and goes when it closes. Windows draws it, as it draws the taskbar's previews: Glaze reads nothing from the program and puts nothing into it.
 
-**Use Glaze for screenshots** gives it Print Screen and Win+Shift+S. It's off until you turn it on. Alt+Print Screen and Win+Print Screen stay with Windows.
+**Use Glaze for screenshots** gives it Print Screen and Win+Shift+S, over full-screen programs too. It's off until you turn it on. While the window in front runs as administrator, Windows hides the keys from Glaze and opens its own tool, unless Glaze runs [without Explorer](no-explorer.md). Alt+Print Screen and Win+Print Screen stay with Windows.
 
 `glaze-capture --display` takes the display the pointer is on at once, and `--delay <seconds>` waits first.
 
@@ -66,7 +66,7 @@ The picture stands still while the window is minimized, and goes when it closes.
 
 Drop files, folders or local M3U8 playlists to play, or press Ctrl+O. Drop on a queue row to insert before it. Drag a row to reorder. Opening one file brings its neighbors into the queue. Videos over ten minutes resume automatically unless you're near the start or end.
 
-Move near the bottom of a video for controls. Point at the timeline for a preview and chapter name. Drag for a quick seek and release for the exact position. Open the side panel with Q for the queue, subtitles, sound, picture and file information.
+Move near the bottom of a video for controls. Point at the timeline for a preview and chapter name. Drag for a quick seek and release for the exact position. The window takes the shape of the video and keeps it while you drag an edge, so there are no black bars. Open the side panel with Q for the queue, subtitles, sound, picture and file information.
 
 | Keys | Action |
 | --- | --- |

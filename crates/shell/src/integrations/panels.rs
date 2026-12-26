@@ -260,6 +260,10 @@ impl Panel for Integration {
         self.state = next;
         true
     }
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
+    }
+
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {
         if self.scroll.wheel(delta, cx.scale, Instant::now()) {
             Effect::Redraw
@@ -376,6 +380,10 @@ impl Panel for AppActions {
             area.top + column.used()
         });
     }
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
+    }
+
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {
         if self.scroll.wheel(delta, cx.scale, Instant::now()) {
             Effect::Redraw

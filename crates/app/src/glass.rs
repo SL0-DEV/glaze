@@ -151,5 +151,5 @@ fn a_window_that_is_away_keeps_its_canvas() -> Result<()> {
 /// blurred, so enough of the surface stays behind text.
 pub fn wash(dark: bool, tint: Rgba) -> Rgba {
     let base = if dark { 0.56 } else { 0.40 };
-    tint.with_alpha(base + (1.0 - base) * 0.6 * tint.a)
+    crate::parts::ground(dark, tint).with_alpha(base + (1.0 - base) * 0.6 * tint.a)
 }

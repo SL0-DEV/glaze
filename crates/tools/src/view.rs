@@ -275,7 +275,7 @@ pub fn page(m: &App) -> View {
                 .child(tool(Icon::Close, "Dismiss", |m| m.notice.clear())),
         )
     }
-    let mut page = parts::page(&m.window, title, row().h_full().child(side).child(body));
+    let mut page = parts::page(&m.window, title, row().h_full().child(side).child(parts::sheet(body, true)));
     if m.plug != 0 && m.prompt.is_none() && !m.busy {
         page = page.child(
             el::el()

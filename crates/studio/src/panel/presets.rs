@@ -130,7 +130,6 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
                 let at = Rect::new(c.right() - use_w - b.px(8.0), c.y + (row_h - bh) / 2.0, use_w, bh);
                 button(b, at, "Use", None, true, true, Action::Panel(Command::UsePreset(index)));
             }
-            b.hline(c.x, c.right(), c.y + row_h - 1.0, b.p.line.with_alpha(0.45));
             c.y += row_h;
         }
     });

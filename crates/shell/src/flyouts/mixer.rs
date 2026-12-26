@@ -16,7 +16,7 @@ use super::filter::TypeFilter;
 use super::slider::{self, Latest, Readback};
 use super::kit::{
     self, CARD_INSET, Kit, LEVEL, PAGE, device_icon, header, header_button, list_card, note, note_height,
-    percentage, row_separator, volume_icon,
+    percentage, volume_icon,
 };
 use super::{Cx, Effect, LIST, Panel, Reply};
 
@@ -169,11 +169,8 @@ fn devices(
     let row_h = f.px(f.theme.metrics.row_single);
     list_card(f, column, list.len() as f32 * row_h, |f, inner| {
         let mut rows = Stack::column(inner, 0.0);
-        for (at, &(i, device)) in list.iter().enumerate() {
+        for &(i, device) in list {
             let rect = rows.next(row_h);
-            if at > 0 {
-                row_separator(f, inner, rect.top);
-            }
             let row = ListRow {
                 id: base + i as HitId,
                 lead: Lead::Badge(icon(&device.name), device.default),
@@ -266,11 +263,8 @@ impl Panel for Mixer {
                         f.fill(card, f.px(f.theme.radius.card), c.card);
                         let inner = card.inflate(-inset);
                         let mut list = Stack::column(inner, gap);
-                        for (pos, &(idx, session)) in filtered.iter().enumerate() {
+                        for &(idx, session) in &filtered {
                             let rect = list.next(app);
-                            if pos > 0 {
-                                row_separator(f, inner, rect.top - gap / 2.0);
-                            }
                             self.app(f, idx, session, rect);
                         }
                         content
@@ -396,6 +390,10 @@ impl Panel for Mixer {
             self.volume = a.read();
         }
         previous != self.volume
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

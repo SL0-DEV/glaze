@@ -90,7 +90,7 @@ fn keys(m: &App, labels: &str) -> View {
 }
 
 fn history(m: &App) -> View {
-    let mut list = col().h_full().fill(parts::SIDE).pad(12.).gap(8.).child(
+    let mut list = col().h_full().pad(12.).gap(8.).child(
         row()
             .align(Align::Center)
             .child(text("History").font(TextRole::Headline).grow(1.))
@@ -505,7 +505,7 @@ pub fn page(m: &App) -> View {
     }
     let mut content = row().h_full().child(body);
     if wide {
-        content = content.child(history(m).w(240.))
+        content = content.child(row().w(248.).h_full().child(parts::sheet(history(m), true)))
     }
     parts::page(&m.window, title, content)
         .overlay(m.menu.map(|s| menu(m, s)))

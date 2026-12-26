@@ -129,7 +129,7 @@ fn start_screen(m: &Media) -> El<Media> {
         recent_body(m)
     };
 
-    parts::page(&m.window, title, body)
+    parts::page(&m.window, title, parts::sheet(body, false))
 }
 
 fn open_files() -> El<Media> {

@@ -99,6 +99,22 @@ pub(super) fn draw(f: &mut Frame<'_>, rect: Rect, id: &str, child: &View, on_end
     PANES.with_borrow_mut(|panes| panes.insert(key, pane));
 }
 
+/// Offers a pointer event to the bars of `instance`'s panes.
+pub fn pointer(instance: &str, event: &glaze_ui::Event, now: Instant) -> glaze_ui::Touch {
+    use glaze_ui::Touch;
+    PANES.with_borrow_mut(|panes| {
+        let mut seen = Touch::None;
+        for (_, pane) in panes.iter_mut().filter(|(key, _)| key.0 == instance) {
+            match pane.scroll.pointer(event, now) {
+                Touch::Taken => return Touch::Taken,
+                Touch::Seen => seen = Touch::Seen,
+                Touch::None => {}
+            }
+        }
+        seen
+    })
+}
+
 /// What a wheel over a plugin face did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Wheeled {

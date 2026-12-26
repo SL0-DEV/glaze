@@ -160,7 +160,11 @@ impl Sort {
             Ordering::Equal
         };
         completeness
-            .then_with(|| b.directory.cmp(&a.directory))
+            // By name or kind the folders come first; by date or size they are among the files.
+            .then_with(|| match self.column {
+                Column::Name | Column::Type => b.directory.cmp(&a.directory),
+                Column::Modified | Column::Size => Ordering::Equal,
+            })
             .then_with(|| {
                 let order = match self.column {
                     Column::Name => natural(&a.name, &b.name),

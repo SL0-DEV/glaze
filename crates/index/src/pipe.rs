@@ -209,6 +209,7 @@ fn serve_one(handle: HANDLE, state: &RwLock<State>) -> Result<()> {
                 Vec::new()
             }
             Request::Largest { path, limit } => state.store.largest(&path, limit),
+            Request::Newest { endings, least, skip, limit } => state.store.newest(&endings, least, skip, limit),
             Request::Search { query: text, limit } => state.search(&text, limit),
             Request::Sizes { path, limit } => state.store.sizes(&path, limit),
             Request::Status => Vec::new(),

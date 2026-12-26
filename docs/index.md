@@ -468,6 +468,11 @@ in `hits`. A directory smaller than the last qualifying file can be skipped. The
 existing parent links and a bounded heap. Files can read older helpers one `sizes` level at
 a time. An inaccessible or excluded branch can make totals lower bounds.
 
+`{"method":"newest","endings":["jpg","mp4"],"least":24576,"skip":0,"limit":2000}` returns files
+with one of these endings and at least `least` bytes, newest first, a page at a time. It passes
+over folders that belong to Windows and to programs (Windows, Program Files, ProgramData, AppData,
+`node_modules`, folders beginning with a dot and the like). Photos uses it for **Everything**.
+
 `\\.\pipe\glaze-index` is a local, message-mode named pipe with an explicit current-user
 SID DACL and remote clients rejected. First-instance creation rejects an existing pipe.
 Each transaction is one UTF-8 JSON request message and one UTF-8 JSON response message,

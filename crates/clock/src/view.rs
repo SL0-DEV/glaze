@@ -729,11 +729,11 @@ pub fn page(m: &App) -> V {
         main
     } else if short {
         title = title.strip(nav);
-        main
+        parts::sheet(main, false)
     } else if small {
-        col().child(nav).child(main.h(0.).grow(1.))
+        col().child(nav).child(row().h(0.).grow(1.).child(parts::sheet(main, false)))
     } else {
-        row().child(nav).child(main.w(0.).grow(1.))
+        row().child(nav).child(parts::sheet(main, true))
     };
     parts::page(&m.window, title, body).on_key(move |m, key, tx| {
         match key.0 {

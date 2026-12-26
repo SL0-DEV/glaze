@@ -307,7 +307,7 @@ pub fn view(g: &Grid) -> View {
             .collect()
     });
     let body = across(col()).h_full().child(head).child(list.h(0.0).grow(1.0));
-    let mut out = col().key("grid").focusable().focus_ring(false).fill(token::SURFACE).child(row().w_full().h(0.0).grow(1.0).scroll(Axis::Horizontal).child(body));
+    let mut out = col().key("grid").focusable().focus_ring(false).fill(parts::PAPER).child(row().w_full().h(0.0).grow(1.0).scroll(Axis::Horizontal).child(body));
     if g.sheets.len() > 1 {
         let names = g.sheets.iter().enumerate().map(|(i, s)| {
             parts::chosen(

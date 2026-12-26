@@ -213,11 +213,14 @@ pub fn regions(app: &App) -> Regions {
     let bar = Rect::new(side, 0.0, main.width(), app.px(48.0));
     let page = crate::panel::current_page(app);
     let strip = tabs(page).map_or(0.0, |_| app.px(TAB_STRIP));
-    let body = Rect::new(side, bar.bottom + strip, main.width(), h - bar.bottom - strip);
+    // Every page lies on a sheet, and the inspector on one of its own beside it.
+    let gap = app.px(glaze_app::parts::SHEET_GAP);
+    let left = if side > 0.0 { side } else { gap };
+    let body = Rect::new(left, bar.bottom + strip, main.right - gap - left, h - bar.bottom - strip - gap);
     let staged = has_stage(page) && !(crate::builder::is_page(page) && crate::builder::starting(app));
     let inspector = staged.then(|| {
         Rect::new(
-            main.right - inspector_width(app),
+            body.right - inspector_width(app),
             body.top,
             inspector_width(app),
             body.height(),
@@ -225,9 +228,9 @@ pub fn regions(app: &App) -> Regions {
     });
     let stage = inspector.map(|inspector| {
         Rect::new(
-            side + app.px(18.0),
+            body.left + app.px(18.0),
             body.top + app.px(16.0),
-            inspector.left - side - app.px(36.0),
+            inspector.left - gap - body.left - app.px(36.0),
             body.height() - app.px(32.0),
         )
     });
@@ -291,12 +294,16 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         0.0,
         app.frost.unwrap_or(p.chrome),
     );
-    let workspace = if app.frost.is_some() { crate::panel::tokens::lift(p.dark) } else { p.bg };
-    b.fill(r.main, 0.0, workspace);
-    // Crisp 1px structural divider between sidebar and main workspace.
-    let has_sidebar = r.sidebar.width() > 0.0;
-    if has_sidebar {
-        b.vline(r.sidebar.right - 1.0, 0.0, r.sidebar.bottom, p.line);
+    let sheet = if app.frost.is_some() { glaze_app::parts::sheet_fill(p.dark) } else { p.bg };
+    let corner = b.px(glaze_app::parts::SHEET_RADIUS);
+    if let Some(inspector) = r.inspector {
+        let stage = Rect { right: inspector.left - b.px(glaze_app::parts::SHEET_GAP), ..r.body };
+        b.fill(stage, corner, sheet);
+        b.fill(inspector, corner, sheet);
+    } else {
+        b.fill(r.body, corner, sheet);
+    }
+    if r.sidebar.width() > 0.0 {
         sidebar(app, &mut b, r);
     }
     let mut chrome = vec![
@@ -316,8 +323,6 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
             list,
             open,
         );
-    } else {
-        b.hline(r.bar.left, r.bar.right, r.bar.bottom - 1.0, p.line);
     }
     let mut focus_regions = vec![r.sidebar, r.bar];
     if let Some(viewport) = r.stage {
@@ -337,9 +342,6 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         if b.targets.len() > before {
             focus_regions.push(viewport);
         }
-    }
-    if let Some(inspector) = r.inspector {
-        b.vline(inspector.left, inspector.top, inspector.bottom, p.line);
     }
     if wide(page) {
         // Master-detail split: list/grid on the left, live details pane on the right.
@@ -408,7 +410,7 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         }
         _ => {}
     }
-    if r.rail && has_sidebar && app.overlay.is_none() { sidebar_tooltip(app, &mut b, r); }
+    if r.rail && r.sidebar.width() > 0.0 && app.overlay.is_none() { sidebar_tooltip(app, &mut b, r); }
     crate::panel::choosers::finish(app);
     Built {
         list: b.list,
@@ -517,8 +519,7 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
         b.text_at(mark.right + b.px(8.0), b.px(14.0 - 10.0 * (b.t.text_scale - 1.0)), "Studio", &font, p.ink1);
     }
     let search = Rect::new(x, b.px(52.0), width, b.px(32.0));
-    b.fill(search, b.control_radius(search), p.panel);
-    b.stroke(search, b.control_radius(search), b.px(1.0), p.line);
+    b.fill(search, b.control_radius(search), p.fill);
     b.icon(
         if r.rail { search } else { Rect::new(x + b.px(8.0), search.top, b.px(20.0), search.height()) },
         glyph::SEARCH,
@@ -571,7 +572,6 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
                 nav_item(b, Rect::new(x, y, width, row_height), item, r.rail);
                 y += step;
             };
-            let line = |b: &mut B, y: f32| b.hline(x + b.px(4.0), x + width - b.px(4.0), y, p.line);
             let page = crate::panel::current_page(app);
             // Settings takes the sidebar over; its first row leads back out.
             if let Some(open) = settings_group(page) {
@@ -580,8 +580,7 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
                     key: key("settings-back"), glyph: glyph::CHEVRON_LEFT, name: &format!("Back to {}", window_title(place)), short: "Back",
                     current: None, action: Action::Panel(Command::Open(place)),
                 });
-                y += b.px(8.0);
-                line(b, y - b.px(5.0));
+                y += b.px(10.0);
                 for group in &SETTINGS {
                     let first = group.pages[0].0;
                     nav_item(b, Rect::new(x, y, width, row_height), NavItem {
@@ -601,8 +600,7 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
             for page in PLACES {
                 item(b, place(page));
             }
-            y += b.px(8.0);
-            line(b, y - b.px(5.0));
+            y += b.px(10.0);
             nav_item(b, Rect::new(x, y, width, row_height), place(Page::Settings), r.rail);
             y + step
         },
@@ -660,7 +658,6 @@ fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Pag
         b.focus_ring(k, r, rad);
         x = r.right + b.px(6.0);
     }
-    b.hline(rect.left, rect.right, rect.bottom - 1.0, b.p.line);
 }
 
 struct NavItem<'a> {

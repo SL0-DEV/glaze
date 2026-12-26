@@ -344,9 +344,6 @@ fn size_controls(b: &mut B, c: &mut Col, instance: &Instance) {
                 action,
             );
         }
-        if axis == 0 {
-            b.hline(r.left, r.right, r.bottom - 1.0, b.p.line.with_alpha(0.45));
-        }
         c.y += h;
     }
     c.y += b.px(4.0);
@@ -1871,6 +1868,23 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
         c,
         "New widgets land in the first free space. You can move them on the desktop.",
     );
+}
+
+/// Enter in the search adds the first widget found, or the one of them that is chosen.
+pub(crate) fn add_found(app: &mut App) {
+    if app.text(&FieldId::WidgetSearch).trim().is_empty() {
+        return;
+    }
+    let mut found = app.frame.targets.iter().filter_map(|target| match &target.action {
+        Action::Panel(Command::PickWidget(id)) => Some(id),
+        _ => None,
+    });
+    let Some(first) = found.clone().next().cloned() else { return };
+    let chosen = app.panel.as_ref().and_then(|panel| panel.add_widget.as_ref());
+    if !found.any(|id| Some(id) == chosen) {
+        crate::panel::run(app, Command::PickWidget(first));
+    }
+    crate::panel::run(app, Command::AddWidget);
 }
 
 /// Creation shortcuts stay local to Add a widget; ordinary face picks still apply once.

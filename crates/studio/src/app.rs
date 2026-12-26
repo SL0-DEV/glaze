@@ -1220,6 +1220,10 @@ impl App {
                 self.blur_field();
                 self.run(Action::Panel(crate::panel::Command::Describe(crate::describe::Command::Ask(target))));
             }
+            FieldId::WidgetSearch => {
+                self.blur_field();
+                crate::panel::editors::widgets::add_found(self);
+            }
             _ => {
                 self.commit_field(&id, text, true);
                 self.blur_field();

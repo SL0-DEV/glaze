@@ -18,7 +18,7 @@ use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, Entry, Frame, HitId, Image, Lead, ListRow, Op, Rect, Role, Scroll, TextField, TextRole};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_NEXT, VK_PRIOR};
 
-use super::kit::{CARD_INSET, Kit, PAGE, header_button, list_card, note, row_separator};
+use super::kit::{CARD_INSET, Kit, PAGE, header_button, list_card, note};
 use super::launcher::plan::{self, Plan};
 use super::notifications::{ago, app_key, card, load_muted_apps};
 use super::plans::{self, Plans};
@@ -389,9 +389,6 @@ impl Home {
             for (i, todo) in shown.iter().enumerate() {
                 let row = rows.next(height);
                 let (id, away) = (TODOS + i as HitId, TODO_AWAY + i as HitId);
-                if i > 0 {
-                    row_separator(f, inner, row.top);
-                }
                 f.wash(id, row, radius, true);
                 let (slot, rest) = Rect { left: row.left + f.px(8.0), right: row.right - f.px(4.0), ..row }.take_left(f.px(20.0), f.px(10.0));
                 let d = f.px(18.0);
@@ -432,9 +429,6 @@ impl Home {
             let mut rows = Stack::column(inner, 0.0);
             for (i, message) in self.messages.iter().enumerate() {
                 let rect = rows.next(height);
-                if i > 0 {
-                    row_separator(f, inner, rect.top);
-                }
                 let body = message.body.split_whitespace().collect::<Vec<_>>().join(" ");
                 let title = if message.title.is_empty() { &message.app } else { &message.title };
                 let lead = match self.pictures.get(i).cloned().flatten() {
@@ -599,6 +593,10 @@ impl Panel for Home {
             PanelCommand::Forget(id) => self.remove(id, cx),
             _ => Effect::None,
         }
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, id: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

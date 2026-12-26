@@ -91,7 +91,9 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   folder, shown for you to check first.
 - Details (`Ctrl+Shift+6`) has Name, Date modified, Type and Size columns. Click a heading to sort
   or drag a heading boundary to resize. The **Sort by** menu works in both views. Choose
-  the current column again to reverse the order. Folders stay together and names sort naturally.
+  the current column again to reverse the order. Sorted by name or type, folders come first and
+  names sort naturally. Sorted by date or size, files and folders mix, so the newest or largest
+  is on top. The first click on a date or a size starts with the newest or largest.
 - **Group by** cuts the list by date, type, size or first letter, with a heading and a count for
   each group. Click a heading to select its group. Dates read Today, Yesterday, Last 7 days, Last
   30 days, Earlier this year and then the year.
@@ -211,7 +213,8 @@ Pins, the chosen view, column widths, tabs, active tab and preview preference ar
 
 Each folder keeps the sorting and grouping chosen for it, in `%APPDATA%\glaze\files-folders.json`
 (the 500 folders ordered last). Every Files window reads it when it opens a folder. A folder
-without a choice of its own is sorted by name, and sorting search results changes no folder.
+without a choice of its own is sorted as the last one you ordered, and sorting search results
+changes no folder.
 
 ## Recycle Bin
 

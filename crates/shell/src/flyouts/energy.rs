@@ -11,7 +11,7 @@ use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Accessory, HitId, Lead, ListRow, TextRole};
 
-use super::kit::{Kit, PAGE, header, list_card, note, row_separator};
+use super::kit::{Kit, PAGE, header, list_card, note};
 use super::{Cx, Effect, LIST, Panel, Reply};
 
 const SETTINGS: HitId = 1;
@@ -123,9 +123,6 @@ impl Panel for Energy {
                     let mut rows = Stack::column(inner, 0.0);
                     for (i, (own, about, icon)) in MODES.into_iter().enumerate() {
                         let rect = rows.next(row_h);
-                        if i > 0 {
-                            row_separator(f, inner, rect.top);
-                        }
                         let row = ListRow {
                             id: LIST + i as HitId,
                             lead: Lead::Badge(icon, own == mode),

@@ -2,7 +2,7 @@
 use crate::{
     card::{self, Act, Card, Countdown},
     live::Piece,
-    picker::{Choice, Picker, Session},
+    picker::{Choice, Mode, Picker, Session},
     pin::{Action, Floating},
     record::{self, Pill, Target},
     screen::{self, Display},
@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use glaze_app::{
     Handle, Overlay, Place, files,
     glaze_ui::{Event, Image, instance::Instance, next_event, platform::windows::host as system, screen_at},
+    ocr::Word,
     picture::{self, Format},
     when,
 };
@@ -84,7 +85,9 @@ enum Reply {
     Recorded(Result<PathBuf>),
     PinFile(Result<Image>),
     Codes(usize, Vec<String>),
-    Text(usize, Result<Vec<glaze_app::ocr::Word>>),
+    Text(usize, Result<Vec<Word>>),
+    /// The words on a display that was frozen: which time, and which display.
+    Words(usize, usize, Vec<Word>),
     Pinned(usize, Result<String>),
     Saved(Kept, bool),
     Action(usize, Result<Option<String>>),
@@ -96,10 +99,12 @@ struct Capture {
     handle: Handle<Reply>,
     config: CaptureConfig,
     with_pointer: bool,
-    text: bool,
-    record: bool,
-    scroll: bool,
-    live: bool,
+    mode: Mode,
+    /// Screens frozen so far, and the words just chosen on one.
+    picks: usize,
+    /// The words on the frozen screen have been asked for.
+    reading: bool,
+    words: Vec<Word>,
     /// What of which window was just chosen.
     piece: Option<Piece>,
     color: bool,
@@ -141,10 +146,10 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         });
     let mut capture = Capture {
         last,
-        text: false,
-        record: false,
-        scroll: false,
-        live: false,
+        mode: Mode::Picture,
+        picks: 0,
+        reading: false,
+        words: vec![],
         piece: None,
         color: false,
         answer: None,
@@ -229,10 +234,8 @@ impl Capture {
         }
         self.clear();
         let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.get(i + 1));
-        self.scroll = after("--scroll").is_some();
-        self.live = !self.scroll && after("--live").is_some();
-        self.record = !self.scroll && !self.live && after("--record").is_some();
-        self.text = !self.scroll && !self.live && after("--text").is_some();
+        let modes = [("--scroll", Mode::Scroll), ("--live", Mode::Live), ("--record", Mode::Video), ("--text", Mode::Text)];
+        self.mode = modes.into_iter().find(|(flag, _)| after(flag).is_some()).map_or(Mode::Picture, |(_, mode)| mode);
         self.color = after("--color").is_some();
         self.answer = after("--answer").and_then(|window| window?.to_str()?.parse().ok());
         if let Some(seconds) = after("--delay") {
@@ -327,17 +330,15 @@ impl Capture {
         let at = screen::pointer();
         let here = displays.iter().position(|d| d.holds(at)).unwrap_or(0);
         let session = Session {
-            record: self.record,
-            scroll: self.scroll,
-            live: self.live,
+            mode: self.mode,
+            words: vec![None; displays.len()],
             repeat: self.last.is_some(),
-            text: self.text,
             color: self.color,
             here,
             with_pointer: self.with_pointer,
             displays: displays.len(),
             recording: self.config.recording,
-            markup: self.config.markup && !(self.record || self.scroll || self.live || self.text || self.color),
+            markup: self.config.markup && !self.color,
             ..Default::default()
         };
         let session = Rc::new(RefCell::new(session));
@@ -355,6 +356,8 @@ impl Capture {
             })
             .collect::<Result<Vec<_>>>()?;
         self.stage = Stage::Picking(panes, session, displays);
+        self.picks += 1;
+        self.reading = false;
         Ok(())
     }
 
@@ -543,33 +546,41 @@ impl Capture {
                     panes[here].update(|_| {});
                     return Ok(Some(Instant::now()));
                 }
+                self.mode = session.borrow().mode;
+                if self.mode == Mode::Text && !std::mem::replace(&mut self.reading, true) {
+                    for (index, display) in displays.iter().enumerate() {
+                        let (pick, image) = (self.picks, display.image.clone());
+                        self.handle.spawn("read-screen", move |h| {
+                            let words = glaze_app::ocr::recognize(&image).unwrap_or_else(|error| {
+                                log::warn!("reading the screen: {error:#}");
+                                vec![]
+                            });
+                            h.send(Reply::Words(pick, index, words));
+                        });
+                    }
+                }
                 let choice = session.borrow_mut().choice.take();
                 let Some(choice) = choice else {
                     return Ok(wakes.into_iter().flatten().min());
                 };
-                self.text = session.borrow().text;
-                self.record = session.borrow().record;
-                self.scroll = session.borrow().scroll;
-                self.live = session.borrow().live;
                 let recording = session.borrow().recording;
                 let marks = std::mem::take(&mut session.borrow_mut().marks);
-                // Taking text or a video once says nothing about the next capture.
-                let markup = match self.record || self.scroll || self.live || self.text || self.color {
+                let markup = match self.color {
                     true => self.config.markup,
                     false => session.borrow().markup,
                 };
                 remember(&mut self.config, recording, markup);
-                if (self.record || self.scroll)
+                if matches!(self.mode, Mode::Video | Mode::Scroll)
                     && let Choice::Area(index, area) = choice
                 {
                     let target = Target {
                         at: displays[index].at,
                         area,
                         window: session.borrow().window,
-                        pointer: if self.record { recording.pointer } else { self.with_pointer },
+                        pointer: if self.mode == Mode::Video { recording.pointer } else { self.with_pointer },
                         gif: recording.gif,
                     };
-                    if self.scroll {
+                    if self.mode == Mode::Scroll {
                         let window = target.window.or_else(|| displays[index].windows.iter()
                             .find(|(r, _)| r.contains(area.center())).map(|(_, id)| *id));
                         self.begin_scroll(target, window)?;
@@ -578,12 +589,16 @@ impl Capture {
                     }
                     return self.step();
                 }
+                self.words = match choice {
+                    Choice::Area(index, area) => session.borrow().taken(index, area),
+                    _ => vec![],
+                };
                 let displays = std::mem::take(displays);
                 self.piece = match choice {
                     Choice::Area(index, area) => piece(&displays[index], area, session.borrow().window),
                     _ => None,
                 };
-                if self.live && matches!(choice, Choice::Area(..)) {
+                if self.mode == Mode::Live && matches!(choice, Choice::Area(..)) {
                     self.stage = Stage::Over;
                     let piece = self.piece.take();
                     self.float(piece)?;
@@ -920,10 +935,16 @@ impl Capture {
                 h.send(Reply::Codes(taken, codes));
             }
         });
-        if self.text {
+        if self.mode == Mode::Text {
             card.update(|c| c.say("Reading text…"));
+            // What was marked on the screen is what is copied; without it the part is read alone.
+            let words = std::mem::take(&mut self.words);
             self.handle.spawn("read-text", move |h| {
-                h.send(Reply::Text(taken, copy_text(&shot, HWND(owner as _))))
+                let owner = HWND(owner as _);
+                h.send(Reply::Text(taken, match words.is_empty() {
+                    true => copy_text(&shot, owner),
+                    false => picture::copy_text(owner, &glaze_app::ocr::text(&words)).map(|()| words),
+                }))
             });
             self.cards.push(Shot {
                 card,
@@ -973,6 +994,17 @@ impl Capture {
                 }
                 return;
             }
+            Reply::Words(pick, index, words) => {
+                if let Stage::Picking(panes, session, _) = &mut self.stage
+                    && pick == self.picks
+                {
+                    session.borrow_mut().words[index] = Some(words);
+                    for pane in panes {
+                        pane.update(|_| {});
+                    }
+                }
+                return;
+            }
             Reply::Codes(id, codes) => {
                 if let Some(shot) = self.cards.iter_mut().find(|s| s.taken == id) {
                     shot.card.update(|c| c.codes = codes);
@@ -1018,9 +1050,7 @@ impl Capture {
                     shot.busy -= 1;
                     shot.card.update(|c| match result {
                         Ok(words) => {
-                            c.reading = Some(glaze_app::ocr::text(&words).chars().take(320).collect());
-                            c.say("Copied text");
-                            c.snippets = glaze_app::ocr::snippets(&words);
+                            c.read(&words);
                         }
                         Err(e) => {
                             c.reading = Some(e.to_string());
@@ -1073,7 +1103,7 @@ impl Capture {
     }
 }
 
-fn copy_text(image: &Image, owner: HWND) -> Result<Vec<glaze_app::ocr::Word>> {
+fn copy_text(image: &Image, owner: HWND) -> Result<Vec<Word>> {
     let words = glaze_app::ocr::read(image)?;
     picture::copy_text(owner, &glaze_app::ocr::text(&words))?;
     Ok(words)

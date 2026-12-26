@@ -390,7 +390,6 @@ pub fn draw(f: &mut Frame<'_>, pal: &mut Palette, editor: &TextField, bounds: Re
     pal.input_rect = box_r;
 
     let (foot, list_area) = rest.take_bottom(px(24.0), px(6.0));
-    f.separator(inner.left, inner.right, foot.top - px(3.0));
     if let Some(err) = &pal.error {
         f.text_in(foot, err, TextRole::Footnote, c.destructive, Align::Start);
     } else if pal.asking {
@@ -583,7 +582,6 @@ fn draw_proposal(
     f.text_in(title, heading, TextRole::Title3, c.label, Align::Start);
 
     let (foot, body) = body.take_bottom(px(36.0), px(10.0));
-    f.separator(inner.left, inner.right, foot.top - px(5.0));
     let apply_label = match proposal {
         Proposal::Search { .. } => "Run search",
         Proposal::Move { .. } => "Move files",
@@ -659,14 +657,11 @@ fn draw_proposal(
             let row_h = px(34.0);
             f.scroll(list_r, &pal.scroll, Instant::now(), |f, origin| {
                 let mut y = origin.y;
-                for (i, (_, name, sub)) in moves.iter().enumerate() {
+                for (_, name, sub) in moves {
                     let r = Rect::new(origin.x, y, list_r.width(), row_h);
                     y += row_h;
                     if !r.intersects(&list_r) {
                         continue;
-                    }
-                    if i > 0 {
-                        f.separator(r.left + px(4.0), r.right - px(4.0), r.top);
                     }
                     let (dst_r, src_r) = r
                         .inset(Insets::xy(px(6.0), 0.0))

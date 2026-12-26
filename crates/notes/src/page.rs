@@ -389,7 +389,7 @@ pub fn view(m: &App, tab: u64, page: &Page) -> El<App> {
         }
         row().w_full().justify(Justify::Center).child(content)
     });
-    list.focusable().focus_ring(false).w(0.0).grow(1.0).h_full().fill(token::SURFACE)
+    list.focusable().focus_ring(false).w(0.0).grow(1.0).h_full().fill(parts::PAPER)
         .on_char(|m: &mut App, c, _| {
             if m.tab().kind.reads() && m.panel.is_none() && m.menu.is_none() {
                 m.start_writing(c);

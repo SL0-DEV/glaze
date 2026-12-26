@@ -136,6 +136,15 @@ impl ColumnTrail {
         false
     }
 
+    /// The scroll views of the folders beside the open one.
+    pub fn scrolls(&mut self) -> impl Iterator<Item = &mut Scroll> {
+        let shown: Vec<String> = self.column_rects.iter().map(|(path, _)| norm(path)).collect();
+        self.cache
+            .iter_mut()
+            .filter(move |(path, _)| shown.contains(path))
+            .map(|(_, column)| &mut column.scroll)
+    }
+
     pub fn tick(&mut self) -> (bool, Option<Instant>) {
         let now = Instant::now();
         let mut moving = false;
@@ -276,8 +285,8 @@ pub fn draw(
                 entries.len() as f32 * row_h
             });
             if let Some(data) = trail.get_mut(anc_path) {
-                data.scroll
-                    .set_extent(entries.len() as f32 * row_h, list_r.height());
+                // Where its bar lies is known only now.
+                data.scroll = scroll;
             }
         } else {
             let center = list_r.place(list_r.width(), px(64.0), Align::Center, Align::Center);
@@ -405,8 +414,7 @@ pub fn draw(
                         entries.len() as f32 * row_h
                     });
                     if let Some(data) = trail.get_mut(&entry.path) {
-                        data.scroll
-                            .set_extent(entries.len() as f32 * row_h, list_r.height());
+                        data.scroll = scroll;
                     }
                 }
             } else {
@@ -564,8 +572,7 @@ fn draw_file_preview_column(f: &mut Frame<'_>, p: &ColumnDrawInput<'_>, entry: &
     let (sub_r, meta) = meta.take_top(px(22.0), px(12.0));
     f.text_in(sub_r, &sub, TextRole::Callout, c.secondary, Align::Start);
 
-    f.separator(meta.left, meta.right, meta.top);
-    let (_, meta) = meta.take_top(px(8.0), 0.0);
+    let (_, meta) = meta.take_top(px(4.0), 0.0);
     let modified = shell::modified_label(entry.modified);
     let size_text = size.map(model::Size::label).unwrap_or_else(|| "—".into());
     let mut y = meta.top;

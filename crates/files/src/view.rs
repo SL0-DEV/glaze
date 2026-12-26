@@ -265,6 +265,8 @@ pub(crate) fn compose_scaled(
             radius,
             glaze_app::glass::wash(theme.dark(), surface.material.tint),
         );
+    } else {
+        f.fill(bounds, radius, glaze_app::parts::ground(theme.dark(), color.surface));
     }
     let (title, rest) = bounds.take_top(px(glaze_app::parts::TITLE), 0.0);
     let (navigation, rest) = rest.take_top(px(40.0), 0.0);
@@ -287,15 +289,32 @@ pub(crate) fn compose_scaled(
         }),
         0.0,
     );
+    // What is said about the list stands under the list.
+    let status = if picking { status } else { Rect { left: main.left, ..status } };
+    // What a folder holds lies on a sheet, as in the other apps, and the preview on one beside it.
+    let gap = px(glaze_app::parts::SHEET_GAP);
+    let main = Rect { right: main.right - gap, ..main };
     let storage_area = main;
     let (preview, main) = if show_preview {
         main.take_right(
             px(360.0).min((main.width() * 0.34).max(px(258.0))).round(),
-            0.0,
+            gap,
         )
     } else {
         (Rect::default(), main)
     };
+    let half = ((main.width() - gap) / 2.0).floor();
+    let halves = [Rect { right: main.left + half, ..main }, Rect { left: main.right - half, ..main }];
+    let storage = app.storage.active();
+    for sheet in if storage {
+        vec![storage_area]
+    } else if app.split.is_some() {
+        halves.into_iter().chain(show_preview.then_some(preview)).collect()
+    } else {
+        [main].into_iter().chain(show_preview.then_some(preview)).collect()
+    } {
+        f.fill(sheet, px(glaze_app::parts::SHEET_RADIUS), glaze_app::parts::sheet_fill(theme.dark()));
+    }
     let inset = px(16.0);
 
     // Our title area keeps native drag, resize, Aero Snap and caption button semantics.
@@ -453,17 +472,6 @@ pub(crate) fn compose_scaled(
             }
             if selected {
                 f.fill(rect, px(8.0), color.fill);
-                let mark = rect
-                    .take_bottom(px(3.0), 0.0)
-                    .0
-                    .inset(Insets::xy(px(14.0), 0.0));
-                f.fill(mark, px(2.0), color.accent);
-            } else if index > 0 && index != app.active_tab + 1 && !moving {
-                f.separator_v(
-                    rect.top + px(9.0),
-                    rect.bottom - px(9.0),
-                    rect.left - px(2.0),
-                );
             }
             f.wash(id, rect, px(8.0), true);
             let (icon, name) = tab.presentation(&app.sidebar);
@@ -679,20 +687,9 @@ pub(crate) fn compose_scaled(
         }
     }
 
-    f.separator(body.left, body.right, body.top);
-    f.separator(status.left, status.right, status.top);
-    f.fill(sidebar, 0.0, color.well.with_alpha(color.well.a * 0.65));
-    f.separator_v(sidebar.top, sidebar.bottom, sidebar.right);
-    let (side_title, side_list) = sidebar
-        .inset(Insets::xy(px(10.0), px(10.0)))
-        .take_top(px(32.0), px(4.0));
-    f.text_in(
-        side_title.inset(Insets::xy(px(12.0), 0.0)),
-        "Places",
-        TextRole::Subheadline,
-        color.secondary,
-        Align::Start,
-    );
+    // The places lie on the window itself, down to its end: no lines and no panel of their own.
+    let sidebar = if picking { sidebar } else { Rect { bottom: bounds.bottom, ..sidebar } };
+    let side_list = sidebar.inset(Insets { left: px(8.0), top: px(6.0), right: px(4.0), bottom: px(8.0) });
     let side_h = if app.preferences.density == model::Density::Compact {
         px(28.0)
     } else {
@@ -718,14 +715,9 @@ pub(crate) fn compose_scaled(
                 || (trash::is(path) && trash::is(current));
             let id = SIDEBAR + index as u32;
             if selected {
-                f.fill(rect, px(6.0), color.accent_wash);
-                f.fill(
-                    rect.place(px(3.0), px(18.0), Align::Start, Align::Center),
-                    px(2.0),
-                    color.accent,
-                );
+                f.fill(rect, px(7.0), color.fill);
             }
-            f.wash(id, rect, px(6.0), true);
+            f.wash(id, rect, px(7.0), true);
             let inner = rect.inset(Insets::xy(px(10.0), 0.0));
             let inner = if *icon == tabs::DRIVE {
                 inner.take_left(px(13.0), 0.0).1
@@ -737,11 +729,7 @@ pub(crate) fn compose_scaled(
             f.text_in(
                 label,
                 name,
-                if selected {
-                    TextRole::Headline
-                } else {
-                    TextRole::Body
-                },
+                TextRole::Body,
                 color.label,
                 Align::Start,
             );
@@ -861,15 +849,7 @@ pub(crate) fn compose_scaled(
                 None,
             )
         } else if app.split.is_some() {
-            let half = ((main.width() - px(1.0)) / 2.0).floor();
-            let left_r = Rect::new(main.left, main.top, half, main.height());
-            let right_r = Rect::new(
-                left_r.right + px(1.0),
-                main.top,
-                main.width() - half - px(1.0),
-                main.height(),
-            );
-            f.separator_v(main.top, main.bottom, left_r.right);
+            let [left_r, right_r] = halves;
             let active_is_right = app.split.as_ref().unwrap().active_side == 1;
             let (active_r, other_r) = if active_is_right {
                 (right_r, left_r)
@@ -1043,7 +1023,7 @@ pub(crate) fn compose_scaled(
     if let Some(p) = &app.picker {
         picker_footer(&mut f, app, p, status);
     } else {
-        let status_inner = selection_tools(&mut f, app, status.inset(Insets { right: px(8.0), left: px(18.0), ..Insets::default() }));
+        let status_inner = selection_tools(&mut f, app, status.inset(Insets { right: px(8.0), left: px(22.0), ..Insets::default() }));
         let n = app.shown.len();
         let suffix = if n == 1 { "" } else { "s" };
         let shown = glaze_app::parts::count(n);
@@ -1479,18 +1459,12 @@ fn pane_header(
     let px = |v: f32| (v * s).round();
     let c = f.theme.color;
     let (bar, body) = area.take_top(px(32.0), 0.0);
-    f.fill(
-        bar,
-        0.0,
-        if active {
-            c.accent_wash.with_alpha(c.accent_wash.a * 0.55)
-        } else {
-            c.well.with_alpha(c.well.a * 0.5)
-        },
-    );
+    // The side the keys and the toolbar act on.
     if active {
-        f.fill(bar.take_top(px(2.0), 0.0).0, 0.0, c.accent);
+        let mark = bar.inset(Insets { left: px(4.0), top: px(4.0), right: px(4.0), bottom: 0.0 });
+        f.fill(mark, px(7.0), c.accent_wash.with_alpha(c.accent_wash.a * 0.7));
     }
+    let bar = Rect { top: bar.top + px(4.0), ..bar };
     let inner = bar.inset(Insets::xy(px(12.0), 0.0));
     let (sym, rest) = inner.take_left(px(20.0), px(8.0));
     location_icon(f, sym, tabs::identity(path, sidebar).0, 15.0);
@@ -1515,7 +1489,6 @@ fn pane_header(
         c.tertiary,
         Align::End,
     );
-    f.separator(bar.left, bar.right, bar.bottom - px(1.0));
     body
 }
 
@@ -1585,16 +1558,14 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
     let color = f.theme.color;
     let inset = px(12.0);
     let details = !p.this_pc && p.view != View::Icons;
-    let (heading, content) = p.rect.take_top(px(if details { 30.0 } else { 8.0 }), 0.0);
+    let (heading, content) = p.rect.take_top(px(if details { 32.0 } else { 8.0 }), 0.0);
     let content = content.inset(Insets::xy(inset, px(3.0)));
     let widths = column_widths_for(p.pref_widths, s, content.width());
     let mut boundaries = Vec::new();
     if details {
-        f.separator(
-            heading.left + inset,
-            heading.right - inset,
-            heading.bottom - px(1.0),
-        );
+        // The names of the columns lie on a band of their own over the rows.
+        let band = heading.inset(Insets { left: px(4.0), top: px(4.0), right: px(4.0), bottom: 0.0 });
+        f.fill(band, px(7.0), color.well);
         let mut x = heading.left + inset;
         let modified = match (p.bin, widths[1] < px(120.0)) {
             (false, true) => "Date",
@@ -1605,14 +1576,15 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         for (index, name) in ["Name", modified, "Type", "Size"].into_iter().enumerate() {
             let rect = Rect::new(
                 x,
-                heading.top + px(4.0),
+                heading.top + px(6.0),
                 widths[index],
                 heading.height() - px(8.0),
             );
-            let label = if p.sort.column as usize == index {
-                format!("{name}  {}", if p.sort.descending { "↓" } else { "↑" })
-            } else {
-                name.into()
+            let sorted = p.sort.column as usize == index;
+            let label = match (sorted, p.sort.descending) {
+                (false, _) => name.to_owned(),
+                (true, false) => format!("{name}, sorted up"),
+                (true, true) => format!("{name}, sorted down"),
             };
             let id = p.header_base + index as u32;
             f.wash(id, rect, px(5.0), true);
@@ -1621,17 +1593,18 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             if size_column {
                 label_rect.right -= px(4.0);
             }
-            f.text_in(
-                label_rect,
-                &label,
-                TextRole::Subheadline,
-                color.secondary,
-                if size_column {
-                    Align::End
-                } else {
-                    Align::Start
-                },
-            );
+            let ink = if sorted { color.label } else { color.secondary };
+            // The arrow follows the word, and stands before a word at the right edge.
+            if sorted {
+                let arrow = if p.sort.descending { Icon::ChevronDown } else { Icon::ChevronUp };
+                let word = f.text.measure(name, &f.font(TextRole::Callout)).0.ceil();
+                let side = px(12.0);
+                let left = if size_column { label_rect.right - word - side - px(4.0) } else { label_rect.left + word + px(4.0) };
+                if left >= label_rect.left && left + side <= label_rect.right + px(4.0) {
+                    f.icon(Rect::new(left, label_rect.top, side, label_rect.height()), arrow, 11.0, ink);
+                }
+            }
+            f.text_in(label_rect, name, TextRole::Callout, ink, if size_column { Align::End } else { Align::Start });
             f.hit(id, rect, Role::Button, &label, true, None);
             x += widths[index];
             if index < 3 {
@@ -2100,12 +2073,8 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
     let s = app.surface.scale();
     let px = |v: f32| (v * s).round();
     let color = f.theme.color;
-    if !large {
-        f.fill(area, 0.0, color.well);
-        f.separator_v(area.top, area.bottom, area.left);
-    }
     let entry = app.preview_entry();
-    let area = area.inset(Insets::xy(px(16.0), px(10.0)));
+    let area = area.inset(Insets::xy(px(14.0), px(8.0)));
     let (heading, rest) = area.take_top(px(32.0), px(12.0));
     let (close, mut label) = heading.take_right(px(if large { 108.0 } else { 32.0 }), px(4.0));
     if !large && entry.is_some_and(|e| !e.directory) {
@@ -2166,7 +2135,6 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
             false,
         );
     }
-    f.separator(heading.left, heading.right, heading.bottom + px(6.0));
     let Some(entry) = entry else {
         let empty = rest.place(rest.width(), px(124.0), Align::Center, Align::Center);
         let count = app.selection.items.len();

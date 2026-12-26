@@ -114,7 +114,7 @@ fn check(e: &Editor, theme: &Theme, typed: bool) -> Result<()> {
         ShowCaret(Some(e.hwnd))?;
         let visible = GetPixel(dc, caret.x, caret.y + 3);
         ReleaseDC(Some(e.hwnd), dc);
-        assert_eq!(bg, color(theme.color.surface).0);
+        assert_eq!(bg, color(glaze_app::parts::paper(theme.dark(), theme.color.surface)).0);
         assert!(!typed || ink > 3, "missing typed text in {:?}", state.rcCaret);
         assert!((visible.0 & 255).abs_diff(hidden.0 & 255) > 80, "caret {:?} {visible:?} {hidden:?} typed={typed} flags={:?}", state.rcCaret, state.flags);
         Ok(())

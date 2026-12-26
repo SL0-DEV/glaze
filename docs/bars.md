@@ -735,8 +735,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
   Win+M, Win+Home, Win+Space, Win+X and Win+Pause.
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while
-  `capture.shortcuts` in `config.json` is on, with or without the launcher. Alt, Ctrl and
-  Win+Print Screen stay Windows'.
+  `capture.shortcuts` in `config.json` is on, with or without the launcher and over a full-screen
+  program too. Without Explorer both are also registered with Windows, for the times the hook isn't
+  asked (an administrator's window in front). Alt, Ctrl and Win+Print Screen stay Windows'.
 - **One at a time, never overlapping.** One reused popup window (created hidden at start: a new
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
   Escape clears an active filter, search query or confirmation first, and closes the flyout when

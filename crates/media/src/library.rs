@@ -1129,7 +1129,7 @@ pub fn view(m: &Media) -> El<Media> {
                 })),
         );
     } else if lib.page == Page::Albums && lib.group.is_none() {
-        let room = m.window.size().0 - if narrow { 0. } else { SIDEBAR } - 2. * pad;
+        let room = m.window.size().0 - if narrow { parts::SHEET_GAP } else { SIDEBAR } - parts::SHEET_GAP - 2. * pad;
         let columns = (room / 176.).floor().max(2.) as usize;
         let side = (room / columns as f32).floor() - 2. * TILE_PAD;
         body = body.child(
@@ -1165,7 +1165,11 @@ pub fn view(m: &Media) -> El<Media> {
     parts::page(
         &m.window,
         title,
-        (if narrow { col() } else { row() }).child(side).child(body),
+        if narrow {
+            col().child(side).child(row().h(0.).grow(1.).child(parts::sheet(body, false)))
+        } else {
+            row().child(side).child(parts::sheet(body, true))
+        },
     )
 }
 #[test]

@@ -152,8 +152,7 @@ pub fn page(m: &App) -> View {
             .w_full()
             .h_full()
             .child(rail(m, wide_rail))
-            .child(el::el().w(1.).h_full().fill(token::SEPARATOR))
-            .child(main_content(m, compact, narrow))
+            .child(parts::sheet(main_content(m, compact, narrow), true))
     };
 
     let mut page = parts::page(&m.window, title, body);
@@ -235,7 +234,6 @@ fn rail(m: &App, wide: bool) -> View {
     let mut side = col()
         .w(width)
         .h_full()
-        .fill(parts::SIDE)
         .pad_x(4.)
         .pad_y(6.)
         .gap(2.)
@@ -555,7 +553,6 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
         let fields = columns(m);
         content = content
             .child(header(m, &fields))
-            .child(el::el().h(1.).w_full().fill(token::SEPARATOR))
             .child(
                 el::variable_list("items", &m.rows, |i| entry(m, i, &fields))
                     .on_key(keys)

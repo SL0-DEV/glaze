@@ -463,7 +463,7 @@ impl Photos {
         });
     }
     fn folder(&self) -> Option<PathBuf> {
-        self.library.place().map(|p| p.folder.clone())
+        self.library.place().map(|p| p.folder.clone()).filter(|folder| !folder.as_os_str().is_empty())
     }
     pub fn delete_current(&mut self) {
         if let Some(path) = self.viewer.as_ref().and_then(Viewer::photo).map(|p| p.path.clone()) {

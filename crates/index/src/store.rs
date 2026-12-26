@@ -1076,6 +1076,43 @@ impl Store {
         best.into_sorted_vec().into_iter().map(|Reverse((_, id))| self.hit(id)).collect()
     }
 
+    /// See [`crate::Request::Newest`]. Folders that belong to programs are passed over: their
+    /// pictures are icons and textures.
+    pub fn newest(&self, endings: &[String], least: u64, skip: usize, limit: usize) -> Vec<Hit> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        const TOP: [&str; 5] = ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "Windows.old"];
+        const ANYWHERE: [&str; 6] =
+            ["AppData", "node_modules", "steamapps", "$Recycle.Bin", "site-packages", "PackageCache"];
+        let (limit, skip) = (limit.clamp(1, 2000), skip.min(60_000));
+        let mut best = BinaryHeap::new();
+        // Folders still to look into, with whether they are drives.
+        let mut folders = vec![(0, false)];
+        while let Some((folder, drive)) = folders.pop() {
+            let mut at = self.record(folder).first;
+            while at != NONE {
+                let r = self.record(at);
+                if r.live() && r.directory() && r.attributes & EXCLUDED == 0 {
+                    let name = self.name(r);
+                    let is = |known: &&str| name.eq_ignore_ascii_case(known);
+                    let program = name.starts_with('.') || ANYWHERE.iter().any(|n| is(n)) || drive && TOP.iter().any(|n| is(n));
+                    if !program && (folder != 0 || self.online(at)) {
+                        folders.push((at, folder == 0));
+                    }
+                } else if r.live() && !r.directory() && r.size >= least {
+                    let ending = self.name(r).rsplit_once('.').map(|(_, ending)| ending);
+                    if ending.is_some_and(|e| endings.iter().any(|known| e.eq_ignore_ascii_case(known))) {
+                        best.push(Reverse((r.modified, Reverse(at))));
+                        if best.len() > skip + limit {
+                            best.pop();
+                        }
+                    }
+                }
+                at = r.next;
+            }
+        }
+        best.into_sorted_vec().into_iter().skip(skip).map(|Reverse((_, Reverse(id)))| self.hit(id)).collect()
+    }
+
     pub fn sizes(&self, path: &str, limit: usize) -> Vec<Hit> {
         let Some(id) = self.find(path) else {
             return Vec::new();
@@ -1989,6 +2026,33 @@ mod tests {
         assert_eq!(s.largest("d:/", 2)[1].size, 200);
         s.remove(photos);
         assert_eq!(s.largest("d:/", 2).len(), 1);
+    }
+
+    #[test]
+    fn newest_pages_through_the_persons_pictures_and_leaves_out_those_of_programs() {
+        let mut s = Store::new();
+        let root = s.insert(0, "D:", DIRECTORY, 0, 0);
+        let photos = s.upsert(root, "Photos", DIRECTORY, 0, 0);
+        let windows = s.upsert(photos, "Windows", DIRECTORY, 0, 0);
+        for (parent, name, size, day) in [
+            (photos, "a.PNG", 100, 3),
+            (windows, "b.jpg", 100, 5),
+            (photos, "small.png", 9, 6),
+            (photos, "c.txt", 100, 7),
+            (photos, "d.jpg", 100, 4),
+        ] {
+            s.upsert(parent, name, 128, size, day);
+        }
+        for hidden in ["Windows", ".cache", "node_modules"] {
+            let folder = s.upsert(root, hidden, DIRECTORY, 0, 0);
+            s.upsert(folder, "icon.png", 128, 100, 9);
+        }
+        let endings = ["png".to_owned(), "jpg".to_owned()];
+        let names = |skip, limit| -> Vec<String> {
+            s.newest(&endings, 10, skip, limit).into_iter().map(|hit| hit.name).collect()
+        };
+        assert_eq!(names(0, 2), ["b.jpg", "d.jpg"]);
+        assert_eq!(names(2, 2), ["a.PNG"]);
     }
 
     #[test]

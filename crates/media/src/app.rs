@@ -1498,12 +1498,9 @@ impl Model for Media {
         }
     }
 
-    fn resized(&mut self) {
-        if let Some(engine) = &mut self.engine
-            && !self.playing
-        {
-            engine.repaint_video();
-        }
+    /// The window keeps the shape of the video it is filled with.
+    fn shape(&self) -> Option<f32> {
+        (!self.show_queue && !self.pip).then(|| self.video_shape()).flatten()
     }
 
     fn shown(&mut self, visible: bool) {
@@ -1604,6 +1601,7 @@ impl Model for Media {
                         if let Some(engine) = &mut self.engine {
                             engine.sync_video();
                         }
+                        self.fit_window();
                         self.sync_smtc_track();
                         self.sync_time_gate();
                     }

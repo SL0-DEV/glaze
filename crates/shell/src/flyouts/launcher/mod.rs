@@ -1244,6 +1244,10 @@ impl Panel for Launcher {
         }
     }
 
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
+    }
+
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {
         if self.over.is_some() || !self.scroll.wheel(delta, cx.scale, Instant::now()) {
             return Effect::None;

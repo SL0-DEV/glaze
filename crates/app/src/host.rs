@@ -68,6 +68,9 @@ pub trait Model: Sized + 'static {
     fn attached(&mut self, _hwnd: HWND) {}
     /// Called whenever an [`el::native`](glaze_ui::el::native) underlay appears, resizes, or hides.
     fn underlay(&mut self, _layer: Option<crate::Underlay>) {}
+    /// The width over the height the client area keeps while the window is dragged to another
+    /// size, such as a video's.
+    fn shape(&self) -> Option<f32> { None }
     /// Takes one worker result; the view runs afterwards.
     fn message(&mut self, message: Self::Message);
     /// Whether the window may close now. Say no to ask about unsaved work first, then call
@@ -322,7 +325,7 @@ pub(crate) fn still<M: Model>(mut model: M, scheme: Scheme, size: (f32, f32)) ->
     let size = device(size, 1.0);
     fit(&mut model, size, 1.0);
     let mut rt = runtime(model, theme.clone(), size, 1.0, Rc::default())?;
-    rt.set_background(Some(theme.color.surface));
+    rt.set_background(Some(crate::parts::ground(theme.dark(), theme.color.surface)));
     rt.frame(Duration::ZERO);
     Ok(rt)
 }
@@ -404,7 +407,7 @@ fn runtime<M: Model>(
         let base = if frosted.get() {
             el::Paint::Theme(frost)
         } else {
-            el::token::SURFACE
+            el::Paint::Theme(|t| crate::parts::ground(t.dark(), t.color.surface))
         };
         model.view().w_full().h_full().fill(base)
     };
@@ -414,7 +417,7 @@ fn runtime<M: Model>(
 /// The surface over live frost.
 fn frost(theme: &Theme) -> Rgba {
     let Some(glass) = theme.glass else {
-        return theme.color.surface;
+        return crate::parts::ground(theme.dark(), theme.color.surface);
     };
     glass::wash(theme.dark(), glass.tint)
 }
@@ -448,7 +451,7 @@ fn headless<M: Model>(
     model.window().headless = true;
     fit(&mut model, size, scale);
     let mut rt = runtime(model, theme.clone(), size, scale, Rc::default())?;
-    rt.set_background(Some(theme.color.surface));
+    rt.set_background(Some(crate::parts::ground(theme.dark(), theme.color.surface)));
     rt.set_reduced_motion(flags.reduced);
     // Work a step starts lands before the next step, as it would for a patient person.
     let settle = |rt: &mut Runtime<M>| {
@@ -643,7 +646,7 @@ impl<M: Model> Host<M> {
     }
 
     fn dress(&self, theme: &Theme) {
-        self.surface.set_background(theme.color.surface);
+        self.surface.set_background(crate::parts::ground(theme.dark(), theme.color.surface));
         self.surface.set_frame(theme.dark(), theme.color.surface);
     }
 
@@ -663,7 +666,7 @@ impl<M: Model> Host<M> {
                 self.rt.update_instant(|_| {});
             }
             self.rt
-                .set_background((!frosted && !self.glass.on()).then_some(theme.color.surface));
+                .set_background((!frosted && !self.glass.on()).then_some(crate::parts::ground(theme.dark(), theme.color.surface)));
             let (maximized, fullscreen) =
                 (self.surface.is_maximized(), self.surface.is_fullscreen());
             let placed = self.surface.placed();
@@ -679,8 +682,7 @@ impl<M: Model> Host<M> {
                 self.rt.update_instant(|_| {});
             }
             // Even an unchanged list goes out again: the canvas may be new or have moved.
-            self.sync_underlay()?;
-            self.present()?;
+            self.show()?;
         }
         let corner = native::origin(self.surface.hwnd());
         if self.around != Some((corner, self.rt.size())) {
@@ -696,10 +698,10 @@ impl<M: Model> Host<M> {
             .rt
             .frame(self.started.elapsed().saturating_sub(self.rt.now()))
         {
-            self.sync_underlay()?;
-            self.present()?;
+            self.show()?;
             self.popups.sync(&mut self.rt, corner)?;
         }
+        native::keep_shape(self.rt.touch(|model| model.shape()));
         self.rt.sync_text_input(&self.surface);
         let cursor = self.rt.cursor();
         if cursor != self.cursor {
@@ -723,9 +725,23 @@ impl<M: Model> Host<M> {
         Ok(self.requests())
     }
 
-    /// Synchronizes the native underlay window (if any `el::native` hole is visible) and switches
-    /// the alpha canvas on when needed so `Op::Hole` punches cleanly through to it.
-    fn sync_underlay(&mut self) -> Result<()> {
+    /// Puts the frame on the screen, and what lies under its hole with it. The window is drawn
+    /// first, which takes a while, and only then does the other one move: right after each other,
+    /// both reach the screen at once. One that wasn't there yet comes first, so nothing shines
+    /// through the hole.
+    fn show(&mut self) -> Result<()> {
+        self.sync_canvas()?;
+        if self.underlay.hwnd().is_none() {
+            self.sync_underlay()?;
+            return self.present();
+        }
+        self.present()?;
+        self.sync_underlay()
+    }
+
+    /// Switches the alpha canvas on while an `el::native` hole is visible, so that `Op::Hole`
+    /// punches cleanly through.
+    fn sync_canvas(&mut self) -> Result<()> {
         let hwnd = self.surface.hwnd();
         // SAFETY: read-only visibility query on our own live window.
         let shown = self.surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
@@ -736,7 +752,7 @@ impl<M: Model> Host<M> {
             self.glass.set(&mut self.surface, want_layered);
             let theme = self.rt.theme().clone();
             self.rt
-                .set_background((!want_layered).then_some(theme.color.surface));
+                .set_background((!want_layered).then_some(crate::parts::ground(theme.dark(), theme.color.surface)));
             let size = self.surface.client_size();
             if size.0 > 0 && size.1 > 0 {
                 self.rt.resize(size);
@@ -747,6 +763,14 @@ impl<M: Model> Host<M> {
                 self.rt.frame(Duration::ZERO);
             }
         }
+        Ok(())
+    }
+
+    /// Places the native window under the hole, if there is one.
+    fn sync_underlay(&mut self) -> Result<()> {
+        let hwnd = self.surface.hwnd();
+        // SAFETY: read-only visibility query on our own live window.
+        let shown = self.surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
         let hole = self.rt.natives().into_iter().next().map(|(_, rect)| rect);
         let origin = native::origin(hwnd);
         let window = self.surface.client_size();
@@ -930,7 +954,7 @@ fn window<M: Model>(
     fit(&mut model, surface.client_size(), scale);
     model.attached(hwnd);
     let mut rt = runtime(model, theme.clone(), surface.client_size(), scale, frosted.clone())?;
-    rt.set_background(Some(theme.color.surface));
+    rt.set_background(Some(crate::parts::ground(theme.dark(), theme.color.surface)));
     rt.set_clipboard(el::SystemClipboard);
     let glass = Glass::new(&surface)?;
     let stale_look = Arc::new(AtomicBool::new(false));

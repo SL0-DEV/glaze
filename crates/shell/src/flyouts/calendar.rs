@@ -17,7 +17,7 @@ use glaze_ui::{ButtonKind, Frame, HitId, Rect, Role, TextRole};
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use super::kit::{Kit, footer, header_button, link, row_separator};
+use super::kit::{Kit, footer, header_button, link};
 use super::plans::{self, Plans};
 use super::{Cx, Effect, Panel};
 
@@ -480,8 +480,7 @@ impl Panel for Calendar {
                     Align::Start,
                 );
             }
-            let line = column.next(f.px(9.0));
-            f.separator(line.left, line.right, line.top + f.px(4.0));
+            column.next(f.px(6.0));
             let bottom = self.month(f, column.rest(), true);
             column.next(bottom - column.rest().top);
             // Other clocks, one card with subtle hairline dividers.
@@ -498,11 +497,8 @@ impl Panel for Calendar {
                     },
                     0.0,
                 );
-                for (idx, (label, time, detail)) in zones.iter().enumerate() {
+                for (label, time, detail) in &zones {
                     let r = rows.next(row);
-                    if idx > 0 {
-                        row_separator(f, inner, r.top);
-                    }
                     let style = f.font(TextRole::Title1);
                     let (w, _) = f.text.measure(time, &style);
                     let (clock, text) = r.take_right(w.ceil(), f.px(12.0));

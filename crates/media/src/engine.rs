@@ -28,6 +28,7 @@ use windows::{
                 ID3D11Multithread, ID3D11Texture2D,
             },
             DirectComposition::{
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionRectangleClip,
                 IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
             },
@@ -435,7 +436,10 @@ struct DCompHost {
     black_surface: Option<IDCompositionSurface>,
     video: Option<IDCompositionVisual>,
     swapchain_bound: bool,
+    /// The size the picture was last shown in, and the one the engine draws it in: the graphics
+    /// card scales between them, so that both change in one step with the window.
     last_size: (u32, u32),
+    rendered: (u32, u32),
     framing: crate::video::Framing,
 }
 
@@ -461,6 +465,7 @@ impl DCompHost {
             video: None,
             swapchain_bound: false,
             last_size: (0, 0),
+            rendered: (0, 0),
             framing: Default::default(),
         })
     }
@@ -530,7 +535,21 @@ impl DCompHost {
             } else {
                 (w as f32, h as f32)
             };
-            let (dw, dh) = (dw.round(), dh.round());
+            let (dw, dh) = (dw.round().max(1.), dh.round().max(1.));
+            // A new size for the engine shows a moment late, so it isn't asked for one with every
+            // step of a window that is dragged larger.
+            let (now, last, native) = (w as f32, self.last_size.0 as f32, (fw, fh));
+            let jumped = last == 0. || now > last * 1.5 || now < last / 1.5;
+            let coarse = self.rendered.0 < fw && dw > self.rendered.0 as f32;
+            if fw > 0 && (jumped || coarse || !self.swapchain_bound) {
+                self.rendered = crate::video::rendered(native, (dw, dh));
+                let dst = RECT { left: 0, top: 0, right: self.rendered.0 as i32, bottom: self.rendered.1 as i32 };
+                let black = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+                // SAFETY: updates the Media Foundation windowless swapchain destination rect.
+                let _ = unsafe { ex.UpdateVideoStream(None, Some(&dst), Some(&black)) };
+            }
+            let (rw, rh) = (self.rendered.0.max(1) as f32, self.rendered.1.max(1) as f32);
+            let (sx, sy) = (dw / rw, dh / rh);
             let (s, c) = match self.framing.turns % 4 {
                 1 => (1., 0.),
                 2 => (0., -1.),
@@ -538,32 +557,19 @@ impl DCompHost {
                 _ => (0., 1.),
             };
             if let Some(video) = &self.video {
-                // SAFETY: rotate the presentation about its centre inside the stage clip.
+                // SAFETY: scales the picture and turns it about its centre inside the stage clip.
                 unsafe {
                     video.SetTransform2(&windows_numerics::Matrix3x2 {
-                        M11: c,
-                        M12: s,
-                        M21: -s,
-                        M22: c,
-                        M31: (w as f32 - dw * c + dh * s) / 2.,
-                        M32: (h as f32 - dw * s - dh * c) / 2.,
+                        M11: c * sx,
+                        M12: s * sx,
+                        M21: -s * sy,
+                        M22: c * sy,
+                        // On whole pixels, or a picture in its own size would blur.
+                        M31: ((w as f32 - dw * c + dh * s) / 2.).round(),
+                        M32: ((h as f32 - dw * s - dh * c) / 2.).round(),
                     })?;
                 }
             }
-            let dst = RECT {
-                left: 0,
-                top: 0,
-                right: dw as i32,
-                bottom: dh as i32,
-            };
-            let black = MFARGB {
-                rgbBlue: 0,
-                rgbGreen: 0,
-                rgbRed: 0,
-                rgbAlpha: 255,
-            };
-            // SAFETY: updates the Media Foundation windowless swapchain destination rect.
-            let _ = unsafe { ex.UpdateVideoStream(None, Some(&dst), Some(&black)) };
             if fw > 0 {
                 self.last_size = (w, h);
             }
@@ -629,6 +635,7 @@ impl DCompHost {
             let black = self.make_black_surface()?;
             backdrop.SetContent(&black)?;
             let video = self.dcomp.CreateVisual()?;
+            video.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             root.AddVisual(&backdrop, false, None)?;
             root.AddVisual(&video, true, Some(&backdrop))?;
             target.SetRoot(&root)?;
@@ -966,7 +973,7 @@ impl Engine {
         }
     }
 
-    /// Forces MF to repaint the current frame into its swapchain (e.g. after resize while paused).
+    /// Forces MF to repaint the current frame into its swapchain (e.g. shown again while paused).
     pub fn repaint_video(&mut self) {
         if let Some(dcomp) = &mut self.dcomp {
             dcomp.last_size = (0, 0);

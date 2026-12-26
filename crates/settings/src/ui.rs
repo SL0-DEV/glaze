@@ -64,7 +64,7 @@ pub fn window(app: &App) -> V {
         .on_submit(|app: &mut App, _| find::first(app))
         .build()
         .w(if narrow { 220.0 } else { 300.0 });
-    let body = row().h_full().child(sidebar(app, narrow)).child(content(app).grow(1.0).min_w(0.0));
+    let body = row().h_full().child(sidebar(app, narrow)).child(parts::sheet(content(app), true));
     let mut page = parts::page(&app.window, parts::TitleBar::new("Settings").centre(search), body);
     if let Some(ask) = &app.ask {
         let act = ask.act.clone();
@@ -157,15 +157,10 @@ pub fn heading(title: &str) -> V {
         .level(2)
 }
 
-/// Rows on one card, with hairlines between them. Nothing without rows.
+/// Rows on one card. Nothing without rows.
 pub fn group(title: &str, rows: impl IntoIterator<Item = V>) -> Option<V> {
     let mut rows = rows.into_iter();
-    let mut card = col().w_full().radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?);
-    for line in rows {
-        card = card
-            .child(row().pad_x(10.0).child(el::el().h(1.0).w_full().fill(token::SEPARATOR)))
-            .child(line);
-    }
+    let card = col().w_full().pad_y(3.0).radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?).children(rows);
     let part = col().w_full().gap(4.0);
     // A page can have several groups without a title, so those go by their place.
     let part = if title.is_empty() { part } else { part.key(format!("group/{title}")).child(row().pad_x(4.0).child(heading(title))) };
@@ -225,7 +220,7 @@ impl Row {
     }
     fn build(self, app: &App, control: Option<V>) -> V {
         let rail = if narrow(app) { ICON_RAIL } else { RAIL };
-        let room = (app.window.size().0 - rail - 24.0).min(COLUMN) - 280.0;
+        let room = (app.window.size().0 - rail - parts::SHEET_GAP - 24.0).min(COLUMN) - 280.0;
         let wide = (self.label.chars().count() + self.detail.chars().count()) as f32 * 7.5;
         let inline = wide <= room && !self.detail.is_empty();
         let mut words = if inline { row().align(Align::Center).gap(10.0) } else { col() };

@@ -35,31 +35,38 @@
 //!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
 //!
 //! Everything goes through and Explorer acts as usual when a fullscreen app is in front (but for
-//! Ctrl+Shift+Esc, which is how one gets out of a stuck game), no bar can open the flyout, the main
-//! loop is hung, or the replay failed (so a key never stays down).
+//! Ctrl+Shift+Esc, which is how one gets out of a stuck game, and the keys of a capture), no bar can
+//! open the flyout, the main loop is hung, or the replay failed (so a key never stays down).
+//!
+//! Windows shows the hook no key while an administrator's window is in front, and goes on without
+//! it when the PC is too busy for an answer. The capture's keys are therefore also registered with
+//! Windows ([`CaptureKeys`]), which works where Explorer hasn't taken them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glaze_config::tiling::{Binding, Command, Settings as Tiling};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput,
+    UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
     VK_BACK, VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
     VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_SYSKEYDOWN,
+    LLKHF_EXTENDED, MSG, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP,
+    WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::actions::{Direction, MediaAction};
@@ -414,6 +421,12 @@ fn is_win(vk: u16) -> bool {
     vk == VK_LWIN.0 || vk == VK_RWIN.0
 }
 
+/// The Windows key that is down.
+fn win_down() -> Option<u16> {
+    // SAFETY: read-only queries of the keyboard's state.
+    [VK_LWIN.0, VK_RWIN.0].into_iter().find(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) < 0 })
+}
+
 fn is_alt(vk: u16) -> bool {
     [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk)
 }
@@ -584,6 +597,14 @@ impl Machine {
         self.switching = None;
     }
 
+    /// This Windows key is down though nobody saw it go down (an administrator's window was in
+    /// front, or the state was just forgotten).
+    fn missed_win(&mut self, vk: u16) {
+        if self.held.is_none() {
+            (self.held, self.combo) = (Some(vk), true);
+        }
+    }
+
     /// Forgets what was seen in an earlier epoch: a press that went down before the session
     /// locked may never come up here, and would make the next lone press look like a repeat.
     pub fn sync(&mut self, epoch: u32) {
@@ -611,9 +632,57 @@ static MAIN: AtomicIsize = AtomicIsize::new(0);
 static TILING: RwLock<Vec<Binding>> = RwLock::new(Vec::new());
 /// All the arranged windows are shown at once: Escape closes that.
 static OVERVIEW: AtomicBool = AtomicBool::new(false);
+/// The hook's thread, for [`WANTS_CHANGED`].
+static THREAD: AtomicU32 = AtomicU32::new(0);
+/// To the hook's thread: look at [`WANTS`] again.
+const WANTS_CHANGED: u32 = WM_APP + 1;
 
 thread_local! {
     static HOOK: RefCell<(Machine, Option<Waker>)> = RefCell::new((Machine::default(), None));
+    /// When the last capture was asked for.
+    static CAPTURED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Win+Shift+S and Print Screen, registered with Windows for the times the hook doesn't get them.
+/// It swallows them otherwise, so these stay silent. Belongs to the hook's thread.
+#[derive(Default)]
+struct CaptureKeys([bool; 2]);
+
+impl CaptureKeys {
+    const KEYS: [(HOT_KEY_MODIFIERS, u16); 2] =
+        [(HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_SHIFT.0), b'S' as u16), (HOT_KEY_MODIFIERS(0), VK_SNAPSHOT.0)];
+
+    /// Registers what is wanted and free: Explorer has them while it runs.
+    fn follow(&mut self) {
+        let wanted = Wants(WANTS.load(Ordering::Relaxed)).has(Wants::CAPTURE);
+        for (id, ((mods, vk), on)) in Self::KEYS.into_iter().zip(&mut self.0).enumerate() {
+            // SAFETY: hotkeys of this thread, without a window.
+            unsafe {
+                if *on && !wanted {
+                    let _ = UnregisterHotKey(None, id as i32);
+                    *on = false;
+                } else if !*on && wanted {
+                    *on = RegisterHotKey(None, id as i32, mods | MOD_NOREPEAT, vk.into()).is_ok();
+                }
+            }
+        }
+    }
+
+    /// Windows says one was pressed, so the hook hasn't kept it.
+    fn pressed() {
+        HOOK.with(|hook| hook.borrow_mut().0.cancel_swallow());
+        send_mask();
+        open(Target::Capture);
+    }
+}
+
+impl Drop for CaptureKeys {
+    fn drop(&mut self) {
+        for id in (0..).zip(self.0).filter(|(_, on)| *on).map(|(id, _)| id) {
+            // SAFETY: registered above, on this thread.
+            let _ = unsafe { UnregisterHotKey(None, id) };
+        }
+    }
 }
 
 /// The hook's thread, while installed.
@@ -631,6 +700,9 @@ impl WinKey {
             .name("winkey".into())
             .spawn(move || {
                 HOOK.with(|hook| hook.borrow_mut().1 = Some(waker));
+                // Every key waits for this thread, and Windows goes on without it when it is late.
+                // SAFETY: this thread's own handle.
+                let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
                 // SAFETY: a low-level hook with a 'static procedure, on this thread, removed below.
                 let hook = unsafe {
                     let module = GetModuleHandleW(None).ok();
@@ -641,11 +713,19 @@ impl WinKey {
                 // SAFETY: no preconditions.
                 let _ = ready_tx.send((unsafe { GetCurrentThreadId() }, hook.is_ok()));
                 let Ok(hook) = hook else { return };
+                let mut keys = CaptureKeys::default();
+                keys.follow();
                 let mut msg = MSG::default();
                 // SAFETY: this thread's own message loop; the hook is called from it.
                 unsafe {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                        DispatchMessageW(&msg);
+                        match msg.message {
+                            WANTS_CHANGED => keys.follow(),
+                            WM_HOTKEY => CaptureKeys::pressed(),
+                            _ => {
+                                DispatchMessageW(&msg);
+                            }
+                        }
                     }
                     let _ = UnhookWindowsHookEx(hook);
                 }
@@ -657,6 +737,7 @@ impl WinKey {
             let _ = handle.join();
             return None;
         }
+        THREAD.store(thread, Ordering::Relaxed);
         log::info!("Windows key hook installed");
         Some(Self {
             thread,
@@ -679,6 +760,11 @@ impl WinKey {
     pub fn set_wants(wants: Wants) {
         if WANTS.swap(wants.0, Ordering::Relaxed) != wants.0 {
             Self::reset();
+            let thread = THREAD.load(Ordering::Relaxed);
+            if thread != 0 {
+                // SAFETY: a message without pointers; one to a thread that ended is refused.
+                let _ = unsafe { PostThreadMessageW(thread, WANTS_CHANGED, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 
@@ -693,8 +779,7 @@ impl WinKey {
 
     /// Whether the Windows key is down.
     pub fn held() -> bool {
-        // SAFETY: read-only queries of the keyboard's state.
-        [VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+        win_down().is_some()
     }
 
     /// The hook starts over with the next key (the session locked or unlocked, or the window
@@ -707,6 +792,7 @@ impl WinKey {
 impl Drop for WinKey {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
+            THREAD.store(0, Ordering::Relaxed);
             // The thread unhooks and exits on WM_QUIT.
             crate::wake::quit_thread(self.thread, handle);
         }
@@ -714,12 +800,12 @@ impl Drop for WinKey {
     }
 }
 
-/// Whether `target` can open now: no fullscreen app in front, and a main loop that answers (it
-/// does the opening).
+/// Whether `target` can open now: no fullscreen app in front (a capture is wanted of those too),
+/// and a main loop that answers (it does the opening).
 fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
     let over_fullscreen = match target {
-        Target::Tasks => true,
+        Target::Tasks | Target::Capture => true,
         Target::Sound(_)
         | Target::Media(_)
         | Target::App(_)
@@ -757,6 +843,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             }
             if !wants.any() {
                 return Action::Pass;
+            }
+            if down && !ours && vk == u16::from(b'S') && mods.shift
+                && let Some(win) = win_down()
+            {
+                hook.0.missed_win(win);
             }
             hook.0.on_key(vk, down, ours, wants, mods)
         });
@@ -856,6 +947,14 @@ pub(crate) fn used() -> bool {
 
 /// Tells the main loop to open `target`'s flyout.
 fn open(target: Target) {
+    // The hook and the registered key may both have seen one press.
+    if target == Target::Capture {
+        let now = Instant::now();
+        let before = CAPTURED.replace(Some(now));
+        if before.is_some_and(|then| now - then < Duration::from_millis(600)) {
+            return;
+        }
+    }
     HOOK.with(|hook| {
         if let Ok(hook) = hook.try_borrow()
             && let Some(waker) = &hook.1
@@ -1340,6 +1439,12 @@ mod tests {
             machine.on_key(LWIN, true, false, wants, NONE);
             let lone = machine.on_key(LWIN, false, false, wants, NONE);
             assert_eq!(lone, if wants.has(Wants::PANELS) { OPEN } else { Action::Pass });
+
+            // The Windows key went down while an administrator's window was in front.
+            machine.missed_win(VK_RWIN.0);
+            assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Panel(Target::Capture));
+            machine.on_key(S, false, false, wants, shifted);
+            assert_eq!(machine.on_key(VK_RWIN.0, false, false, wants, NONE), Action::Open(Target::Capture));
         }
         let mut machine = Machine::default();
         assert_eq!(machine.on_key(PRINT, true, false, FILES, NONE), Action::Pass, "off unless asked for");

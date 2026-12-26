@@ -282,12 +282,6 @@ pub fn list_card(
     draw(f, card.inflate(-inset));
 }
 
-/// A hairline divider between rows inside a grouped card, inset to align with row text/icons.
-pub fn row_separator(f: &mut Frame, rect: Rect, y: f32) {
-    let inset = f.px(10.0);
-    f.separator(rect.left + inset, rect.right - inset, y);
-}
-
 /// A line or a few of small text under what it is about: what went wrong, or how something works.
 pub fn note(f: &mut Frame, column: &mut Stack, text: &str, color: Rgba) {
     let width = column.rect.width();
@@ -301,11 +295,10 @@ pub fn note_height(f: &mut Frame, column: &Stack, text: &str, gap: f32) -> f32 {
     f.line_count(text, TextRole::Footnote, column.rect.width(), 3) as f32 * f.line(TextRole::Footnote) + gap
 }
 
-/// A flyout's last row, from `column`: a separator, then `label` with a chevron (it opens
+/// A flyout's last row, from `column`, a little apart: `label` with a chevron (it opens
 /// Settings or another flyout).
 pub fn footer(f: &mut Frame, column: &mut Stack, id: HitId, label: &str) {
-    let line = column.next(f.px(9.0));
-    f.separator(line.left, line.right, line.top + f.px(4.0));
+    column.next(f.px(4.0));
     link(f, column, id, label);
 }
 

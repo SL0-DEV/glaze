@@ -112,14 +112,17 @@ pub fn page(m: &App) -> View {
     }
 
     let mut content = col().h_full().children(tab.notepad().then(|| menu_bar(m)))
-        .children(tab.formats().then(formatting)).children(m.panel.map(|p| panel(m, p)));
+        .children(m.panel.map(|p| panel(m, p)));
     if !m.notice.is_empty() {
         content = content.child(notice(m));
     }
     if !tab.section.whole(&tab.doc.text) {
         content = content.child(sections(m));
     }
-    content = content.child(row().w_full().h(0.0).grow(1.0).child(body(m))).child(status(m));
+    let paper = col().children(tab.formats().then(formatting)).child(row().w_full().h(0.0).grow(1.0).child(body(m)));
+    content = content
+        .child(row().w_full().h(0.0).grow(1.0).child(parts::sheet(paper, m.sided())))
+        .child(status(m));
     if tab.pending {
         let pause = el::el()
             .key(format!("pause/{}/{}", tab.id, tab.version))
@@ -216,7 +219,7 @@ fn menu_bar(m: &App) -> View {
             }
         }))
     };
-    line().role(Role::MenuBar).label("Notepad").w_full().h(30.0).pad_x(6.0).fill(parts::SIDE)
+    line().role(Role::MenuBar).label("Notepad").w_full().h(30.0).pad_x(6.0)
         .child(button_for("File", BarMenu::File))
         .child(button_for("Edit", BarMenu::Edit))
         .child(button_for("View", BarMenu::View))
@@ -359,7 +362,7 @@ fn sidebar(m: &App) -> View {
         Show::Page(p) if p.outline.len() > 1 => Some(p),
         _ => None,
     };
-    let mut side = col().w(SIDE).h_full().fill(parts::SIDE);
+    let mut side = col().w(SIDE).h_full();
     if outline.is_some() {
         let which = Segmented::new("Sidebar", ["Notes", "Contents"], usize::from(m.contents))
             .key("side/which")
@@ -572,7 +575,7 @@ fn formatting() -> View {
         .child(row().pad_x(6.0).child(parts::rule()))
         .child(tool(icons::LINK, "Link (Ctrl+K)", Link))
         .child(tool(icons::CODE, "Code", Mark("`")));
-    row().w_full().h(30.0).pad_x(8.0).fill(token::SURFACE).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
+    row().w_full().h(34.0).pad_x(8.0).fill(parts::PAPER).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
 }
 
 fn panel(m: &App, p: Panel) -> View {
@@ -723,7 +726,6 @@ fn sections(m: &App) -> View {
         .w_full()
         .h(30.0)
         .pad_x(10.0)
-        .fill(parts::SIDE)
         .child(parts::enabled(action("Previous part", Section(false)).tooltip("Ctrl+Page Up"), range.start > 0))
         .child(quiet(place).grow(1.0).text_align(el::TextAlign::Center))
         .child(parts::enabled(action("Next part", Section(true)).tooltip("Ctrl+Page Down"), range.end < t.doc.text.len()))
@@ -790,7 +792,7 @@ fn writing(m: &App) -> View {
     let t = m.tab();
     let size = m.settings.size as f32 * m.zoom as f32 / 100.0;
     let part = &t.doc.text[t.section.bytes.clone()];
-    let mut body = row().fill(token::SURFACE).clip();
+    let mut body = row().fill(parts::PAPER).clip();
     if m.settings.numbers && !t.formats() {
         let scale = m.window.scale();
         let lines = t.edit.as_ref().map_or_else(
@@ -844,7 +846,7 @@ fn status(m: &App) -> View {
     let t = m.tab();
     let narrow = m.room() < NARROW;
     let (chars, words) = t.count;
-    let bar = line().w_full().h(parts::ROW).pad_x(6.0).fill(parts::SIDE);
+    let bar = line().w_full().h(parts::ROW).pad_x(6.0);
     let small = |label: &str, key: &str, tip: &'static str, press: fn(&mut App)| {
         line()
             .key(key.to_owned())

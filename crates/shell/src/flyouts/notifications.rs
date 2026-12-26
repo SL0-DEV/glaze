@@ -44,6 +44,8 @@ const MUTED_MENU: HitId = 16;
 const GROUP: HitId = 500;
 /// A group's mute button: `GROUP_MUTE + index`.
 const GROUP_MUTE: HitId = 1_100;
+/// The room between the month and the edges of its card, design px.
+const MONTH_PAD: f32 = 10.0;
 /// A card: `CARD + 3 * index` (the card), `+ 1` (dismiss ×), `+ 2` (more / mute menu).
 const CARD: HitId = LIST + 2_000;
 const TOGGLE_GROUP: HitId = 20_000;
@@ -334,7 +336,7 @@ impl Panel for Center {
         };
         let (left, right, top) = (kit.left, kit.right, kit.y);
         // The month takes a fixed band at the bottom; the list gets what is left.
-        let list_bottom = kit.limit - kit.px(self.calendar.band_height());
+        let list_bottom = kit.limit - kit.px(self.calendar.band_height()) - 2.0 * kit.px(MONTH_PAD);
         let mut f = Frame::new(kit.text, &theme, kit.s, &input);
         let c = theme.color;
         let mut column = Stack::column(
@@ -491,11 +493,15 @@ impl Panel for Center {
                 });
             }
         }
-        // The month, under a separator, in its fixed band.
+        // The month, in its fixed band.
         let line = (top + column.used()).round() + f.px(8.0);
-        f.separator(left, right, line);
-        let month = Rect::new(left, line + f.px(8.0), right - left, f.px(self.calendar.band_height()));
-        kit.y = self.calendar.month(&mut f, month, true).round();
+        let pad = f.px(MONTH_PAD);
+        let month = Rect::new(left + pad, line + pad, right - left - 2.0 * pad, f.px(self.calendar.band_height()));
+        // On a card, whose height the month decides.
+        let under = f.list.ops.len();
+        kit.y = self.calendar.month(&mut f, month, true).round() + pad;
+        f.card(Rect::new(left, line, right - left, kit.y - line));
+        f.list.ops[under..].rotate_right(1);
         let mut list = f.list;
         kit.list.ops.append(&mut list.ops);
         kit.list.hits.append(&mut list.hits);
@@ -650,6 +656,10 @@ impl Panel for Center {
             }
             _ => Effect::None,
         }
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, id: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

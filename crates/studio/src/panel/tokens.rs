@@ -60,23 +60,19 @@ pub fn palette(dark: bool) -> Palette {
     p
 }
 
-/// What the workspace adds over the window's surface, so it stands apart from the sidebar.
-pub fn lift(dark: bool) -> Rgba {
-    Rgba::new(1.0, 1.0, 1.0, if dark { 0.025 } else { 0.40 })
-}
-
 /// The person's theme as Studio's planes, controls and text: the surface, tint and accent the
 /// shell and the other apps use. Everything here is opaque; only the window itself is frosted.
 pub fn themed(theme: &glaze_ui::Theme) -> Palette {
-    let surface = theme.color.surface.with_alpha(1.0);
+    let window = theme.color.surface.with_alpha(1.0);
     // A strong tint decides which text can be read on it, whatever the scheme says.
-    let dark = luminance(surface) < 0.18;
+    let dark = luminance(window) < 0.18;
+    let surface = glaze_app::parts::paper(dark, window);
     let (white, ink) = (hex(0xffffff), hex(if dark { 0xffffff } else { 0x000000 }));
     let pick = |d: f32, l: f32| if dark { d } else { l };
     let wash = |a: f32| over(ink.with_alpha(a), surface);
     let mut p = palette(dark);
-    p.chrome = surface;
-    p.bg = over(lift(dark), surface);
+    p.chrome = glaze_app::parts::ground(dark, window);
+    p.bg = surface;
     p.panel = over(white.with_alpha(pick(0.06, 0.80)), surface);
     p.well = wash(pick(0.04, 0.035));
     p.fill = wash(pick(0.10, 0.06));
@@ -90,7 +86,9 @@ pub fn themed(theme: &glaze_ui::Theme) -> Palette {
     p.selected = over(p.solid.with_alpha(pick(0.24, 0.16)), surface);
     p.ink1 = legible(wash(0.96), ink, p.selected, 7.0);
     p.ink2 = legible(wash(0.80), ink, p.selected, 4.5);
-    p.ink3 = legible(wash(0.60), ink, p.fill, 4.5);
+    // Of the planes it stands on, the one nearest the ink.
+    let near = if !dark && luminance(p.chrome) < luminance(p.fill) { p.chrome } else { p.fill };
+    p.ink3 = legible(wash(0.60), ink, near, 4.5);
     p.ink4 = legible(wash(0.44), ink, p.panel, 3.0);
     p
 }

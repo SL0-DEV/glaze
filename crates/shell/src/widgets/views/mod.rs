@@ -233,6 +233,8 @@ pub fn theme(model: &Model, tokens: &Tokens) -> Theme {
 }
 
 pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> DisplayList {
+    // Set again by a view that scrolls.
+    model.rail.set(None);
     let Frame {
         size,
         scale,
@@ -502,29 +504,16 @@ impl Ctx<'_> {
 
     /// The thumb of a view scrolled `offset` px over content `height` px tall.
     pub fn thumb(&mut self, viewport: Rect, offset: f32, height: f32) {
-        let max = (height - viewport.height()).max(0.0);
         let m = self.f.theme.metrics;
-        let (w, inset) = (self.px(m.scrollbar - 1.0), self.px(2.0));
-        let track = viewport.inflate(-inset);
-        let thumb = if max > 0.0 {
-            (track.height() * viewport.height() / height).max(self.px(24.0))
-        } else {
-            0.0
-        };
-        let top = if max > 0.0 {
-            track.top + (track.height() - thumb) * (offset / max).min(1.0)
-        } else {
-            track.top
-        };
-        let shown = max > 0.0 && self.m.hover.is_some();
-        let color = self.color().scrollbar;
         // Beside the content, in the widget's own margin where it has one.
-        let left = (viewport.right + self.px(4.0)).min(self.rect.right - w - self.px(3.0));
-        self.f.fill(
-            Rect::new(left, top.round(), w, thumb.round()),
-            w / 2.0,
-            if shown { color } else { Rgba::TRANSPARENT },
-        );
+        let bar = self.px(m.scrollbar) + self.px(m.scrollbar_inset);
+        let right = (viewport.right + self.px(4.0) + bar).min(self.rect.right - self.px(1.0));
+        let rail = glaze_ui::Rail::new(self.f.theme, Rect { right, ..viewport }, true, height, offset, self.f.s);
+        self.m.rail.set(rail);
+        let shown = self.m.hover.is_some() || self.m.rail_held.is_some();
+        let color = self.color().scrollbar;
+        let thumb = rail.map_or(Rect::new(right, viewport.top, 0.0, 0.0), |r| r.drawn(self.m.rail_held.is_some(), self.f.s));
+        self.f.fill(thumb, thumb.width() / 2.0, if shown { color } else { Rgba::TRANSPARENT });
     }
 
     /// A header line (icon and title) when the widget is tall enough; the rest.

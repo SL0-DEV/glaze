@@ -34,6 +34,14 @@ pub struct Framing {
     pub aspect: usize,
 }
 impl Framing {
+    /// The width over the height of the picture as it is seen; none while it fills any shape.
+    pub fn shape(self, native: (u32, u32)) -> Option<f32> {
+        if self.fill || native.0 == 0 || native.1 == 0 {
+            return None;
+        }
+        let (w, h) = self.size((1000.0, 1000.0), (native.0 as f32, native.1 as f32));
+        Some(if self.turns % 2 == 1 { h / w } else { w / h })
+    }
     pub fn size(self, (w, h): (f32, f32), (fw, fh): (f32, f32)) -> (f32, f32) {
         let (w, h) = if self.turns % 2 == 1 { (h, w) } else { (w, h) };
         let ratio = match self.aspect {
@@ -50,6 +58,16 @@ impl Framing {
         (height * ratio, height)
     }
 }
+/// How large a video of `native` size is decoded to be shown `shown` large: whole, or halved for as
+/// long as that is enough. The graphics card scales the rest.
+pub fn rendered(native: (u32, u32), shown: (f32, f32)) -> (u32, u32) {
+    let mut size = native;
+    while size.0 % 4 == 0 && size.1 % 4 == 0 && (size.0 / 2) as f32 >= shown.0 && (size.1 / 2) as f32 >= shown.1 {
+        size = (size.0 / 2, size.1 / 2);
+    }
+    size
+}
+
 #[derive(Default)]
 pub struct Video {
     pub framing: Framing,
@@ -315,11 +333,40 @@ impl Media {
             });
         });
     }
+    /// The width over the height of the video that is shown, as it is seen.
+    pub fn video_shape(&self) -> Option<f32> {
+        let native = self.queue.current_track().filter(|_| self.is_video_view())?.dimensions?;
+        self.video.framing.shape(native)
+    }
+    /// Gives the window the shape of its video: as wide as it was, where the display has the height.
+    pub fn fit_window(&mut self) {
+        let whole = self.window.is_maximized() || self.window.is_fullscreen();
+        let (Some(shape), Some((x, y, w, h))) = (glaze_app::Model::shape(self), self.window.placed()) else {
+            return;
+        };
+        let (size, scale) = (self.window.size(), self.window.scale());
+        let (width, height) = (size.0 * scale, size.1 * scale);
+        if whole || (width / height / shape - 1.).abs() < 0.01 {
+            return;
+        }
+        let frame = (w - width.round() as i32, h - height.round() as i32);
+        let work = glaze_app::glaze_ui::screen_at(x + w / 2, y + h / 2).work;
+        let tallest = (work.3 - work.1) as f32 * 0.9 - frame.1 as f32;
+        let width = width.min(tallest * shape);
+        let old = (w, h);
+        let (w, h) = (width.round() as i32 + frame.0, (width / shape).round() as i32 + frame.1);
+        // About its middle, inside the display.
+        let place = |start: i32, before: i32, now: i32, low: i32, high: i32| {
+            (start + (before - now) / 2).min(high - now).max(low)
+        };
+        self.window.place((place(x, old.0, w, work.0, work.2), place(y, old.1, h, work.1, work.3), w, h));
+    }
     pub fn reframe(&mut self, change: impl FnOnce(&mut Framing)) {
         change(&mut self.video.framing);
         if let Some(engine) = &mut self.engine {
             engine.reframe(self.video.framing);
         }
+        self.fit_window();
         self.wake_hud();
     }
 }
@@ -332,4 +379,17 @@ fn fit_fill_and_rotation_preserve_centered_geometry() {
     assert_eq!(f.size((400., 300.), (800., 400.)), (600., 300.));
     f.turns = 1;
     assert_eq!(f.size((400., 300.), (800., 400.)), (800., 400.));
+    assert_eq!(f.shape((800, 400)), None);
+    f.fill = false;
+    assert_eq!(f.shape((800, 400)), Some(0.5));
+    f.turns = 0;
+    assert_eq!(f.shape((800, 400)), Some(2.));
+}
+
+#[test]
+fn a_large_video_is_halved_only_while_that_is_enough() {
+    assert_eq!(rendered((3840, 2160), (1100., 619.)), (1920, 1080));
+    assert_eq!(rendered((3840, 2160), (900., 506.)), (960, 540));
+    assert_eq!(rendered((3840, 2160), (2560., 1440.)), (3840, 2160));
+    assert_eq!(rendered((1920, 1080), (1920., 1080.)), (1920, 1080));
 }

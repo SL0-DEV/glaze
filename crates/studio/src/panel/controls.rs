@@ -704,7 +704,6 @@ pub fn slider_row(
     }
     b.slider(id, Rect::new(left, c.y, c.right() - left, h), value, range, shown, height(b, 50.0), label, action);
     c.y += h;
-    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 /// Measure both lines before placing the switch or trailing value. The returned height
@@ -747,7 +746,6 @@ pub fn switch_row(
             track, Role::Switch, label, false, Some(on)));
     }
     c.y += h;
-    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 /// What can be done, and its one button at the end of the row.
@@ -769,7 +767,6 @@ pub fn action_row(b: &mut B, c: &mut Col, label: &str, caption: &str, button_lab
     let button_h = height(b, 30.0);
     button(b, Rect::new(c.right() - button_w, c.y + (h - button_h) / 2.0, button_w, button_h), button_label, None, false, enabled, action);
     c.y += h;
-    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 /// Something to know, not to press.
@@ -948,7 +945,6 @@ fn row_content(
         Behavior::Click,
     );
     b.focus_ring(k, area, b.px(radius::CONTROL));
-    b.hline(c.x, c.right(), r.bottom - 1.0, b.p.line.with_alpha(0.45));
     c.y += h;
 }
 
@@ -1122,9 +1118,6 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
         // Only bars have colors of this kind, and their page draws them.
         Kind::Color | Kind::Custom => {}
     });
-    if matches!(s.kind, Kind::Text { .. }) {
-        b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
-    }
     found(app, b, c, id, top);
 }
 

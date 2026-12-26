@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_NEXT, VK_PRIOR};
 
 use super::filter::TypeFilter;
 use super::kit::{
-    CARD_INSET, Kit, PAGE, header, header_button, list_card, note, note_height, row_separator,
+    CARD_INSET, Kit, PAGE, header, header_button, list_card, note, note_height,
 };
 use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply};
 
@@ -368,11 +368,8 @@ impl Wifi {
             f.fill(card, f.px(f.theme.radius.card), c.card);
             let inner = card.inflate(-inset);
             let mut list = Stack::column(inner, 0.0);
-            for (pos, &(idx, network)) in visible.iter().enumerate() {
+            for &(idx, network) in &visible {
                 let rect = list.next(row_h);
-                if pos > 0 {
-                    row_separator(f, inner, rect.top);
-                }
                 let pending = self.pending_ssid.as_deref() == Some(network.ssid.as_str());
                 let accessory = match join(network) {
                     Join::Leave => Accessory::Check,
@@ -402,9 +399,6 @@ impl Wifi {
             let mut rows = Stack::column(inner, 0.0);
             for (i, vpn) in self.vpns.iter().enumerate() {
                 let rect = rows.next(row_h);
-                if i > 0 {
-                    row_separator(f, inner, rect.top);
-                }
                 let changing = self.vpn_changing.as_ref() == Some(&vpn.id);
                 let row = ListRow {
                     id: VPNS + i as HitId,
@@ -603,6 +597,10 @@ impl Panel for Wifi {
             PanelCommand::WifiSettings => open("ms-settings:network-wifi"),
             _ => Effect::None,
         }
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

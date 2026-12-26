@@ -838,7 +838,6 @@ pub fn draw(f: &mut Frame<'_>, br: &mut BatchRename, editor: &TextField, bounds:
 
     let preview = br.preview();
     let (footer, body) = body.take_bottom(px(36.0), px(12.0));
-    f.separator(body.left, body.right, footer.top - px(6.0));
 
     let apply_w = f.button_size("Apply", false).0.max(px(88.0));
     let cancel_w = f.button_size("Cancel", false).0.max(px(84.0));
@@ -903,7 +902,6 @@ pub fn draw(f: &mut Frame<'_>, br: &mut BatchRename, editor: &TextField, bounds:
         body.take_top((body.height() * 0.56).round(), px(12.0))
     } else {
         let (left, right) = body.take_left(px(330.0).min(body.width() * 0.44), px(18.0));
-        f.separator_v(body.top, body.bottom, left.right + px(9.0));
         (left, right)
     };
 
@@ -1243,13 +1241,12 @@ pub fn draw(f: &mut Frame<'_>, br: &mut BatchRename, editor: &TextField, bounds:
         c.secondary,
         Align::Start,
     );
-    f.separator(phead.left, phead.right, phead.bottom);
 
     let row_h = px(40.0);
     let now = Instant::now();
     f.scroll(plist, &br.scroll, now, |f, origin| {
         let mut ry = origin.y;
-        for (i, row) in preview.rows.iter().enumerate() {
+        for row in &preview.rows {
             let h = if row.problem.is_some() {
                 px(52.0)
             } else {
@@ -1266,8 +1263,6 @@ pub fn draw(f: &mut Frame<'_>, br: &mut BatchRename, editor: &TextField, bounds:
                     px(6.0),
                     c.destructive.with_alpha(0.12),
                 );
-            } else if i > 0 {
-                f.separator(r.left + px(6.0), r.right - px(6.0), r.top);
             }
             let top_r = if row.problem.is_some() {
                 r.take_top(px(28.0), 0.0).0

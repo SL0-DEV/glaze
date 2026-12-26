@@ -110,6 +110,17 @@ impl Card {
         self.line = line.into();
     }
 
+    /// Says that these words were copied, and offers the parts of them one may want alone.
+    pub fn read(&mut self, words: &[glaze_app::ocr::Word]) {
+        let all = glaze_app::ocr::text(words);
+        self.snippets = glaze_app::ocr::snippets(words);
+        if all.contains('\n') {
+            self.snippets.insert(0, ("as one line", all.lines().collect::<Vec<_>>().join(" ")));
+        }
+        self.reading = Some(all.chars().take(2000).collect());
+        self.say(format!("Copied {}", parts::counted(words.len(), "word", "words")));
+    }
+
     fn code_list(&self) -> El<Self> {
         let mut list = col().key("codes").w(LOOK.0).h(LOOK.1).gap(10.).scroll(el::Axis::Vertical);
         for (i, code) in self.codes.iter().enumerate() {
@@ -171,7 +182,7 @@ impl Model for Card {
                 menu = menu.item(item("Keep it live on top", Icon::Eye, Act::Live));
             }
             menu = menu
-                .item(item("Copy text", Icon::Notes, Act::Text));
+                .item(item("Copy text", crate::picker::TEXT, Act::Text));
         }
         if self.small.is_some() && self.assist {
             menu = menu.item(item("Describe…", Icon::Sparkles, Act::Describe));
@@ -272,7 +283,7 @@ impl Model for Card {
                 .h(LOOK.1)
                 .gap(4.)
                 .scroll(el::Axis::Vertical)
-                .child(text(reading.clone()).color(token::LABEL).wrap(4).pad(6.));
+                .child(text(reading.clone()).color(token::LABEL).wrap(reading.len().max(1)).pad(6.));
             for (i, (kind, value)) in self.snippets.iter().enumerate() {
                 details = details.child(
                     parts::place(
@@ -301,11 +312,9 @@ impl Model for Card {
         );
         if self.small.is_some() {
             if !self.compact {
-                foot = foot.child(tool(Icon::Notes, "Copy text", Act::Text)).child(tool(
-                    Icon::Pin,
-                    "Pin on top",
-                    Act::Pin,
-                ));
+                foot = foot
+                    .children(self.reading.is_none().then(|| tool(crate::picker::TEXT, "Copy text", Act::Text)))
+                    .child(tool(Icon::Pin, "Pin on top", Act::Pin));
             }
             foot = foot.child(tool(Icon::Copy, "Copy", Act::Copy));
         }

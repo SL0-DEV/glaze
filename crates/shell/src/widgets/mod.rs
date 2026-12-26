@@ -2389,6 +2389,9 @@ impl Widgets {
         {
             return;
         }
+        if self.scrollbars(&id, event) {
+            return;
+        }
         match event {
             Event::Focus(hit) => {
                 let m = &mut self.entries.get_mut(&id).unwrap().model;
@@ -3666,7 +3669,12 @@ impl Widgets {
     fn picker_event(&mut self, ui: &mut Ui, event: &Event) {
         let Some(picker) = &mut self.picker else { return };
         let count = edit::filter(&picker.choices, &picker.query).len();
-        let mut redraw = false;
+        let bar = picker.scroll.pointer(event, Instant::now());
+        if bar == glaze_ui::Touch::Taken {
+            picker.gliding = true;
+            return self.repaint_picker(ui, None);
+        }
+        let mut redraw = bar == glaze_ui::Touch::Seen;
         match event {
             Event::Key(27) => {
                 self.dismiss_picker();

@@ -243,7 +243,6 @@ pub fn select(
         b.hit(k, field, Role::ComboBox, &format!("{label} {shown}"), action, Behavior::Click);
         b.focus_ring(k, field, b.px(radius::CONTROL));
         c.y = field.bottom + b.px(10.0);
-        b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
         return;
     }
     row(b, c, None, label, &shown, "", None, action);
@@ -283,7 +282,6 @@ pub fn segments(
             Rect::new(c.right() - w, c.y + (h - track_h) / 2.0, w, track_h), &labels, selected, label, true,
             |i| Action::Set(edit.clone(), options[i].0.clone()));
         c.y += h;
-        b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
         return;
     }
     let r = b.labeled_segments(
@@ -367,8 +365,10 @@ pub fn footer(app: &App, b: &mut B, r: Rect) {
         return;
     }
     // Pages end above the footer, so a frosted window needs nothing behind it.
-    if app.frost.is_none() { b.fill(r, 0.0, b.p.chrome); }
-    b.hline(r.left, r.right, r.top, b.p.line.with_alpha(0.45));
+    if app.frost.is_none() {
+        let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+        b.fill(r, 0.0, if windowed { b.p.bg } else { b.p.chrome });
+    }
     let state = app.panel.as_ref().unwrap();
     let (secondary, cancel, primary, commit, enabled) = match state.page {
         Page::FirstRun => (
@@ -496,7 +496,6 @@ fn history(app: &App, b: &mut B, c: &mut Col) {
                     Align::Start,
                 );
                 c.y += line;
-                b.hline(c.x, c.right(), c.y, b.p.line.with_alpha(0.45));
                 continue;
             }
             let row_h = height(b, 84.0);
@@ -756,7 +755,6 @@ pub fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::setti
     b.hit(k, r, Role::Link, &format!("Open {crumb}"), Action::Panel(Command::OpenSetting(s.id)), Behavior::Click);
     b.focus_ring(k, r, b.px(radius::SMALL));
     c.y += r.height() + b.px(6.0);
-    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 /// Opens the page a setting is on and scrolls to it.

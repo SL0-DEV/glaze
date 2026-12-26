@@ -11,7 +11,7 @@ use glaze_ui::layout::Stack;
 use glaze_ui::{Accessory, HitId, Lead, ListRow, Rect, Scroll};
 
 use super::filter::TypeFilter;
-use super::kit::{CARD_INSET, Kit, footer, header, row_separator};
+use super::kit::{CARD_INSET, Kit, footer, header};
 use super::{Cx, Effect, LIST, Panel};
 
 const SETTINGS: HitId = 1;
@@ -112,11 +112,8 @@ impl Panel for Language {
                         f.fill(card, f.px(f.theme.radius.card), c.card);
                         let inner = card.inflate(-inset);
                         let mut list = Stack::column(inner, 0.0);
-                        for (pos, &(idx, layout)) in visible.iter().enumerate() {
+                        for &(idx, layout) in &visible {
                             let rect = list.next(row_h);
-                            if pos > 0 {
-                                row_separator(f, inner, rect.top);
-                            }
                             let current = self.current.as_deref() == Some(layout.id.as_str());
                             let accessory = if current {
                                 Accessory::Check
@@ -171,6 +168,10 @@ impl Panel for Language {
             log::warn!("language: {e}");
         }
         Effect::Close
+    }
+
+    fn scrolls(&mut self) -> Option<&mut Scroll> {
+        Some(&mut self.scroll)
     }
 
     fn wheel(&mut self, _: Option<HitId>, delta: i16, cx: &mut Cx) -> Effect {

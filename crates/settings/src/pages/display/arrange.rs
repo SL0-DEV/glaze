@@ -218,7 +218,7 @@ fn tile(app: &App, at: usize, screen: &Screen, place: Spot, scale: Scale) -> ui:
 /// The board, and under it what to do with a new arrangement.
 pub fn board(app: &App, screens: &[Screen]) -> [ui::V; 2] {
     let state = &app.state.display;
-    let size = ((app.window.size().0 - 340.0).clamp(260.0, 760.0), TALL);
+    let size = ((app.window.size().0 - 348.0).clamp(260.0, 760.0), TALL);
     let mut now = places(state, screens);
     let scale = state.drag.as_ref().map_or_else(|| scale(screens, &now, size), |drag| drag.scale);
     let mut tiles = el::el().w(size.0).h(size.1);

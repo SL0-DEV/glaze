@@ -73,7 +73,13 @@ impl Media {
         let (width, height) = match self.store.mini.size {
             0 => (382., 76.),
             2 => (392., 664.),
-            _ => (416., if self.is_video_view() { 234. } else { 194. }),
+            _ if self.is_video_view() => {
+                let shape = self.video_shape().unwrap_or(16. / 9.);
+                // As much picture as a wide one has, in its own shape.
+                let width = (416. * 234. * shape).sqrt().clamp(240., 480.);
+                (width, (width / shape).clamp(140., 520.))
+            }
+            _ => (416., 194.),
         };
         let size = (
             (width * scale) as i32,

@@ -1,8 +1,9 @@
-//! The two things an app window needs from Win32 that stillkit's surface doesn't offer: a call
-//! while Windows runs its own move and resize loop, and the icon embedded in the executable.
-use std::cell::RefCell;
+//! What an app window needs from Win32 that stillkit's surface doesn't offer: a call while Windows
+//! runs its own move and resize loop, a shape kept through it, and the icon embedded in the
+//! executable.
+use std::cell::{Cell, RefCell};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ClientToScreen,
     System::{
         LibraryLoader::GetModuleHandleW,
@@ -11,8 +12,9 @@ use windows::Win32::{
     UI::{
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
-            GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
-            SendMessageW, SetClassLongPtrW, WM_SETICON, WM_SHOWWINDOW, WM_WINDOWPOSCHANGED,
+            GCLP_HICON, GCLP_HICONSM, GetClientRect, GetWindowRect, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+            LoadImageW, SendMessageW, SetClassLongPtrW, WM_SETICON, WM_SHOWWINDOW, WM_SIZING, WM_WINDOWPOSCHANGED,
+            WMSZ_BOTTOM, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
         },
     },
 };
@@ -31,6 +33,29 @@ pub fn trim() {
 type Hook = Box<dyn FnMut()>;
 thread_local! {
     static MOVED: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static SHAPE: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+/// The width over the height that the client area keeps while the window is dragged to another
+/// size.
+pub fn keep_shape(shape: Option<f32>) {
+    SHAPE.set(shape);
+}
+
+/// `rect`, dragged at `edge`, in the shape: the sides that aren't dragged give way. `frame` is
+/// what the window has around its client area.
+fn shaped(rect: &mut RECT, edge: u32, shape: f32, frame: (i32, i32)) {
+    let (w, h) = (rect.right - rect.left - frame.0, rect.bottom - rect.top - frame.1);
+    if matches!(edge, WMSZ_TOP | WMSZ_BOTTOM) {
+        rect.right = rect.left + (h as f32 * shape).round() as i32 + frame.0;
+        return;
+    }
+    let height = (w as f32 / shape).round() as i32 + frame.1;
+    if matches!(edge, WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        rect.top = rect.bottom - height;
+    } else {
+        rect.bottom = rect.top + height;
+    }
 }
 
 /// Where the client area starts on screen, in device pixels.
@@ -59,6 +84,19 @@ unsafe extern "system" fn subclass(
     _: usize,
     _: usize,
 ) -> LRESULT {
+    if msg == WM_SIZING
+        && let Some(shape) = SHAPE.get()
+    {
+        let (mut window, mut client) = (RECT::default(), RECT::default());
+        // SAFETY: queries into locals; WM_SIZING's lParam is the rectangle to change.
+        unsafe {
+            if GetWindowRect(hwnd, &mut window).is_ok() && GetClientRect(hwnd, &mut client).is_ok() {
+                let frame = (window.right - window.left - client.right, window.bottom - window.top - client.bottom);
+                shaped(&mut *(l.0 as *mut RECT), w.0 as u32, shape, frame);
+            }
+        }
+        return LRESULT(1);
+    }
     // SAFETY: the message goes on unchanged.
     let result = unsafe { DefSubclassProc(hwnd, msg, w, l) };
     if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW) {
@@ -99,4 +137,23 @@ pub fn set_icon(hwnd: HWND, scale: f32) {
             SetClassLongPtrW(hwnd, class, icon.0 as isize);
         }
     }
+}
+
+#[test]
+fn a_kept_shape_moves_the_sides_that_are_not_dragged() {
+    use windows::Win32::UI::WindowsAndMessaging::{WMSZ_BOTTOMRIGHT, WMSZ_LEFT};
+    let start = RECT { left: 100, top: 100, right: 1700, bottom: 700 };
+    for (edge, expected) in [
+        (WMSZ_LEFT, (100, 100, 1700, 1000)),
+        (WMSZ_BOTTOMRIGHT, (100, 100, 1700, 1000)),
+        (WMSZ_TOPRIGHT, (100, -200, 1700, 700)),
+        (WMSZ_BOTTOM, (100, 100, 1167, 700)),
+    ] {
+        let mut rect = start;
+        shaped(&mut rect, edge, 16.0 / 9.0, (0, 0));
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), expected);
+    }
+    let mut rect = start;
+    shaped(&mut rect, WMSZ_BOTTOM, 2.0, (10, 40));
+    assert_eq!((rect.right - rect.left - 10, rect.bottom - rect.top - 40), (1120, 560));
 }

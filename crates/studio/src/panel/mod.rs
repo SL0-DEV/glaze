@@ -460,6 +460,9 @@ pub fn run(app: &mut App, command: Command) {
                 }
             }
             app.nav.look_windows = page == Page::Windows;
+            if page == Page::Search && app.panel.as_ref().unwrap().windowed {
+                search_in(app, FieldId::Palette);
+            }
         }
         Command::Back => {
             app.overlay = None;
@@ -703,6 +706,38 @@ pub fn run(app: &mut App, command: Command) {
     app.dirty = true;
 }
 
+/// The search of the page on screen.
+fn page_search(app: &App) -> Option<FieldId> {
+    match app.panel.as_ref()?.page {
+        Page::Wallpapers => Some(FieldId::WallpaperSearch),
+        Page::AddWidget => Some(FieldId::WidgetSearch),
+        Page::Search => Some(FieldId::Palette),
+        _ => None,
+    }
+}
+
+/// Goes to a search with what it holds selected, so the next thing typed replaces it.
+fn search_in(app: &mut App, id: FieldId) {
+    app.focus_field(id);
+    if let Some(field) = &app.field {
+        field.field.select_all();
+    }
+}
+
+/// A sign was typed: with no other place for it, it goes into the page's search, which takes the
+/// keys before the sign is passed on.
+pub fn typing(app: &mut App, sign: usize) {
+    if sign > 0x20
+        && sign != 0x7F
+        && app.field.is_none()
+        && app.overlay.is_none()
+        && app.panel.as_ref().is_some_and(|panel| panel.chooser.borrow().open.is_none())
+        && let Some(field) = page_search(app)
+    {
+        app.focus_field(field);
+    }
+}
+
 /// Panel shortcuts are resolved before the legacy app's page shortcuts.
 pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) -> bool {
     // An open chooser popover is the innermost thing Esc can close.
@@ -785,19 +820,15 @@ pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) ->
         0x4B => {
             let page = if app.panel.as_ref().unwrap().windowed { Page::Search } else { Page::Root };
             run(app, Command::Open(page));
-            app.focus_field(FieldId::Palette);
+            search_in(app, FieldId::Palette);
         }
         0x46 => {
-            let field = match app.panel.as_ref().unwrap().page {
-                Page::Wallpapers => FieldId::WallpaperSearch,
-                Page::AddWidget => FieldId::WidgetSearch,
-                _ => {
-                    let page = if app.panel.as_ref().unwrap().windowed { Page::Search } else { Page::Root };
-                    run(app, Command::Open(page));
-                    FieldId::Palette
-                }
-            };
-            app.focus_field(field);
+            let field = page_search(app).unwrap_or_else(|| {
+                let page = if app.panel.as_ref().unwrap().windowed { Page::Search } else { Page::Root };
+                run(app, Command::Open(page));
+                FieldId::Palette
+            });
+            search_in(app, field);
         }
         0x31..=0x38 => run(
             app,

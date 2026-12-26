@@ -1,10 +1,11 @@
 //! The parts Glaze apps are made of, over stillkit's elements and the person's own look. They
-//! match Files: a 48 px title band that is also the toolbar, a quiet sidebar, flat content.
+//! match Files: a title band that is also the toolbar, a quiet sidebar, and content on a sheet.
 use crate::{Model, Window, icons};
 use glaze_ui::{
     Rgba, Role, TextRole,
     el::{self, Align, El, Justify, Paint, TextAlign, col, icon, row, text, token},
     icons::Icon,
+    theme::over,
 };
 use std::sync::Arc;
 
@@ -19,9 +20,20 @@ pub const TITLE: f32 = 40.0;
 pub const ROW: f32 = 30.0;
 /// What a band full of tabs keeps free to drag the window by.
 const GRIP: f32 = 36.0;
-/// A quiet well for sidebars and side panels: one step from the window's surface.
+/// A quiet well for panels that come and go: one step from the window's surface. (The columns and
+/// bars that are always there lie on the window itself.)
 pub const SIDE: Paint =
     Paint::Theme(|t| t.color.well.with_alpha(t.color.well.a * 0.65));
+/// The surface content lies on ([`sheet`]). The window around it is a step darker ([`ground`]) and
+/// the cards on it a step lighter, so the parts of a window stand apart without lines.
+pub const SHEET: Paint = Paint::Theme(|t| sheet_fill(t.dark()));
+/// A sheet that lets nothing through ([`paper`]).
+pub const PAPER: Paint = Paint::Theme(|t| paper(t.dark(), t.color.surface));
+/// The corners of a sheet, and the room between it and the window's edges.
+pub const SHEET_RADIUS: f32 = 10.0;
+pub const SHEET_GAP: f32 = 8.0;
+/// The place one is at, in a sidebar.
+pub const HERE: Paint = Paint::Theme(|t| t.color.fill);
 /// The wash of something chosen.
 pub const CHOSEN: Paint = Paint::Theme(|t| t.color.accent_wash);
 /// The hover wash.
@@ -202,9 +214,9 @@ pub fn enabled<M>(control: El<M>, on: bool) -> El<M> {
     }
 }
 
-/// A hairline between groups of tools.
+/// Some room between groups of tools.
 pub fn rule<M>() -> El<M> {
-    el::el().w(1.0).h(16.0).fill(token::SEPARATOR)
+    el::el().w(8.0).h(16.0)
 }
 
 /// A number of things, by their names for one and for several: "1 word", "12,045 words".
@@ -225,12 +237,50 @@ pub fn count(n: usize) -> String {
     out
 }
 
-/// The quiet column down the left of a window.
+/// The window's own colour, under its title, its sidebar and its bars: a step darker than
+/// `surface`.
+pub fn ground(dark: bool, surface: Rgba) -> Rgba {
+    let keep = if dark { 0.82 } else { 0.945 };
+    Rgba::new(surface.r * keep, surface.g * keep, surface.b * keep, surface.a)
+}
+
+/// [`SHEET`], for windows that draw themselves.
+pub fn sheet_fill(dark: bool) -> Rgba {
+    Rgba::new(1.0, 1.0, 1.0, if dark { 0.06 } else { 0.5 })
+}
+
+/// The colour of a sheet, solid: for what can't let the window through, such as Windows' own
+/// text fields.
+pub fn paper(dark: bool, surface: Rgba) -> Rgba {
+    over(sheet_fill(dark), ground(dark, surface.with_alpha(1.0)))
+}
+
+/// Puts a window's content on its sheet. `beside` a sidebar the sheet needs no room to its left.
+pub fn sheet<M>(content: El<M>, beside: bool) -> El<M> {
+    let sheet = col()
+        .w_full()
+        .h(0.0)
+        .grow(1.0)
+        .fill(SHEET)
+        .radius(SHEET_RADIUS)
+        .clip()
+        .child(content.w_full().h(0.0).grow(1.0));
+    let gap = || el::el().w(SHEET_GAP);
+    row()
+        .w(0.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .children((!beside).then(gap))
+        .child(col().w(0.0).grow(1.0).h_full().child(sheet).child(el::el().h(SHEET_GAP)))
+        .child(gap())
+}
+
+/// The quiet column down the left of a window, on the window itself.
 pub fn sidebar<M>(width: f32) -> El<M> {
     col()
         .w(width)
         .h_full()
-        .fill(SIDE)
         .pad(8.0)
         .gap(1.0)
         .scroll(el::Axis::Vertical)
@@ -278,7 +328,7 @@ pub fn place<M: 'static>(
                 .color(token::SECONDARY),
         );
     }
-    if here { line.fill(CHOSEN) } else { line }
+    if here { line.fill(HERE) } else { line }
 }
 
 /// What a window shows when it has nothing to show, and the one thing to do about it.

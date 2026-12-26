@@ -30,6 +30,9 @@ pub enum Request {
     Sizes { path: String, limit: usize },
     Tree { path: String, depth: usize, limit: usize },
     Largest { path: String, limit: usize },
+    /// The person's own files with one of these endings, the newest first and `skip` of them left
+    /// out: a page of all pictures, say. Files under `least` bytes don't count.
+    Newest { endings: Vec<String>, least: u64, skip: usize, limit: usize },
     Status,
     Rescan,
 }
