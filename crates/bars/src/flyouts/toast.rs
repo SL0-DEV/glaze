@@ -7,20 +7,26 @@
 #![allow(non_snake_case)]
 
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
-use glaze_desktop::desktop_wallpaper::Apartment;
 use serde::Serialize;
 use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
 use windows::Foundation::Collections::{IPropertySet, ValueSet};
-use windows::Foundation::PropertyValue;
+use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::UI::Notifications::Management::UserNotificationListener;
-use windows::Win32::System::Com::{CLSCTX, CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{
+    CLSCTX, CLSCTX_LOCAL_SERVER, CLSIDFromString, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
 use windows::Win32::System::WinRT::RoActivateInstance;
+use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
+use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, Result, h, interface};
 use windows_collections::IVectorView;
 
-use crate::system;
+use crate::{apps, system};
 
 /// `IWpnPlatform`: what collects them.
 #[interface("df8e9480-ca73-448e-b8f0-da000f581428")]
@@ -41,7 +47,7 @@ unsafe trait IPayload: IUnknown {
     fn Payload(&self, id: u32, xml: *mut PWSTR) -> HRESULT;
 }
 
-/// `IWpnToastActivator`. The first three are those of every WinRT object, and never called here.
+/// `IWpnToastActivator`, what starts apps. The first three are those of every WinRT object, and never called here.
 #[interface("6152e266-8805-4b1e-9fc9-4df263e44e8b")]
 unsafe trait IActivator: IUnknown {
     fn GetIids(&self) -> HRESULT;
@@ -54,6 +60,12 @@ unsafe trait IActivator: IUnknown {
 const PLATFORM: GUID = GUID::from_u128(0x0c9281f9_6da1_4006_8729_de6e6b61581c);
 /// The status that says it was clicked.
 const CLICKED: u32 = 1;
+/// An app reads what was typed from us, after it was told. So long it has for that.
+const READING: Duration = Duration::from_secs(10);
+/// So long the notification of an app that Windows starts stays.
+const OPENING: Duration = Duration::from_secs(2);
+/// So long such an app has to show its window.
+const SHOWING: Duration = Duration::from_millis(800);
 
 /// What one can do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -187,12 +199,22 @@ pub fn offer(id: u32) -> Option<Offer> {
 /// done with then. `offer` is asked for when it isn't known.
 pub fn press(app: String, id: u32, offer: Option<Offer>, button: Option<usize>, typed: String) {
     let work = move || {
-        let _com = Apartment::enter();
+        // Not an apartment of its own: the app reads the input from here while this thread waits.
+        // SAFETY: balanced below, when everything of COM's is gone.
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         // It says what it can do only while Windows has it.
         let offer = offer.or_else(|| self::offer(id)).unwrap_or_default();
-        pass_on(&app, id, &offer, button, &typed);
+        let lent = pass_on(&app, id, &offer, button, &typed);
         if let Err(error) = UserNotificationListener::Current().and_then(|list| list.RemoveNotification(id)) {
             log::info!("notification {id} stays: {error}");
+        }
+        if let Some(input) = lent {
+            std::thread::sleep(READING);
+            drop(input);
+        }
+        if com {
+            // SAFETY: as above.
+            unsafe { CoUninitialize() };
         }
     };
     if let Err(error) = std::thread::Builder::new().name("notification".into()).spawn(work) {
@@ -200,29 +222,67 @@ pub fn press(app: String, id: u32, offer: Option<Offer>, button: Option<usize>, 
     }
 }
 
-fn pass_on(app: &str, id: u32, offer: &Offer, button: Option<usize>, typed: &str) {
+/// What was typed, when an app may still read it from us.
+fn pass_on(app: &str, id: u32, offer: &Offer, button: Option<usize>, typed: &str) -> Option<ValueSet> {
     let call = button.and_then(|at| offer.buttons.get(at)).map_or(&offer.click, |button| &button.call);
     let input = offer.input(typed);
-    let done = match call.how {
-        How::Away => return,
-        // An address, not a program on a drive.
-        How::Link if call.what.find(':').is_some_and(|at| at > 1) => return system::open(call.what.clone()),
-        How::Link => Ok(()),
+    match call.how {
+        How::Away => None,
+        How::Link => {
+            // An address, not a program on a drive.
+            if call.what.find(':').is_some_and(|at| at > 1) {
+                system::open(call.what.clone());
+            }
+            None
+        }
         How::Front | How::Back => {
             // SAFETY: no arguments that could be wrong.
             let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
             let kind = if call.how == How::Front { "foreground" } else { "background" };
-            // An app that is started for this hears it one way, one that waits for it another.
             let started = activate(app, &call.what, kind, &input);
+            log::info!("notification of {app}: {started:?}");
+            // It has heard it all with that. Told once more, or with its notification gone too soon,
+            // an app of the Store starts and its window stays hidden. So it can without a reason too:
+            // opened as from the Start menu, it shows.
+            if matches!(started, Ok(Started::ByWindows)) {
+                let began = Instant::now();
+                if call.how == How::Front {
+                    while window_of(app).is_none() && began.elapsed() < SHOWING {
+                        std::thread::sleep(SHOWING / 8);
+                    }
+                    show(app);
+                }
+                std::thread::sleep(OPENING.saturating_sub(began.elapsed()));
+                return None;
+            }
+            // Others may wait for it themselves while they run. Windows doesn't say whether one does.
             let told = report(app, id, &call.what, &input);
-            log::debug!("notification of {app}: started {started:?}, told {told:?}");
-            started.or(told)
+            if started.is_err() && call.how == How::Front {
+                show(app);
+            }
+            told.inspect_err(|error| log::info!("notification of {app}: {error}")).ok()
         }
-    };
-    if let Err(error) = done {
-        log::info!("notification of {app}: {error}; the app is opened instead");
-        system::open(format!("shell:AppsFolder\\{app}"));
     }
+}
+
+/// For an app that isn't started by its notifications: its window comes to the front, and without
+/// one it is opened. Some that send notifications can't be: Windows only knows their name.
+fn show(app: &str) {
+    if let Some(window) = window_of(app) {
+        system::activate(window);
+        return;
+    }
+    let place = format!("shell:AppsFolder\\{app}");
+    // SAFETY: a string that outlives the call.
+    match unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&place), None) } {
+        Ok(_) => system::open(place),
+        Err(error) => log::info!("{app} sent a notification and can't be opened: {error}"),
+    }
+}
+
+fn window_of(app: &str) -> Option<HWND> {
+    let its = |window: &HWND| apps::identity_of(*window).1.is_some_and(|id| id.eq_ignore_ascii_case(app));
+    apps::open_windows().into_iter().find(its)
 }
 
 fn endpoint<T: Interface>() -> Result<T> {
@@ -236,8 +296,8 @@ fn endpoint<T: Interface>() -> Result<T> {
     }
 }
 
-/// Tells an app that runs, whose own code waits for it.
-fn report(app: &str, id: u32, arguments: &str, input: &[(String, String)]) -> Result<()> {
+/// Tells an app that runs, whose own code waits for it. It gets the input as an object of ours.
+fn report(app: &str, id: u32, arguments: &str, input: &[(String, String)]) -> Result<ValueSet> {
     let (app, arguments, set) = (HSTRING::from(app), HSTRING::from(arguments), ValueSet::new()?);
     for (key, value) in input {
         set.Insert(&HSTRING::from(key), &PropertyValue::CreateString(&HSTRING::from(value))?)?;
@@ -245,22 +305,38 @@ fn report(app: &str, id: u32, arguments: &str, input: &[(String, String)]) -> Re
     // SAFETY: strings and a set that outlive the call.
     unsafe {
         let endpoint = endpoint::<IReport>()?;
-        endpoint.ReportWithInput(PCWSTR(app.as_ptr()), id, CLICKED, HRESULT(0), PCWSTR(arguments.as_ptr()), set.as_raw()).ok()
+        endpoint.ReportWithInput(PCWSTR(app.as_ptr()), id, CLICKED, HRESULT(0), PCWSTR(arguments.as_ptr()), set.as_raw()).ok()?;
     }
+    Ok(set)
 }
 
-/// Starts an app the way it asked to be started for this.
-fn activate(app: &str, arguments: &str, kind: &str, input: &[(String, String)]) -> Result<()> {
+#[derive(Debug)]
+enum Started {
+    ByWindows,
+    ByClass,
+}
+
+/// Starts an app the way it asked to be started for this. Windows does that itself for those of its
+/// Store and most others. For some it only finds the class they registered; calling that is documented.
+fn activate(app: &str, arguments: &str, kind: &str, input: &[(String, String)]) -> Result<Started> {
     let (app, arguments, kind) = (HSTRING::from(app), HSTRING::from(arguments), HSTRING::from(kind));
     let set: IPropertySet = ValueSet::new()?.cast()?;
-    let input: IVectorView<HSTRING> = input.iter().flat_map(|(k, v)| [k, v]).map(HSTRING::from).collect::<Vec<_>>().into();
+    let words: Vec<HSTRING> = input.iter().flat_map(|(k, v)| [k, v]).map(HSTRING::from).collect();
+    let input: IVectorView<HSTRING> = words.clone().into();
     // An empty one is a null pointer, which is what Windows expects for it.
     // SAFETY: an `HSTRING` is that one pointer; it is lent for the call.
     let raw = |text: &HSTRING| unsafe { std::mem::transmute_copy::<HSTRING, *mut c_void>(text) };
     // SAFETY: Windows' own object, of the interface it was asked for; everything outlives the call.
     unsafe {
-        let router = RoActivateInstance(h!("Windows.Internal.Extensions.ApplicationModel.RoutingActivator"))?;
-        router.cast::<IActivator>()?.Activate(raw(&app), raw(&arguments), raw(&kind), set.as_raw(), input.as_raw()).ok()
+        let router: IActivator = RoActivateInstance(h!("Windows.Internal.Notifications.ToastActivatorSwitch"))?.cast()?;
+        let done = router.Activate(raw(&app), raw(&arguments), raw(&kind), set.as_raw(), input.as_raw()).ok();
+        let Err(refused) = done else { return Ok(Started::ByWindows) };
+        let class = set.Lookup(h!("CustomActivatorId")).map_err(|_| refused)?.cast::<IPropertyValue>()?.GetString()?;
+        let callback: INotificationActivationCallback = CoCreateInstance(&CLSIDFromString(&class)?, None, CLSCTX_LOCAL_SERVER)?;
+        let text = |text: &HSTRING| PCWSTR(text.as_ptr());
+        let input: Vec<_> =
+            words.chunks_exact(2).map(|pair| NOTIFICATION_USER_INPUT_DATA { Key: text(&pair[0]), Value: text(&pair[1]) }).collect();
+        callback.Activate(&app, &arguments, &input).map(|()| Started::ByClass)
     }
 }
 
