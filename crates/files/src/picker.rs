@@ -246,6 +246,9 @@ impl App {
                 p.pending = false;
                 p.replace = Some(path);
                 self.focus(Field::None)?;
+                // The Enter that saved, pressed twice, must not cost a file.
+                self.interaction.focus = Some(KEEP);
+                self.interaction.focus_visible = true;
             }
             Update::Submit(paths) => {
                 p.pending = false;
@@ -398,7 +401,13 @@ impl App {
         if self.picker.as_ref().is_some_and(|p| p.replace.is_some()) {
             match key {
                 0x1b => self.activate(ui, KEEP)?,
-                0x0d => self.activate(ui, REPLACE)?,
+                0x0d | 0x20 => self.activate(ui, self.interaction.focus.unwrap_or(KEEP))?,
+                // Tab and the arrows go to the other button.
+                0x09 | 0x25 | 0x27 => {
+                    let other = if self.interaction.focus == Some(REPLACE) { KEEP } else { REPLACE };
+                    self.interaction.focus = Some(other);
+                    self.interaction.focus_visible = true;
+                }
                 _ => {}
             }
             return Ok(true);

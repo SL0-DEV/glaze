@@ -39,6 +39,17 @@ fn a_save_dialog_keeps_one_selection_and_can_cancel_during_validation() -> Resul
     assert!(matches!(rx.try_recv(), Ok(Answer::Extra(0))));
     let picker = app.picker.as_mut().unwrap();
     assert_eq!(picker.name.text()?, "notes.2026.md");
+    // A second Enter keeps the file that is there; replacing it takes another key first.
+    let mut ui = Ui::new()?;
+    let mut press = |app: &mut App, keys: &[u16]| -> Result<()> {
+        app.pick_update(Update::Replace(r"C:\old.txt".into()))?;
+        keys.iter().try_for_each(|key| app.pick_key(&mut ui, *key, Default::default()).map(drop))
+    };
+    press(&mut app, &[0x0d])?;
+    assert!(rx.try_recv().is_err() && app.picker.as_ref().unwrap().replace.is_none());
+    press(&mut app, &[0x09, 0x0d])?;
+    assert!(matches!(rx.try_recv(), Ok(Answer::Choose { replace: true, .. })));
+    let picker = app.picker.as_mut().unwrap();
     picker.pending = true;
     app.request_close();
     assert!(matches!(rx.try_recv(), Ok(Answer::Cancel)));

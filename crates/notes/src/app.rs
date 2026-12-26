@@ -825,10 +825,16 @@ impl App {
         };
         self.ask_name(&name, move |path| Message::SaveTo(id, path, close));
     }
+    /// Where the shown document lies, for the windows that ask for another. Notes have no place
+    /// that people go to.
+    fn folder(&self) -> Option<PathBuf> {
+        let t = self.tab();
+        t.doc.path.as_deref().filter(|_| !t.note).and_then(Path::parent).map(Path::to_owned)
+    }
     fn ask_name(&mut self, name: &str, then: impl Fn(PathBuf) -> Message + 'static) {
-        let (h, name) = (self.handle.clone(), name.to_owned());
+        let (h, name, folder) = (self.handle.clone(), name.to_owned(), self.folder());
         self.window.modal(move |_| {
-            if let Some(path) = dialog::save_file("Save as", None, &name) {
+            if let Some(path) = dialog::save_file("Save as", folder.as_deref(), &name) {
                 h.send(then(path))
             }
         });
@@ -1096,7 +1102,7 @@ impl App {
 
     /// Asks for a printer, or for a PDF file's name, and prints what the tab shows.
     fn print(&mut self, edit: Option<Rc<Editor>>, file: bool) {
-        let h = self.handle.clone();
+        let (h, folder) = (self.handle.clone(), self.folder());
         let t = self.tab();
         let name = t.doc.name();
         let pdf = Path::new(&name).with_extension("pdf").to_string_lossy().into_owned();
@@ -1104,7 +1110,7 @@ impl App {
             if !file {
                 return Ok(Printer::ask(owner, pages));
             }
-            let path = dialog::save_file("Save as PDF", None, &pdf);
+            let path = dialog::save_file("Save as PDF", folder.as_deref(), &pdf);
             path.map(|p| Printer::file(&p)).transpose()
         };
         let work = match &t.show {
@@ -1336,9 +1342,9 @@ impl App {
                 self.note_named(&name, &glaze_app::when::date(&now));
             }
             Open => {
-                let h = self.handle.clone();
+                let (h, folder) = (self.handle.clone(), self.folder());
                 self.window
-                    .modal(move |_| h.send(Message::Open(dialog::pick_files("Open", None, true))))
+                    .modal(move |_| h.send(Message::Open(dialog::pick_files("Open", folder.as_deref(), true))))
             }
             Save | SaveAs => self.save(a == SaveAs, false),
             Export => self.export(),
