@@ -32,7 +32,7 @@ pub fn main() -> std::process::ExitCode {
         single: Some("glaze.settings"),
         title: "Settings",
         size: (1040.0, 720.0),
-        min: (560, 420),
+        min: (560, 330),
     };
     glaze_app::main(glaze_app::Process::Settings, options, app::App::new)
 }
