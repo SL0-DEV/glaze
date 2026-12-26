@@ -1856,6 +1856,8 @@ impl App {
                     Command::GroupBy(group) => self.sort.group = group,
                     _ => unreachable!(),
                 }
+                // Asked for the newest, the newest are what should be seen.
+                self.scroll.reset();
                 if self.query_text.is_empty() {
                     self.remember_order();
                     self.query =
