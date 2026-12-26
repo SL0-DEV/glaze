@@ -433,6 +433,17 @@ pub fn is_movable(hwnd: HWND) -> bool {
         || titled && facts.visible && !facts.cloaked && !facts.ours && !NOT_APPS.contains(&facts.class.as_str())
 }
 
+/// Whether `hwnd` is a menu or the like of the program that `window` belongs to, and not a window
+/// of its own on the taskbar.
+pub fn is_menu_of(hwnd: isize, window: isize) -> bool {
+    // The process of a window that isn't shown is 0.
+    let (menu, process) = facts(HWND(hwnd as _), 0);
+    process != 0
+        && process == facts(HWND(window as _), 0).1
+        && !NOT_APPS.contains(&menu.class.as_str())
+        && !taskbar_eligible(&menu)
+}
+
 /// The top-level window that owns `hwnd` (itself if unowned).
 pub fn root_owner(hwnd: isize) -> isize {
     // SAFETY: a read-only query; an invalid handle gives a null result.

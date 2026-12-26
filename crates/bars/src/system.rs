@@ -120,17 +120,27 @@ pub fn close(window: HWND) {
 
 /// Starts one of Glaze's own apps and lets it come to the front. Whether it is installed.
 pub fn open_app(app: Program, args: &[&str]) -> bool {
-    let Some(path) = app.path() else { return false };
-    let mut command = std::process::Command::new(path);
+    command(app, args).map(glaze_desktop::start).is_some()
+}
+
+fn command(app: Program, args: &[&str]) -> Option<std::process::Command> {
+    let mut command = std::process::Command::new(app.path()?);
     command.args(args);
-    glaze_desktop::start(command);
-    true
+    Some(command)
 }
 
 /// Opens a file in the app of Glaze's that is in the place of Windows' own for it. Whether there
 /// is one. It may wait for the settings: not on a thread that draws.
 pub fn open_file(path: &str) -> bool {
     glaze_tweaks::app_routing::ours(path).is_some_and(|app| open_app(app, &[path]))
+}
+
+/// As [`open_file`], and it is done when this returns: for a program that ends right after.
+pub fn open_file_and_wait(path: &str) -> bool {
+    let command = glaze_tweaks::app_routing::ours(path).and_then(|app| command(app, &[path]));
+    command.is_some_and(|command| {
+        glaze_desktop::start_and_wait(command).inspect_err(|e| log::warn!("opening a file: {e}")).is_ok()
+    })
 }
 
 /// The folder in which what is at `path` starts, as from Explorer: its own. Scripts count on it.

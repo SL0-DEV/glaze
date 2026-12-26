@@ -196,7 +196,7 @@ fn broadcast_notification(msg: u32, wp: usize, taskbar_created: u32, shell_hook:
         crate::trash::WM_TRASH_NOTIFY => TRASH,
         _ if taskbar_created != 0 && msg == taskbar_created => EXPLORER,
         // Only what the bars act on: a window flashing (HSHELL_FLASH) and the input language
-        // (HSHELL_LANGUAGE). The rest arrives for every window any app creates, moves or
+        // (HSHELL_LANGUAGE); `proc` has the windows that come to the front. The rest arrives for every window any app creates, moves or
         // retitles; re-posting it would wake the loop a second time for nothing.
         _ if shell_hook != 0 && msg == shell_hook => match wp {
             0x8006 | 8 => SHELL,
@@ -222,6 +222,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return LRESULT(0);
             }
             if shell_hook != 0 && msg == shell_hook {
+                // HSHELL_WINDOWACTIVATED, HSHELL_RUDEAPPACTIVATED
+                if matches!(wp.0, 4 | 0x8004) {
+                    glaze_desktop::win_events::came_to_front(lp.0);
+                }
                 return LRESULT(0);
             }
         } else if msg == WM_WINDOWPOSCHANGED {

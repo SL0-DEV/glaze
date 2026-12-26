@@ -437,7 +437,7 @@ fn text_of(file: &Path, config: &DictationConfig, cancelled: &AtomicBool, tell: 
     ensure!(!parts.is_empty(), "Nobody speaks in this file");
     let saved = transcript::save(file, &parts)?;
     let text = saved.to_string_lossy();
-    if !glaze_bars::system::open_file(&text) {
+    if !glaze_bars::system::open_file_and_wait(&text) {
         glaze_desktop::opening::open("open", &text, None, None)?;
     }
     Ok(saved)

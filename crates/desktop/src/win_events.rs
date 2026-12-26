@@ -36,6 +36,8 @@ static DELIVERED: AtomicU64 = AtomicU64::new(0);
 static HOOKS: AtomicUsize = AtomicUsize::new(0);
 /// The hook thread (0: none).
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+/// To the hook thread: [`came_to_front`], with the window.
+const CAME_TO_FRONT: u32 = WM_APP;
 /// Programs whose windows arrange themselves: where those are is followed too.
 static ARRANGED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// A subscriber recorded something during the current batch.
@@ -52,6 +54,16 @@ const BATCH: Duration = Duration::from_millis(25);
 /// (it is woken once, after the batch).
 pub fn notify() {
     NOTIFIED.store(true, Ordering::Relaxed);
+}
+
+/// No event tells when a window that opened behind the others and asked for attention is brought
+/// to the front (seen in Windows 11 26H2): its event came when it asked. A message to shells does
+/// tell, and whoever gets that passes the window on. Mostly it is in one batch with the event.
+pub fn came_to_front(window: isize) {
+    if window != 0 {
+        // SAFETY: a stale thread id just fails.
+        let _ = unsafe { PostThreadMessageW(HOOK_THREAD.load(Ordering::Relaxed), CAME_TO_FRONT, WPARAM(0), LPARAM(window)) };
+    }
 }
 
 /// Follows the windows of these programs, and no longer once that is dropped.
@@ -169,6 +181,9 @@ fn hook_thread(started: &std::sync::mpsc::Sender<u32>) {
                 if msg.message == WM_QUIT {
                     break 'run;
                 }
+                if msg.hwnd.is_invalid() && msg.message == CAME_TO_FRONT {
+                    deliver(EVENT_SYSTEM_FOREGROUND, HWND(msg.lParam.0 as _));
+                }
                 DispatchMessageW(&msg);
             }
             scopes.refresh();
@@ -260,6 +275,9 @@ unsafe extern "system" fn on_event(
     if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
         return;
     }
+    deliver(event, window);
+}
+fn deliver(event: u32, window: HWND) {
     DELIVERED.fetch_add(1, Ordering::Relaxed);
     if matches!(
         event,

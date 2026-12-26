@@ -588,7 +588,17 @@ impl Services {
             if front.is_invalid() {
                 self.model.foreground = None;
             } else if pid != std::process::id() {
-                self.model.foreground = Some(apps::root_owner(front.0 as isize));
+                let front = apps::root_owner(front.0 as isize);
+                // The menu of a program can be a window without an owner: that program stays the
+                // one in front.
+                let menu = self.model.foreground.is_some_and(|window| {
+                    self.apps.group_of(front).is_none()
+                        && self.apps.group_of(window).is_some()
+                        && apps::is_menu_of(front, window)
+                });
+                if !menu {
+                    self.model.foreground = Some(front);
+                }
             }
         }
         if let Some(front) = self.model.foreground
