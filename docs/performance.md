@@ -9,29 +9,30 @@ Machine: 16 logical CPUs, an AMD iGPU (the wallpaper's) and an NVIDIA RTX 4070 S
 visible). Release builds. Other agents were compiling on the same machine during some runs,
 so differences under about 100 ms are within noise. Reports: `perf/results/`.
 
-## 0.6.15 (24 December 2026)
+## 0.7.0 (26 December 2026)
 
 ### Memory after signing in
 
-In a fresh Windows 11 (build 26200, 8 GB of memory, no graphics card),
-four minutes after signing in, with a wallpaper, both bars and six widgets. Each line is the median of three sign-ins, taken in turn:
+In a fresh Windows 11 (26H2, build 26300, 6 GB of memory, no graphics card),
+seven minutes after signing in, with a wallpaper, both bars and six widgets. Each line is the median of three sign-ins, taken in turn.
+They were taken with 0.6.18, the last build before 0.7.0 that was only tried here:
 
 | | Memory committed | Memory in use | Processes |
 |---|---:|---:|---:|
-| Windows alone | 2,307 MB | 2,574 MB | 149 |
-| Glaze beside Explorer | 2,534 MB | 2,744 MB | 156 |
-| Glaze without Explorer | 1,955 MB | 2,242 MB | 139 |
-| Glaze without Explorer, with the safe choices for Windows' own apps | 1,703 MB | 1,917 MB | 132 |
+| Windows alone | 1,983 MB | 2,278 MB | 141 |
+| Glaze beside Explorer | 2,127 MB | 2,327 MB | 150 |
+| Glaze without Explorer | 1,591 MB | 1,865 MB | 133 |
+| Glaze without Explorer, with the safe choices for Windows' own apps | 1,496 MB | 1,725 MB | 127 |
 
-Windows starts its Widgets board by itself 124 seconds after signing in, so anything measured
-earlier misses six of its processes.
+Windows 26H2 starts its Widgets board by itself five minutes after signing in (it was two minutes
+before), so anything measured earlier misses six of its processes.
 
 The test PC has no graphics card. With one, Glaze's wallpaper takes about 230 MB on two 2560x1440
-screens instead of the 83 MB here, because the card's driver comes with it.
+screens instead of the 47 MB here, because the card's driver comes with it.
 
 ### The apps beside Windows' own
 
-On the same PC: private memory of each app's own processes, 12 seconds after opening it, the median of
+Measured with 0.6.15 on 24 December 2026, on the same PC with Windows 11 25H2: private memory of each app's own processes, 12 seconds after opening it, the median of
 three. Both show the same folder, text or picture, and both screenshot tools are choosing an area. What
 Windows starts beside its apps (ApplicationFrameHost, RuntimeBroker) isn't counted.
 

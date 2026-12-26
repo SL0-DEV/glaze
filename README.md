@@ -24,7 +24,7 @@
 - **One program for the whole desktop.** Wallpapers, bars, launcher, widgets and ten apps share one
   look, one settings app and one small library.
 - **Light.** Signed in without Explorer, and with Windows' own background apps off, a fresh Windows 11 needs
-  660 MB less memory with Glaze than without it, wallpaper, bars and widgets included. [Measured](#performance).
+  550 MB less memory with Glaze than without it, wallpaper, bars and widgets included. [Measured](#performance).
 - **Yours to undo.** Every change to Windows is written down first. Quitting, removing Glaze or
   **Ctrl+Alt+Shift+Backspace** puts it back.
 - **Free and open source**, MIT.
@@ -179,8 +179,8 @@ while it is open.
   taskbar, Start and Search never run. Hold Shift while signing in to get them back.
   [What works and what doesn't](docs/no-explorer.md).
 
-On a fresh Windows 11, both together bring the memory in use after signing in from 2,574 MB to
-**1,917 MB**, and 17 fewer programs run.
+On a fresh Windows 11, both together bring the memory in use after signing in from 2,278 MB to
+**1,725 MB**, and 14 fewer programs run.
 
 ## Your agent can use it
 
@@ -191,18 +191,18 @@ line. Glaze asks you before files go to the Recycle Bin or a program ends.
 
 ## Performance
 
-**After signing in.** A fresh Windows 11 (build 26200, 8 GB of memory, no graphics card), four minutes after signing
-in, with a wallpaper, both bars and six widgets. The median of three sign-ins, 24 December 2026:
+**After signing in.** A fresh Windows 11 (26H2, 6 GB of memory, no graphics card), seven minutes after signing
+in, with a wallpaper, both bars and six widgets. The median of three sign-ins, 26 December 2026:
 
 | | Memory committed | Memory in use | Processes |
 |---|---:|---:|---:|
-| Windows alone | 2,307 MB | 2,574 MB | 149 |
-| Glaze beside Explorer | 2,534 MB | 2,744 MB | 156 |
-| Glaze without Explorer | 1,955 MB | 2,242 MB | 139 |
-| Glaze without Explorer, with the safe choices for Windows' own apps | 1,703 MB | 1,917 MB | 132 |
+| Windows alone | 1,983 MB | 2,278 MB | 141 |
+| Glaze beside Explorer | 2,127 MB | 2,327 MB | 150 |
+| Glaze without Explorer | 1,591 MB | 1,865 MB | 133 |
+| Glaze without Explorer, with the safe choices for Windows' own apps | 1,496 MB | 1,725 MB | 127 |
 
 The test PC has no graphics card. With one, Glaze's wallpaper takes about 230 MB on two 2560x1440
-screens instead of the 83 MB here, because the card's driver comes with it.
+screens instead of the 47 MB here, because the card's driver comes with it.
 The safe choices are one button in **Settings → Windows' own apps**, and one switch each to go back.
 
 **The apps.** Private memory of each one's own processes, 12 seconds after opening it, on the same PC. Both
