@@ -18,7 +18,7 @@ pub fn main() -> std::process::ExitCode {
         single: None,
         title: "Photos",
         size: (1120.0, 740.0),
-        min: (760, 480),
+        min: (600, 330),
     };
     glaze_app::main(glaze_app::Process::Photos, options, app::Photos::new)
 }

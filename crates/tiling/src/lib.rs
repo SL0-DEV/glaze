@@ -1814,12 +1814,13 @@ fn divide(parts: &[(f64, f64, Option<f64>)], room: f64) -> Vec<f64> {
     let mut result = vec![0.0; parts.len()];
     let mut pending: Vec<usize> = (0..parts.len()).collect();
     loop {
-        let weight: f64 = pending.iter().map(|&i| parts[i].0).sum();
+        // One pass measures everyone against the same share, whoever it takes out.
+        let share = remaining / pending.iter().map(|&i| parts[i].0).sum::<f64>();
         let mut fixed = false;
         pending.retain(|&i| {
             let (own, min, max) = parts[i];
             let min = min.max(1.0);
-            if min > remaining * own / weight || max == Some(min) {
+            if min > share * own || max == Some(min) {
                 result[i] = min;
                 remaining -= min;
                 fixed = true;
@@ -1832,9 +1833,8 @@ fn divide(parts: &[(f64, f64, Option<f64>)], room: f64) -> Vec<f64> {
             break;
         }
         if !fixed {
-            let weight: f64 = pending.iter().map(|&i| parts[i].0).sum();
             for &i in &pending {
-                result[i] = (remaining * parts[i].0 / weight).max(1.0);
+                result[i] = (share * parts[i].0).max(1.0);
             }
             break;
         }

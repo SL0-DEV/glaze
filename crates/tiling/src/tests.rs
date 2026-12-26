@@ -1080,3 +1080,11 @@ fn a_window_dropped_on_a_workspace_that_is_not_in_front_goes_where_the_hint_was(
     assert_eq!((rect(&l, 3), l.is_floating(WindowId(3))), (picture, true));
     check(&l);
 }
+
+/// Two windows, the first wider than its half: the second gets all the rest, not only its least.
+#[test]
+fn what_one_window_takes_too_much_the_others_share() {
+    assert_eq!(divide(&[(1.0, 746.0, None), (1.0, 406.0, None)], 1256.0), [746.0, 510.0]);
+    assert_eq!(divide(&[(1.0, 100.0, None), (2.0, 700.0, None), (1.0, 100.0, None)], 1000.0), [150.0, 700.0, 150.0]);
+    assert_eq!(divide(&[(1.0, 600.0, None), (1.0, 600.0, None)], 1000.0), [600.0, 600.0]);
+}

@@ -4,7 +4,7 @@
 //! carried tab is started as soon as the tab leaves the strip. It loads the folder out of sight,
 //! ready to appear where the tab is dropped.
 use crate::{
-    app::{App, TAB},
+    app::{App, LEAST, TAB},
     model::Entry,
     native,
     tabs::Tab,
@@ -386,7 +386,7 @@ impl App {
         // SAFETY: our own window and a sized local.
         let _ = unsafe { GetWindowPlacement(self.surface.hwnd(), &mut placement) };
         let r = placement.rcNormalPosition;
-        ((r.right - r.left).max(760), (r.bottom - r.top).max(540))
+        ((r.right - r.left).max(LEAST.0 as i32), (r.bottom - r.top).max(LEAST.1 as i32))
     }
 
     fn move_window(&self, left: i32, top: i32) -> Result<()> {

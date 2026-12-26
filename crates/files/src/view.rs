@@ -56,22 +56,7 @@ pub(crate) fn location_icon(f: &mut Frame<'_>, rect: Rect, icon: Icon, size: f32
 }
 
 pub fn column_widths(app: &App, width: f32) -> [f32; 4] {
-    let s = app.surface.scale();
-    let widths = if app.preferences.widths.len() == 4
-        && app
-            .preferences
-            .widths
-            .iter()
-            .all(|w| (59.0..=16384.0).contains(w))
-    {
-        std::array::from_fn(|i| app.preferences.widths[i] * s)
-    } else if width < 700.0 * s {
-        let size = (width * 0.16).max(76.0 * s);
-        [width * 0.56 - size, width * 0.24, width * 0.20, size]
-    } else {
-        [width - 470.0 * s, 190.0 * s, 170.0 * s, 110.0 * s]
-    };
-    fit_columns(widths, width, s)
+    column_widths_for(&app.preferences.widths, app.surface.scale(), width)
 }
 
 /// Transfer space across one separator. Fitting all four widths again mid-drag
@@ -1468,16 +1453,16 @@ fn picker_footer(f: &mut Frame<'_>, app: &App, p: &picker::Picker, status: Rect)
     }
 }
 
+/// The person's own widths; else the name gets what is left, and the others give way to it in a
+/// narrow window.
 fn column_widths_for(pref_widths: &[f32], s: f32, width: f32) -> [f32; 4] {
-    let widths =
-        if pref_widths.len() == 4 && pref_widths.iter().all(|w| (59.0..=16384.0).contains(w)) {
-            std::array::from_fn(|i| pref_widths[i] * s)
-        } else if width < 700.0 * s {
-            let size = (width * 0.16).max(76.0 * s);
-            [width * 0.56 - size, width * 0.24, width * 0.20, size]
-        } else {
-            [width - 470.0 * s, 190.0 * s, 170.0 * s, 110.0 * s]
-        };
+    let widths = if pref_widths.len() == 4 && pref_widths.iter().all(|w| (59.0..=16384.0).contains(w)) {
+        std::array::from_fn(|i| pref_widths[i] * s)
+    } else {
+        let room = ((width / s - 400.0) / 500.0).clamp(0.0, 1.0);
+        let [date, kind, size] = [(94.0, 190.0), (60.0, 170.0), (72.0, 110.0)].map(|(least, most)| (least + (most - least) * room) * s);
+        [width - date - kind - size, date, kind, size]
+    };
     fit_columns(widths, width, s)
 }
 

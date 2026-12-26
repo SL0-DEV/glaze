@@ -311,9 +311,12 @@ pub fn shift() -> bool {
     unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
 }
 
+/// Fits half of a small screen, and a quarter of it.
+pub(crate) const LEAST: (u32, u32) = (600, 330);
+
 impl App {
     pub fn new(path: String, scheme_override: Option<Scheme>) -> Result<Self> {
-        Self::create(scheme_override, (760, 540), || Ok((path, None)))
+        Self::create(scheme_override, LEAST, || Ok((path, None)))
     }
 
     pub fn create(
