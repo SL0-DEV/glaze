@@ -457,7 +457,7 @@ impl BarAppearance<'_> {
                 self.desktop,
                 self.text,
             );
-            popup_look.drop_missing_glass(performance);
+            popup_look.drop_missing_glass(self.desktop, performance);
             let mut popup = popup_look.menu_tokens();
             look::glass_fade(
                 &mut popup.glass_style,

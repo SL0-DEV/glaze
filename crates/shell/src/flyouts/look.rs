@@ -131,7 +131,7 @@ impl Look {
             crate::bars::motion::Leaf::Open,
         );
         crate::bars::look::glass_fade(&mut look.glass_style, look.opening, look.opening_style);
-        look.drop_missing_glass(performance);
+        look.drop_missing_glass(&desktop, performance);
         look.patch_colors(&colors);
         look.win_key = bars.launcher.win_key;
         look.first_day = bars.calendar.first_day.map(|d| match d {
@@ -184,8 +184,9 @@ impl Look {
     }
 
     /// No glass to save power, nor with neither Windows' blur nor Glaze's wallpaper. A panel or
-    /// menu then has to cover what is behind it.
-    pub fn drop_missing_glass(&mut self, saving: bool) {
+    /// menu then has to cover what is behind it, and a thin edge parts it from a window of its
+    /// color.
+    pub fn drop_missing_glass(&mut self, desktop: &glaze_config::Look, saving: bool) {
         let drawn = || {
             glaze_ui::glass::synchronous() || Config::load().is_ok_and(|c| c.wallpaper_enabled)
         };
@@ -193,7 +194,9 @@ impl Look {
             if self.glass.is_some() || !saving {
                 self.resolved.color.surface.a = 1.0;
             }
-            self.glass = None;
+            if self.glass.take().is_some() && desktop.shape.edge != Some(false) {
+                self.resolved.border = Some(self.resolved.color.separator);
+            }
             self.resolved.glass = None;
         }
     }
