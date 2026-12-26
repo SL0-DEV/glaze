@@ -156,7 +156,8 @@ impl Flyouts {
         let local = body.offset(-window.left, -window.top);
         let glass = glaze_ui::glass::style();
         let size = (body.width() as u32, body.height() as u32);
-        let list = super::on_body(list, size, &self.look, &self.look.theme(), open.scale, glass.is_some());
+        let theme = self.look.body_theme(self.look.theme(), glass.is_some());
+        let list = super::on_body(list, size, &self.look, &theme, open.scale, glass.is_some());
         self.surface.set_glass(glass.map(|material| Glass {
             body: local,
             radius: self.look.radius_px(open.scale),

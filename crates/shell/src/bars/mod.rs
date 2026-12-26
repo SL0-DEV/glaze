@@ -449,7 +449,7 @@ impl BarAppearance<'_> {
             let mut popup_appearance = appearance.clone();
             crate::look::settings::bar(self.desktop, glass::Family::Menus, config, bar_key, &mut popup_look, &mut popup_appearance, self.system, self.text);
             let knobs = crate::glass::knobs(self.desktop, crate::glass::Family::Menus);
-            let popup_look = crate::flyouts::look::Look::resolve_settings(
+            let mut popup_look = crate::flyouts::look::Look::resolve_settings(
                 &popup_look,
                 &popup_appearance,
                 self.system,
@@ -457,10 +457,8 @@ impl BarAppearance<'_> {
                 self.desktop,
                 self.text,
             );
+            popup_look.drop_missing_glass(performance);
             let mut popup = popup_look.menu_tokens();
-            if performance {
-                popup.glass = None;
-            }
             look::glass_fade(
                 &mut popup.glass_style,
                 motion::resolve(

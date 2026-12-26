@@ -131,17 +131,7 @@ impl Look {
             crate::bars::motion::Leaf::Open,
         );
         crate::bars::look::glass_fade(&mut look.glass_style, look.opening, look.opening_style);
-        if performance {
-            look.glass = None;
-            look.resolved.glass = None;
-        }
-        // With neither Windows' blur nor Glaze's wallpaper, a panel has to cover what is behind it.
-        let wallpaper = Config::load().is_ok_and(|c| c.wallpaper_enabled);
-        if !wallpaper && !glaze_ui::glass::synchronous() {
-            look.glass = None;
-            look.resolved.glass = None;
-            look.resolved.color.surface.a = 1.0;
-        }
+        look.drop_missing_glass(performance);
         look.patch_colors(&colors);
         look.win_key = bars.launcher.win_key;
         look.first_day = bars.calendar.first_day.map(|d| match d {
@@ -190,6 +180,21 @@ impl Look {
         glaze_ui::menu::MenuMotion {
             timing: self.opening,
             style: crate::bars::motion::reveal(self.opening_style),
+        }
+    }
+
+    /// No glass to save power, nor with neither Windows' blur nor Glaze's wallpaper. A panel or
+    /// menu then has to cover what is behind it.
+    pub fn drop_missing_glass(&mut self, saving: bool) {
+        let drawn = || {
+            glaze_ui::glass::synchronous() || Config::load().is_ok_and(|c| c.wallpaper_enabled)
+        };
+        if saving || !drawn() {
+            if self.glass.is_some() || !saving {
+                self.resolved.color.surface.a = 1.0;
+            }
+            self.glass = None;
+            self.resolved.glass = None;
         }
     }
 
@@ -375,6 +380,16 @@ impl Look {
     /// outer radius follows the user's corner setting, or [`panel_radius`].
     pub fn theme(&self) -> Theme {
         self.resolved.clone()
+    }
+
+    /// `theme` for a body with `glass` under it, or without: then nothing blurs what is behind,
+    /// so a body that was to be glass covers it.
+    pub(super) fn body_theme(&self, mut theme: Theme, glass: bool) -> Theme {
+        if !glass && self.glass.is_some() {
+            let surface = &mut theme.color.surface;
+            surface.a = surface.a.max(0.97);
+        }
+        theme
     }
 
     /// Shared by the layered window's painted hit region and its glass plate.

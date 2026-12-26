@@ -1956,6 +1956,7 @@ impl Flyouts {
         }
         open.turn = None;
         let glassy = glass.is_some() && !open.panel.search_palette();
+        let theme = self.look.body_theme(theme, glass.is_some());
         let list = on_body(content, size, &self.look, &theme, s, glassy);
         // Data and typing can change during a scale reveal. Replace the source
         // bitmap and let animate() present it once at its current size, without
@@ -2584,7 +2585,8 @@ fn present_on_glass(
     list: glaze_ui::DisplayList,
 ) -> Result<()> {
     let glass = glaze_ui::glass::style();
-    let list = on_body(list, size, look, &look.theme(), s, glass.is_some());
+    let theme = look.body_theme(look.theme(), glass.is_some());
+    let list = on_body(list, size, look, &theme, s, glass.is_some());
     surface.set_glass_style(look.glass_style);
     surface.set_glass(glass.map(|material| Glass {
         body: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
