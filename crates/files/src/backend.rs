@@ -84,9 +84,10 @@ pub enum Reply {
         epoch: u64,
         sizes: HashMap<String, crate::model::Size>,
     },
-    Operation(Result<Vec<crate::trash::Original>, String>),
+    /// How it went, and what takes it back.
+    Operation(Result<(), String>, Option<Operation>),
     TransferProgress(crate::progress::Snapshot),
-    TransferDone(u64, Result<(), String>),
+    TransferDone(u64, Result<(), String>, Option<Operation>),
     Error {
         epoch: u64,
         message: String,
@@ -731,15 +732,11 @@ impl Backend {
         std::thread::Builder::new()
             .name("files-operation".into())
             .spawn(move || {
-                let result = shell::Apartment::new()
-                    .and_then(|_apartment| match operation {
-                        Operation::Restore(which @ crate::trash::Which::Undo { .. }) => {
-                            crate::trash::undo(&which, HWND(hwnd as _))
-                        }
-                        other => shell::operate(other, HWND(hwnd as _)).map(|()| Vec::new()),
-                    })
-                    .map_err(|e| format!("{e:#}"));
-                send(&out, hwnd, Reply::Operation(result));
+                let (result, back) = match shell::Apartment::new() {
+                    Ok(_apartment) => crate::undo::perform(operation, HWND(hwnd as _), None),
+                    Err(error) => (Err(error), None),
+                };
+                send(&out, hwnd, Reply::Operation(result.map_err(|e| format!("{e:#}")), back));
             })?;
         Ok(())
     }
@@ -758,10 +755,11 @@ impl Backend {
             .name("files-transfer".into())
             .spawn(move || {
                 let emit_out = out.clone();
+                let plan = crate::undo::Plan::before(&operation);
                 let result = crate::copy::run(operation, hwnd, id, (verb, from, to), state, move |snap| {
                     send(&emit_out, hwnd, Reply::TransferProgress(snap))
                 }).map_err(|e| format!("{e:#}"));
-                send(&out, hwnd, Reply::TransferDone(id, result));
+                send(&out, hwnd, Reply::TransferDone(id, result, plan.and_then(crate::undo::Plan::back)));
             })?;
         Ok(())
     }

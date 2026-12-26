@@ -159,6 +159,11 @@ fn field(
             false,
         );
     }
+    text_line(f, inner, value)
+}
+
+/// The line of a text field, in the middle of the height it is given.
+fn text_line(f: &mut Frame<'_>, inner: Rect, value: &TextField) -> Rect {
     let line = f.line(TextRole::Body).min(inner.height());
     let inner = Rect::new(
         inner.left,
@@ -173,6 +178,37 @@ fn field(
         revision: value.revision(),
     });
     inner
+}
+
+/// A file whose name is being changed, and the field for it.
+pub struct Renaming<'a> {
+    pub path: &'a str,
+    pub field: &'a TextField,
+}
+
+impl<'a> Renaming<'a> {
+    fn of(field: &'a Field, editor: &'a TextField) -> Option<Self> {
+        if let Field::Rename(path) = field { Some(Self { path, field: editor }) } else { None }
+    }
+}
+
+/// The field over a name in the list: as wide as what is typed, within the room around it.
+pub fn rename_field(f: &mut Frame<'_>, field: &TextField, name: Rect, centered: bool, room: Rect) -> Rect {
+    let text = field.text().unwrap_or_default();
+    let typed = f.text.measure(&text, &f.font(TextRole::Body)).0.ceil() + f.px(28.0);
+    let width = typed.max(f.px(120.0)).min(room.width());
+    // The outline goes around it, inside the item.
+    let edge = f.px(1.5);
+    let height = (f.line(TextRole::Body) + f.px(6.0)).min(room.height() - 2.0 * edge).round();
+    let left = if centered { name.center().x - width / 2.0 } else { name.left - f.px(10.0) };
+    let left = left.min(room.right - width).max(room.left).round();
+    let well = Rect::new(left, (name.center().y - height / 2.0).round(), width, height);
+    let radius = f.px(5.0);
+    f.fill(well, radius, f.theme.color.surface.with_alpha(1.0));
+    f.push(Op::Stroke { rect: well.inflate(edge / 2.0), radius: radius + edge / 2.0, width: edge, color: f.theme.color.accent });
+    text_line(f, well.inset(Insets::xy(f.px(10.0), 0.0)), field);
+    f.hit(EDIT_FIELD, well, Role::TextInput, "Name", true, None);
+    well
 }
 
 pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
@@ -821,6 +857,7 @@ pub(crate) fn compose_scaled(
                     indexed,
                     loading: app.loading,
                     focus_visible: app.interaction.focus_visible,
+                    renaming: Renaming::of(&app.field, &app.editor),
                 },
                 main,
                 now,
@@ -832,6 +869,8 @@ pub(crate) fn compose_scaled(
                     rows: col_out.rows,
                     list: Rows::new(app.shown.len(), 1, col_out.row_height, 0.0, Vec::new()),
                     size_tooltip: None,
+                    edit: col_out.edit,
+                    name: col_out.name,
                 },
                 None,
             )
@@ -913,6 +952,7 @@ pub(crate) fn compose_scaled(
                     item_base: ITEM,
                     header_base: HEADER,
                     rubber,
+                    renaming: Renaming::of(&app.field, &app.editor),
                     now,
                 },
             );
@@ -954,6 +994,7 @@ pub(crate) fn compose_scaled(
                         item_base: crate::pane::OTHER_ITEM,
                         header_base: crate::pane::OTHER_HEADER,
                         rubber: None,
+                        renaming: None,
                         now,
                     },
                 )
@@ -1000,6 +1041,7 @@ pub(crate) fn compose_scaled(
                     item_base: ITEM,
                     header_base: HEADER,
                     rubber,
+                    renaming: Renaming::of(&app.field, &app.editor),
                     now,
                 },
             );
@@ -1183,61 +1225,12 @@ pub(crate) fn compose_scaled(
             );
             f.tooltip(hit.rect, &text, bounds.inset(Insets::all(px(8.0))));
         }
-    } else if matches!(app.field, Field::Rename(_) | Field::New { .. }) {
-        f.fill(bounds, 0.0, color.shadow.with_alpha(0.30));
-        let panel = bounds.place(
-            px(440.0),
-            px(if app.error.is_some() { 214.0 } else { 182.0 }),
-            Align::Center,
-            Align::Center,
-        );
-        f.fill(panel, px(14.0), color.elevated);
-        let inner = panel.inset(Insets::all(px(22.0)));
-        let (heading, inner) = inner.take_top(px(32.0), px(10.0));
-        f.text_in(
-            heading,
-            if app.field == (Field::New { folder: true }) {
-                "New folder"
-            } else {
-                "Rename"
-            },
-            TextRole::Title3,
-            color.label,
-            Align::Start,
-        );
-        let (well, mut buttons) = inner.take_top(px(38.0), px(16.0));
-        edit = field(&mut f, well, &app.editor, "Name", !picking, None);
-        f.hit(EDIT_FIELD, well, Role::TextInput, "Name", true, None);
-        if let Some(error) = &app.error {
-            let (notice, rest) = buttons.take_top(px(24.0), px(8.0));
-            f.text_in(
-                notice,
-                error,
-                TextRole::Footnote,
-                color.destructive,
-                Align::Start,
-            );
-            buttons = rest;
-        }
-        let (save, remaining) = buttons.take_right(px(96.0), px(8.0));
-        let cancel = remaining.take_right(px(86.0), 0.0).0;
-        f.button(
-            SUBMIT,
-            save,
-            if app.field == (Field::New { folder: true }) {
-                "Create"
-            } else {
-                "Save"
-            },
-            None,
-            ButtonKind::Filled,
-            true,
-        );
-        f.button(CANCEL, cancel, "Cancel", None, ButtonKind::Plain, true);
-        // Modal hits exclude the obscured file list.
-        f.list
-            .hits
-            .retain(|h| h.id == SUBMIT || h.id == CANCEL || h.id == EDIT_FIELD);
+    } else if let (Some(place), Some(error)) = (active_out.edit, app.error.as_ref().filter(|_| matches!(app.field, Field::Rename(_)))) {
+        edit = place;
+        let text = f.text.fit(error, &f.font(TextRole::Footnote), bounds.width() - px(48.0));
+        f.tooltip(place, &text, bounds.inset(Insets::all(px(8.0))));
+    } else if let Some(place) = active_out.edit {
+        edit = place;
     }
     if picking && app.tabs[0].path.is_empty() {
         f.list.hits.retain(|h| matches!(h.id, picker::DISMISS | MORE | CLOSE | MAXIMIZE));
@@ -1283,6 +1276,7 @@ pub(crate) fn compose_scaled(
         address: address_inner,
         search: search_inner,
         edit,
+        name: active_out.name,
         columns: boundaries,
         rows,
         crumbs,
@@ -1295,7 +1289,7 @@ pub(crate) fn compose_scaled(
             Field::Name => Some(picker::NAME),
             Field::Address => Some(ADDRESS),
             Field::Search => Some(SEARCH),
-            Field::Rename(_) | Field::New { .. } => Some(EDIT_FIELD),
+            Field::Rename(_) => Some(EDIT_FIELD),
             Field::None if picking && app.interaction.focus_visible => app.interaction.focus,
             Field::None => app.selection.focus.map(|index| ITEM + index as u32),
         }
@@ -1573,6 +1567,7 @@ struct PaneInput<'a> {
     item_base: u32,
     header_base: u32,
     rubber: Option<Rect>,
+    renaming: Option<Renaming<'a>>,
     now: Instant,
 }
 
@@ -1582,6 +1577,10 @@ struct PaneOutput {
     rows: Vec<(usize, Rect)>,
     list: Rows,
     size_tooltip: Option<Rect>,
+    /// The field over a name, while one is being changed.
+    edit: Option<Rect>,
+    /// The name of the one chosen item.
+    name: Option<(usize, Rect)>,
 }
 
 /// Has a row outside the view jump to its middle.
@@ -1655,6 +1654,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
     }
 
     let mut rows = Vec::new();
+    let (mut editing, mut edit, mut chosen) = (None, None, None);
     let mut size_tooltip = None;
     let max_exact = if p.indexed || p.bin {
         p.shown
@@ -1840,13 +1840,17 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 }
                 f.wash(id, rect, px(5.0), true);
                 if p.selection.focus == Some(index) && p.focus_visible {
-                    f.focus_ring(id, rect, px(5.0));
+                    // Inside the row: the list cuts off what is beside it.
+                    f.focus_ring(id, rect.inflate(-px(3.0)), px(3.0));
                 }
                 let decoration = p.decorations.get(entry, icon_size, alternate);
                 // Windows only knows the made-up name a deleted file has now.
                 let name = decoration
                     .filter(|_| entry.from.is_none())
                     .map_or(entry.name.as_str(), |d| d.name.as_str());
+                let renaming = p.renaming.as_ref().filter(|naming| naming.path == entry.path).map(|naming| naming.field);
+                let (full, name) = (name, if renaming.is_some() { "" } else { name });
+                let place;
                 let label_color = if entry.hidden {
                     color.secondary
                 } else {
@@ -1876,8 +1880,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                     } else {
                         placeholder(f, icon_rect, 30.0);
                     }
+                    place = Rect::new(text.left, text.top, text.width() - px(34.), px(26.0));
                     f.text_in(
-                        Rect::new(text.left, text.top, text.width() - px(34.), px(26.0)),
+                        place,
                         name,
                         TextRole::Body,
                         label_color,
@@ -1950,6 +1955,8 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         let (title, subtitle) = name_rect
                             .inset(Insets::xy(0.0, px(4.0)))
                             .take_top(f.line(TextRole::Body), 0.0);
+                        // A little higher, clear of the folder's name.
+                        place = title.offset(0.0, -px(2.0));
                         f.text_in(title, name, TextRole::Body, label_color, Align::Start);
                         f.text_in(
                             subtitle,
@@ -1959,6 +1966,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                             Align::Start,
                         );
                     } else {
+                        place = name_rect;
                         f.text_in(name_rect, name, TextRole::Body, label_color, Align::Start);
                     }
                     let mut x = rect.left + widths[0];
@@ -2041,9 +2049,20 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                     } else {
                         placeholder(f, slot, (p.icon_dip * 0.66).clamp(24.0, 112.0));
                     }
+                    place = label.take_top(f.line(TextRole::Callout), 0.0).0;
                     caption(f, label, name, label_color);
                 }
-                f.hit(id, rect, Role::ListBoxOption, name, true, Some(selected));
+                f.hit(id, rect, Role::ListBoxOption, full, true, Some(selected));
+                if let Some(field) = renaming {
+                    editing = Some((field, place, rect));
+                } else if selected && p.selection.items.len() == 1 {
+                    let icons = !p.this_pc && p.view == View::Icons;
+                    let font = f.font(if icons { TextRole::Callout } else { TextRole::Body });
+                    let width = f.text.measure(name, &font).0.min(place.width());
+                    let left = if icons { place.center().x - width / 2.0 } else { place.left };
+                    let bottom = if icons { rect.bottom } else { place.bottom };
+                    chosen = Some((index, Rect { left, right: left + width, bottom, ..place }));
+                }
                 if p.this_pc
                     && shell::drive_root(&entry.path)
                     && index < 1000
@@ -2068,6 +2087,12 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 }
             }
         }
+        // Last, as it can be wider than the item it belongs to.
+        if let Some((field, place, item)) = editing {
+            let icons = !p.this_pc && p.view == View::Icons;
+            let room = if icons { content.inset(Insets::xy(px(4.0), 0.0)).intersect(item.inflate(px(90.0))) } else { Rect { left: place.left - px(10.0), right: place.right, ..item } };
+            edit = Some(rename_field(f, field, place, icons, room));
+        }
         list.height()
     });
     if let Some(rubber) = p.rubber {
@@ -2079,6 +2104,8 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         rows,
         list,
         size_tooltip,
+        edit,
+        name: chosen,
     }
 }
 

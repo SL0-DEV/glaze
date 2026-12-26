@@ -155,7 +155,7 @@ impl NewItem {
 }
 
 /// `New folder`, `New folder (2)`, ... : the first name `taken` does not know.
-fn unique_name(base: &str, extension: &str, taken: impl Fn(&str) -> bool) -> String {
+pub fn unique_name(base: &str, extension: &str, taken: impl Fn(&str) -> bool) -> String {
     let first = format!("{base}{extension}");
     if !taken(&first) {
         return first;

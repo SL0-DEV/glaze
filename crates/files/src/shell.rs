@@ -3,7 +3,7 @@
 use crate::{model::Entry, trash};
 use anyhow::{Context, Result, ensure};
 use glaze_ui::Image;
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 use windows::{
     Win32::{
         Foundation::*,
@@ -681,6 +681,8 @@ pub enum Operation {
     },
     /// Out of the Recycle Bin, back to where things were.
     Restore(trash::Which),
+    /// Taking back a move or a new name: where each item is now, and where it was.
+    Return(Vec<(String, String)>),
     Redo(Vec<trash::Original>),
     EmptyBin,
 }
@@ -695,7 +697,8 @@ impl Operation {
             Self::Restore(_) => "Put back where it was",
             Self::Redo(_) => "Moved to the Recycle Bin. Ctrl+Z puts it back",
             Self::EmptyBin => "The Recycle Bin is empty",
-            _ => "Operation complete",
+            Self::Archive { .. } => "Operation complete",
+            _ => "Done. Ctrl+Z takes it back",
         }
     }
 }
@@ -821,6 +824,15 @@ pub fn operate_with_dialog(
             }
             Operation::BatchRename(items)
         }
+        Operation::Return(items) => {
+            let now: HashSet<_> = items.iter().map(|(now, _)| now.to_lowercase()).collect();
+            for (_, was) in &items {
+                let free = now.contains(&was.to_lowercase()) || Path::new(was).symlink_metadata().is_err();
+                let name = Path::new(was).file_name().unwrap_or_default().to_string_lossy();
+                ensure!(free, "There is another “{name}” where it was. Nothing was taken back");
+            }
+            Operation::Return(items)
+        }
         Operation::MoveGroups(groups) => {
             ensure!(!groups.is_empty(), "Nothing to move");
             for (dest, paths) in &groups {
@@ -855,7 +867,7 @@ pub fn operate_with_dialog(
             destination,
             moving: false,
         } if paths.iter().any(|path| same_parent(path, destination))
-    );
+    ) || matches!(&operation, Operation::New { .. });
     // SAFETY: this STA owns each COM interface; shell items and terminated names remain live until operations finish.
     unsafe {
         let file: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -921,6 +933,20 @@ pub fn operate_with_dialog(
                     }
                 }
             }
+            Operation::Return(items) => {
+                for (now, was) in items {
+                    let was = Path::new(&was);
+                    let (folder, name) = was.parent().zip(was.file_name()).context("Original folder missing")?;
+                    let folder = folder.to_str().context("Original folder missing")?;
+                    let name = HSTRING::from(name);
+                    if same_parent(&now, folder) {
+                        file.RenameItem(&item(&now)?, &name, None)?;
+                    } else {
+                        std::fs::create_dir_all(folder)?;
+                        file.MoveItem(&item(&now)?, &item(folder)?, &name, None)?;
+                    }
+                }
+            }
             Operation::Archive { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => unreachable!(),
             Operation::New {
                 destination,
@@ -983,15 +1009,10 @@ pub fn validate_name(name: &str) -> Result<()> {
             | "COM\u{b9}" | "COM\u{b2}" | "COM\u{b3}" | "LPT\u{b9}" | "LPT\u{b2}" | "LPT\u{b3}"
             | "CONIN$" | "CONOUT$"
     );
-    ensure!(
-        !name.is_empty()
-            && name != "."
-            && name != ".."
-            && !reserved
-            && !name.ends_with(['.', ' '])
-            && !name.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c)),
-        "Choose a valid file name"
-    );
+    ensure!(!name.is_empty(), "A name is needed");
+    ensure!(!name.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c)), "A name can’t contain < > : \" / \\ | ? *");
+    ensure!(!reserved, "Windows keeps this name for itself");
+    ensure!(!name.ends_with(['.', ' ']), "A name can’t end in a dot or a space");
     Ok(())
 }
 

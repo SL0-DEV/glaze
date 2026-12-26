@@ -155,6 +155,8 @@ pub struct ColumnDrawOutput {
     pub viewport: Rect,
     pub rows: Vec<(usize, Rect)>,
     pub row_height: f32,
+    pub edit: Option<Rect>,
+    pub name: Option<(usize, Rect)>,
 }
 
 pub struct ColumnDrawInput<'a> {
@@ -170,6 +172,7 @@ pub struct ColumnDrawInput<'a> {
     pub indexed: bool,
     pub loading: bool,
     pub focus_visible: bool,
+    pub renaming: Option<crate::view::Renaming<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,7 +263,7 @@ pub fn draw(
                         f.fill(r, px(6.0), c.fill);
                     }
                     f.wash(id, r, px(6.0), true);
-                    draw_column_row(f, r, entry, p.sidebar, selected, false);
+                    draw_column_row(f, r, entry, p.sidebar, selected, false, true);
                     f.hit(
                         id,
                         r,
@@ -289,6 +292,7 @@ pub fn draw(
     let active_col = Rect::new(x, area.top, col_w, area.height());
     let viewport = active_col.inset(Insets::xy(px(6.0), px(6.0)));
     let mut rows = Vec::new();
+    let (mut edit, mut chosen) = (None, None);
     let count = p.shown.len();
     p.scroll.set_extent(count as f32 * row_h, viewport.height());
     if p.bring_focus
@@ -328,9 +332,10 @@ pub fn draw(
             }
             f.wash(id, r, px(6.0), true);
             if p.selection.focus == Some(idx) && p.focus_visible {
-                f.focus_ring(id, r, px(6.0));
+                f.focus_ring(id, r.inflate(-px(3.0)), px(4.0));
             }
-            draw_column_row(f, r, entry, p.sidebar, selected, true);
+            let renaming = p.renaming.as_ref().filter(|naming| naming.path == entry.path);
+            draw_column_row(f, r, entry, p.sidebar, selected, true, renaming.is_none());
             f.hit(
                 id,
                 r,
@@ -339,6 +344,15 @@ pub fn draw(
                 true,
                 Some(selected),
             );
+            let mut name = r.inset(Insets::xy(px(8.0), 0.0));
+            name.left += px(28.0);
+            if selected && p.selection.items.len() == 1 {
+                let width = f.text.measure(&entry.name, &f.font(TextRole::Headline)).0;
+                chosen = Some((idx, Rect { right: name.right.min(name.left + width), ..name }));
+            }
+            if let Some(naming) = renaming {
+                edit = Some(crate::view::rename_field(f, naming.field, name, false, r.inset(Insets::xy(px(3.0), 0.0))));
+            }
         }
         count as f32 * row_h
     });
@@ -385,7 +399,7 @@ pub fn draw(
                                 directory: child.directory,
                             });
                             f.wash(id, r, px(6.0), true);
-                            draw_column_row(f, r, child, p.sidebar, false, false);
+                            draw_column_row(f, r, child, p.sidebar, false, false, true);
                             f.hit(id, r, Role::ListBoxOption, &child.name, true, Some(false));
                         }
                         entries.len() as f32 * row_h
@@ -420,6 +434,8 @@ pub fn draw(
         viewport,
         rows,
         row_height: row_h,
+        edit,
+        name: chosen,
     }
 }
 
@@ -430,6 +446,7 @@ fn draw_column_row(
     sidebar: &[(String, String, Icon)],
     selected: bool,
     active_col: bool,
+    named: bool,
 ) {
     let s = f.s;
     let px = |v: f32| (v * s).round();
@@ -463,6 +480,9 @@ fn draw_column_row(
         f.icon(icon_r, Icon::File, 16.0, c.secondary);
     }
     let ink = if entry.hidden { c.secondary } else { c.label };
+    if !named {
+        return;
+    }
     f.text_in(
         label_r,
         &entry.name,

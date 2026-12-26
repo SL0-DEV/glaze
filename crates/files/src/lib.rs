@@ -24,6 +24,7 @@ mod tab_drag;
 mod tabs;
 mod transfer;
 mod trash;
+mod undo;
 mod view;
 mod words;
 

@@ -42,8 +42,6 @@ pub const ICONS: u32 = 41;
 pub const COLUMNS: u32 = 42;
 pub const REFRESH: u32 = 14;
 pub const MORE: u32 = 15;
-pub const SUBMIT: u32 = 16;
-pub const CANCEL: u32 = 17;
 pub const MINIMIZE: u32 = 18;
 pub const MAXIMIZE: u32 = 19;
 pub const CLOSE: u32 = 20;
@@ -96,7 +94,6 @@ pub enum Command {
     Rename,
     /// To the Recycle Bin, and from there for good.
     Delete,
-    /// The last deletion.
     Undo,
     Redo,
     Fullscreen,
@@ -143,16 +140,15 @@ pub enum Field {
     None,
     Address,
     Search,
+    /// The name of a file, where it stands in the list.
     Rename(String),
-    /// The name of a new folder, or of a new empty file.
-    New {
-        folder: bool,
-    },
 }
 
 pub enum Drag {
     Item {
         start: Point,
+        /// The name of a file that was chosen already.
+        again: bool,
     },
     Column {
         index: usize,
@@ -175,6 +171,8 @@ pub struct Geometry {
     pub address: Rect,
     pub search: Rect,
     pub edit: Rect,
+    /// Where the name of the one chosen item stands.
+    pub name: Option<(usize, Rect)>,
     pub columns: Vec<f32>,
     pub rows: Vec<(usize, Rect)>,
     pub crumbs: Vec<String>,
@@ -190,6 +188,8 @@ pub struct App {
     pub columns: crate::columns::ColumnTrail,
     /// What is to be selected in this folder once it is listed.
     asked: Vec<crate::listed::Asked>,
+    /// Which of those is to be given a name then: one just made, or the next after a Tab.
+    name_next: Option<String>,
     /// The focused item was chosen without the person looking at it: the next frame brings it
     /// into view, once it knows where the rows are.
     pub bring_focus: bool,
@@ -239,8 +239,16 @@ pub struct App {
     /// What the running operation says when it is done.
     operation_done: &'static str,
     /// What Ctrl+Z puts back, until the next operation.
-    undo: Option<trash::Which>,
-    redo: Vec<trash::Original>,
+    /// What takes back what was done here, the last at the end, and what does it again.
+    undo: Vec<Operation>,
+    redo: Vec<Operation>,
+    /// Which way the operation now running goes.
+    undoing: bool,
+    /// The name of a chosen file was clicked again: it is changed then, unless that becomes a
+    /// double click.
+    name_at: Option<Instant>,
+    /// Since when the window has the keys. The click that gave it them means nothing else.
+    active_since: Instant,
     pub entries: Arc<Vec<FileEntry>>,
     pub shown: Arc<Vec<FileEntry>>,
     pub history: History,
@@ -361,6 +369,7 @@ impl App {
             split: None,
             columns: Default::default(),
             asked: Vec::new(),
+            name_next: None,
             bring_focus: false,
             quick_look: false,
             preview_content: None,
@@ -405,8 +414,11 @@ impl App {
             next_transfer_id: 1,
             operation_dirs: Vec::new(),
             operation_done: "",
-            undo: None,
+            undo: Vec::new(),
             redo: Vec::new(),
+            undoing: false,
+            name_at: None,
+            active_since: Instant::now(),
             entries: Arc::default(),
             shown: Arc::default(),
             history: History::default(),
@@ -1117,9 +1129,8 @@ impl App {
     }
 
     pub fn place_preview_handler(&mut self) {
-        if self.geometry.preview.is_empty()
-            || matches!(self.field, Field::Rename(_) | Field::New { .. })
-        {
+        // A preview can hold on to the file.
+        if self.geometry.preview.is_empty() || matches!(self.field, Field::Rename(_)) {
             self.preview_handler = None;
             self.handler_attempted.clear();
             return;
@@ -1168,8 +1179,13 @@ impl App {
     /// Selects what was asked for. False when some of it isn't listed.
     fn show_asked(&mut self) -> bool {
         let mut left = std::mem::take(&mut self.asked);
+        let mut name = None;
         left.retain(|(path, add)| {
             let Some(index) = self.shown.iter().position(|e| e.path.eq_ignore_ascii_case(path)) else { return true };
+            if self.name_next.as_ref().is_some_and(|next| next.eq_ignore_ascii_case(path)) {
+                self.name_next = None;
+                name = Some(self.shown[index].path.clone());
+            }
             if *add {
                 self.selection.items.insert(index);
             } else {
@@ -1179,6 +1195,11 @@ impl App {
             false
         });
         self.asked = left;
+        if let Some(path) = name
+            && let Err(error) = self.focus(Field::Rename(path))
+        {
+            log::warn!("naming: {error:#}");
+        }
         self.asked.is_empty()
     }
 
@@ -1252,7 +1273,7 @@ impl App {
     }
 
     pub fn focus(&mut self, field: Field) -> Result<()> {
-        if field == Field::None && matches!(self.field, Field::Rename(_) | Field::New { .. }) {
+        if field == Field::None && matches!(self.field, Field::Rename(_)) {
             self.error = None;
         }
         self.address.blur();
@@ -1319,19 +1340,6 @@ impl App {
                 };
                 self.editor
                     .select_range(0..selected.encode_utf16().count() as u32);
-            }
-            Field::New { folder } => {
-                self.error = None;
-                self.editor.set_text(if *folder {
-                    "New folder"
-                } else {
-                    "New text file.txt"
-                })?;
-                self.surface.set_text_field(Some(self.editor.clone()));
-                self.editor.request_redraw();
-                self.editor.focus();
-                // A file keeps its ending while its name is typed over.
-                self.editor.select_range(0..if *folder { 10 } else { 13 });
             }
             Field::None => {}
         }
@@ -1417,10 +1425,12 @@ impl App {
             self.interaction.focus = self.selection.focus.map(|i| ITEM + i as u32);
         }
         self.menu.close();
-        if let Field::Rename(path) = &self.field
-            && !self.shown.iter().any(|entry| &entry.path == path)
-        {
-            self.focus(Field::None)?;
+        if let Field::Rename(path) = &self.field {
+            if self.shown.iter().any(|entry| &entry.path == path) {
+                self.bring_focus = true;
+            } else {
+                self.focus(Field::None)?;
+            }
         }
         Ok(())
     }
@@ -1654,14 +1664,7 @@ impl App {
             }
             Command::Delete => self.delete_selection(false)?,
             Command::Fullscreen => self.surface.toggle_fullscreen(),
-            Command::Redo if !self.redo.is_empty() => {
-                self.operation(Operation::Redo(self.redo.clone()))?;
-            }
-            Command::Redo => self.status = "Nothing to redo".into(),
-            Command::Undo => match self.undo.clone() {
-                Some(which) => self.operation(Operation::Restore(which))?,
-                None => self.status = "Nothing to undo. Ctrl+Z takes back a deletion".into(),
-            },
+            Command::Undo | Command::Redo => self.take_back(matches!(command, Command::Undo))?,
             Command::Restore => {
                 if self.in_bin() && !self.selection.items.is_empty() {
                     let paths = self.selected_paths();
@@ -1681,6 +1684,7 @@ impl App {
                     && let Some(path) = self.selected_paths().first()
                 {
                     self.focus(Field::Rename(path.clone()))?;
+                    self.bring_focus = true;
                 }
             }
             Command::NewFolder | Command::NewFile => {
@@ -1688,10 +1692,20 @@ impl App {
                     self.status = "An operation is already running".into();
                     return Ok(());
                 }
-                if self.location.as_ref().is_some_and(|l| l.filesystem) {
-                    self.focus(Field::New {
-                        folder: matches!(command, Command::NewFolder),
-                    })?;
+                // Made at once under a name nobody has, which is typed over where it stands.
+                if let Some(place) = self.location.as_ref().filter(|l| l.filesystem).map(|l| l.path.clone()) {
+                    let folder = matches!(command, Command::NewFolder);
+                    let (base, ending) = if folder { ("New folder", "") } else { ("New text file", ".txt") };
+                    let place = Path::new(&place);
+                    let taken = |name: &str| {
+                        let path = place.join(name);
+                        self.entries.iter().any(|e| Path::new(&e.path).as_os_str().eq_ignore_ascii_case(&path))
+                    };
+                    let name = glaze_desktop::desktop_view::unique_name(base, ending, taken);
+                    let path = place.join(&name).to_string_lossy().into_owned();
+                    self.operation(Operation::New { destination: place.to_string_lossy().into_owned(), name, folder })?;
+                    self.asked.push((path.clone(), false));
+                    self.name_next = Some(path);
                 }
             }
             Command::HiddenItems => {
@@ -1888,6 +1902,12 @@ impl App {
                     push_parent(path);
                 }
             }
+            Operation::Return(items) => {
+                for (now, was) in items {
+                    push_parent(now);
+                    push_parent(was);
+                }
+            }
             Operation::MoveGroups(groups) => {
                 for (_, paths) in groups {
                     for path in paths {
@@ -1920,20 +1940,7 @@ impl App {
         };
         if !self.busy {
             self.redo.clear();
-            self.undo = match &operation {
-                Operation::Redo(items) => Some(trash::Which::Undo {
-                    paths: items.iter().map(|item| item.path.clone()).collect(),
-                    since: trash::now(),
-                }),
-                Operation::Delete {
-                    paths,
-                    permanent: false,
-                } if !paths.iter().any(|path| trash::holds(path)) => Some(trash::Which::Undo {
-                    paths: paths.clone(),
-                    since: trash::now(),
-                }),
-                _ => None,
-            };
+            self.undoing = false;
         }
         // Copy and move operations stack independently with live progress cards.
         if let Operation::Copy {
@@ -2043,11 +2050,80 @@ impl App {
             self.refresh_other_pane();
         }
         match result {
-            Ok(()) if !self.redo.is_empty() => self.status = "Put back. Ctrl+Y moves it to the Recycle Bin again".into(),
             Ok(()) => self.status = self.operation_done.into(),
             Err(error) => {
+                self.asked.clear();
+                self.name_next = None;
                 glaze_desktop::health::shown(&error);
                 self.status = error;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes back the last thing done here, or does again what was taken back.
+    fn take_back(&mut self, undo: bool) -> Result<()> {
+        if self.busy {
+            self.status = "An operation is already running".into();
+            return Ok(());
+        }
+        let Some(operation) = (if undo { &mut self.undo } else { &mut self.redo }).pop() else {
+            self.status = if undo { "Nothing to undo" } else { "Nothing to redo" }.into();
+            return Ok(());
+        };
+        self.asked.clear();
+        if let (Operation::Return(items), Some(here)) = (&operation, &self.location) {
+            let back = items.iter().map(|(_, was)| was).filter(|was| shell::same_parent(was, &here.path));
+            self.asked.extend(back.enumerate().map(|(i, was)| (was.clone(), i > 0)));
+        }
+        let redo = std::mem::take(&mut self.redo);
+        self.operation(operation)?;
+        self.redo = redo;
+        self.undoing = undo;
+        self.operation_done = if undo { "Taken back. Ctrl+Y does it again" } else { "Done again. Ctrl+Z takes it back" };
+        Ok(())
+    }
+
+    /// Remembers what takes back what was just done.
+    fn done(&mut self, back: Option<Operation>, undoing: bool) {
+        let steps = if undoing { &mut self.redo } else { &mut self.undo };
+        steps.extend(back);
+        if steps.len() > 50 {
+            steps.remove(0);
+        }
+    }
+
+    /// The name was left for something else: it is kept if it can be one.
+    fn leave_name(&mut self) -> Result<()> {
+        if !matches!(self.field, Field::Rename(_)) {
+            return Ok(());
+        }
+        let fits = self.editor.text().is_ok_and(|name| shell::validate_name(&name).is_ok());
+        if !fits || self.busy {
+            return self.focus(Field::None);
+        }
+        self.submit()?;
+        // What is pressed next is what gets selected.
+        self.asked.clear();
+        Ok(())
+    }
+
+    /// Tab: keeps this name and goes on to the one after it, or the one before.
+    fn name_next(&mut self, back: bool) -> Result<()> {
+        let Field::Rename(path) = &self.field else { return Ok(()) };
+        let at = self.shown.iter().position(|entry| &entry.path == path);
+        let next = at.and_then(|at| if back { at.checked_sub(1) } else { Some(at + 1) });
+        let next = next.and_then(|at| self.shown.get(at)).map(|entry| entry.path.clone());
+        self.submit()?;
+        if self.field != Field::None {
+            return Ok(());
+        }
+        if let Some(path) = next {
+            self.asked.clear();
+            self.asked.push((path.clone(), false));
+            self.name_next = Some(path);
+            if !self.busy {
+                self.show_asked();
             }
         }
         Ok(())
@@ -2083,31 +2159,22 @@ impl App {
                     return Ok(());
                 }
                 let name = self.editor.text()?;
-                shell::validate_name(&name)?;
+                if name.trim().is_empty() {
+                    return self.focus(Field::None);
+                }
+                if let Err(error) = shell::validate_name(&name) {
+                    self.error = Some(error.to_string());
+                    return Ok(());
+                }
                 let unchanged = Path::new(&path)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|current| current == name);
                 self.focus(Field::None)?;
                 if !unchanged {
+                    let renamed = Path::new(&path).with_file_name(&name).to_string_lossy().into_owned();
                     self.operation(Operation::Rename { path, name })?;
-                }
-            }
-            Field::New { folder } => {
-                if self.busy {
-                    self.status = "An operation is already running".into();
-                    return Ok(());
-                }
-                if let Some(location) = &self.location {
-                    let destination = location.path.clone();
-                    let name = self.editor.text()?;
-                    shell::validate_name(&name)?;
-                    self.focus(Field::None)?;
-                    self.operation(Operation::New {
-                        destination,
-                        name,
-                        folder,
-                    })?;
+                    self.asked.push((renamed, false));
                 }
             }
             Field::None => self.open_selection()?,
@@ -2218,7 +2285,7 @@ impl App {
                     if selection > 1 {
                         "Batch rename…"
                     } else {
-                        "Rename…"
+                        "Rename"
                     },
                     Command::Rename,
                     Icon::Edit.glyph(),
@@ -2249,8 +2316,8 @@ impl App {
             }
         } else {
             items.extend([
-                action("New folder…", Command::NewFolder, '\u{E8F4}', writable),
-                action("New text file…", Command::NewFile, '\u{E8A5}', writable),
+                action("New folder", Command::NewFolder, '\u{E8F4}', writable),
+                action("New text file", Command::NewFile, '\u{E8A5}', writable),
                 action(
                     match self.pasting() {
                         Some(Clip::Text) => "Paste as a text file",
@@ -2642,8 +2709,6 @@ impl App {
                     self.context(ui, at)?;
                 }
             }
-            SUBMIT => self.submit()?,
-            CANCEL => self.focus(Field::None)?,
             MINIMIZE => self.surface.minimize(),
             MAXIMIZE => self.surface.toggle_maximize(),
             CLOSE => self.request_close(),
@@ -2706,6 +2771,7 @@ impl App {
     }
 
     pub fn key(&mut self, ui: &mut Ui, key: u16, modifiers: native::Modifiers) -> Result<()> {
+        self.name_at = None;
         if key == 0x7a && !modifiers.control && !modifiers.alt && !modifiers.shift {
             return self.command(Command::Fullscreen);
         }
@@ -2749,11 +2815,11 @@ impl App {
             }
             return Ok(());
         }
-        // Keep Rename/NewFolder modal focused until cancelled or submitted.
-        if matches!(self.field, Field::Rename(_) | Field::New { .. }) {
+        if matches!(self.field, Field::Rename(_)) {
             match key {
                 0x1b => self.focus(Field::None)?,
                 0x0d => self.submit()?,
+                0x09 => self.name_next(modifiers.shift)?,
                 _ => {}
             }
             return Ok(());
@@ -2999,6 +3065,9 @@ impl App {
         if id != self.surface.id() {
             return Ok(false);
         }
+        if matches!(event, Event::Press(..) | Event::DoubleClick(..) | Event::Wheel(..)) {
+            self.name_at = None;
+        }
         let hit = |app: &Self, at: Point| {
             app.surface
                 .shown()
@@ -3013,6 +3082,7 @@ impl App {
             Event::Close => self.request_close(),
             Event::VisibilityChanged => return Ok(true),
             Event::Activated => {
+                self.active_since = Instant::now();
                 // Other programs delete too, and nothing watches the Recycle Bin.
                 if self.in_bin() && !self.loading && !self.busy {
                     self.refresh()?;
@@ -3047,6 +3117,10 @@ impl App {
                     if text != self.query_text {
                         self.run_search();
                     }
+                } else if matches!(self.field, Field::Rename(_)) {
+                    let name = self.editor.text()?;
+                    let wrong = shell::validate_name(&name).err().filter(|_| !name.is_empty());
+                    self.error = wrong.map(|e| e.to_string());
                 }
             }
             Event::Invoke(id) if self.picker.is_some() => {
@@ -3097,6 +3171,7 @@ impl App {
                 }
             }
             Event::Wheel(pointer, delta) => {
+                self.leave_name()?;
                 if let Some(pal) = &mut self.palette {
                     pal.scroll
                         .wheel(delta, self.surface.scale(), Instant::now());
@@ -3146,11 +3221,14 @@ impl App {
                 let target = hit(self, pointer.at);
                 self.interaction.pressed = target;
                 self.interaction.focus_visible = false;
+                if target != Some(EDIT_FIELD) {
+                    self.leave_name()?;
+                }
                 if self.picker.as_ref().is_some_and(|p| p.replace.is_some())
                     || self.palette.is_some()
                     || self.batch_rename.is_some()
                     || self.quick_look
-                    || matches!(self.field, Field::Rename(_) | Field::New { .. })
+                    || matches!(self.field, Field::Rename(_))
                 {
                     if self.palette.is_some() && target.is_none() {
                         self.close_palette()?;
@@ -3192,7 +3270,7 @@ impl App {
                     } else {
                         self.selection.focus = Some(index);
                     }
-                    self.drag = Some(Drag::Item { start: pointer.at });
+                    self.drag = Some(Drag::Item { start: pointer.at, again: false });
                 } else if self
                     .split
                     .as_ref()
@@ -3204,6 +3282,12 @@ impl App {
                 } else if let Some(id) = target.filter(|id| *id >= ITEM) {
                     self.focus(Field::None)?;
                     let index = (id - ITEM) as usize;
+                    let again = self.picker.is_none()
+                        && !control()
+                        && !shift()
+                        && self.geometry.name.is_some_and(|(i, name)| i == index && name.contains(pointer.at))
+                        && self.selection.items.iter().eq([&index])
+                        && self.active_since.elapsed() > Duration::from_millis(500);
                     if !self.selection.items.contains(&index) || control() || shift() {
                         self.selection.choose(
                             index,
@@ -3213,7 +3297,7 @@ impl App {
                     } else {
                         self.selection.focus = Some(index);
                     }
-                    self.drag = Some(Drag::Item { start: pointer.at });
+                    self.drag = Some(Drag::Item { start: pointer.at, again });
                 } else if self.geometry.viewport.contains(pointer.at)
                     && !self.storage.active()
                     && target.is_none()
@@ -3244,7 +3328,6 @@ impl App {
                 } else if target != Some(SEARCH)
                     && target != Some(ADDRESS)
                     && target != Some(NAME)
-                    && !matches!(self.field, Field::Rename(_) | Field::New { .. })
                 {
                     self.focus(Field::None)?;
                 }
@@ -3270,7 +3353,7 @@ impl App {
                         *now = pointer.at;
                         self.box_select();
                     }
-                    Some(Drag::Item { start })
+                    Some(Drag::Item { start, .. })
                         if (pointer.at.x - start.x).abs() + (pointer.at.y - start.y).abs()
                             > 6.0 * self.surface.scale() =>
                     {
@@ -3319,6 +3402,11 @@ impl App {
                         self.selection.clear();
                     } else if let Some(id) = target.filter(|id| *id >= ITEM) {
                         self.selection.choose((id - ITEM) as usize, false, false);
+                        if matches!(drag, Some(Drag::Item { again: true, .. })) {
+                            // SAFETY: reads a setting.
+                            let double = unsafe { GetDoubleClickTime() };
+                            self.name_at = Some(Instant::now() + Duration::from_millis(double.into()));
+                        }
                     }
                 } else if drag.is_none()
                     && target == self.interaction.pressed
@@ -3329,14 +3417,16 @@ impl App {
                 self.interaction.pressed = None;
             }
             Event::Release(pointer, Button::Right) => {
-                if self.palette.is_some()
-                    || self.batch_rename.is_some()
-                    || self.quick_look
-                    || matches!(self.field, Field::Rename(_) | Field::New { .. })
-                {
+                if self.palette.is_some() || self.batch_rename.is_some() || self.quick_look {
                     return Ok(false);
                 }
                 let target = hit(self, pointer.at);
+                if matches!(self.field, Field::Rename(_)) {
+                    if target == Some(EDIT_FIELD) {
+                        return Ok(false);
+                    }
+                    self.leave_name()?;
+                }
                 if self.storage.active() && self.geometry.viewport.contains(pointer.at) {
                     if let Some(id) = target {
                         self.storage_point(id, false)?;
@@ -3484,10 +3574,10 @@ impl App {
         let address_text = (field == Field::Address)
             .then(|| self.address.text().ok())
             .flatten();
-        let editor_text = matches!(field, Field::Rename(_) | Field::New { .. })
+        let editor_text = matches!(field, Field::Rename(_))
             .then(|| self.editor.text().ok())
             .flatten();
-        let previous_error = matches!(field, Field::Rename(_) | Field::New { .. })
+        let previous_error = matches!(field, Field::Rename(_))
             .then(|| self.error.clone())
             .flatten();
         self.focus(Field::None)?;
@@ -3744,8 +3834,9 @@ impl App {
                                 self.asked.extend(want.map(|path| (path, false)));
                                 self.show_asked();
                             }
-                            if complete {
+                            if complete && !self.busy {
                                 self.asked.clear();
+                                self.name_next = None;
                             }
                             self.sync_columns();
                         } else {
@@ -3772,6 +3863,9 @@ impl App {
                     changed = true;
                     if self.shown != entries {
                         self.replace_shown(entries.clone())?;
+                    }
+                    if !self.asked.is_empty() && !self.busy {
+                        self.show_asked();
                     }
                     self.indexed = indexed;
                     if self.query_text.is_empty() {
@@ -3816,8 +3910,10 @@ impl App {
                         changed = true;
                     }
                 }
-                Reply::TransferDone(id, result) => {
+                Reply::TransferDone(id, result, back) => {
                     changed = true;
+                    let undoable = back.is_some();
+                    self.done(back, false);
                     if let Some(pos) = self.transfers.iter().position(|c| c.id == id) {
                         let card = self.transfers.remove(pos);
                         for dir in card.dirs {
@@ -3836,6 +3932,7 @@ impl App {
                         self.refresh_other_pane();
                     }
                     match result {
+                        Ok(()) if undoable => self.status = "Done. Ctrl+Z takes it back".into(),
                         Ok(()) => self.status = "Operation complete".into(),
                         Err(error) => {
                             glaze_desktop::health::shown(&error);
@@ -3848,9 +3945,9 @@ impl App {
                     self.rebuild_sidebar();
                     changed = true;
                 }
-                Reply::Operation(result) => {
+                Reply::Operation(result, back) => {
                     changed = true;
-                    let result = result.map(|items| self.redo = items);
+                    self.done(back, self.undoing);
                     self.complete_operation(result)?;
                 }
                 Reply::Paste(operation) => {
@@ -4095,6 +4192,15 @@ impl App {
     }
 
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
+        if self.name_at.is_some_and(|at| at <= Instant::now()) {
+            self.name_at = None;
+            // SAFETY: asks which window has the keys.
+            let ours = unsafe { GetForegroundWindow() } == self.surface.hwnd();
+            if ours && let Err(error) = self.command(Command::Rename) {
+                self.fail(format!("{error:#}"));
+            }
+            return (ours, Some(Duration::ZERO));
+        }
         let boxed = self.box_scroll(Instant::now());
         let a = self.scroll.tick(Instant::now());
         if a.0 {
@@ -4131,6 +4237,7 @@ impl App {
             .chain(e.1)
             .chain(f_tick.1)
             .chain(g_tick.1)
+            .chain(self.name_at)
             .min();
         let next = next
             .map(|at| at.saturating_duration_since(Instant::now()))
@@ -4226,21 +4333,34 @@ pub(super) mod tests {
         wait(&mut app, |app| !app.loading);
         assert_eq!(names(&app), "abc");
 
-        // The box covers the list; its buttons are pressed, not the rows beneath them.
+        // It is made at once, and its name is typed over where it stands.
         app.command(Command::NewFolder)?;
+        let made = root.join("New folder");
+        let naming = |app: &App, path: &Path| matches!(&app.field, Field::Rename(at) if Path::new(at) == path);
+        wait(&mut app, |app| naming(app, &made));
+        assert!(made.is_dir());
         crate::view::draw(&mut app, &mut ui)?;
-        let hits = app.surface.shown().hits.clone();
-        let create = hits.iter().find(|hit| hit.id == SUBMIT).unwrap().rect;
-        assert!(app.geometry.viewport.contains(create.center()));
-        let pointer = Pointer {
-            at: create.center(),
-            screen: (0, 0),
-        };
+        assert!(!app.geometry.edit.is_empty() && app.geometry.viewport.contains(app.geometry.edit.center()));
         let id = app.surface.id();
-        app.event(&mut ui, id, Event::Press(pointer, Button::Left))?;
-        app.event(&mut ui, id, Event::Release(pointer, Button::Left))?;
-        wait(&mut app, |app| !app.busy && !app.loading);
-        assert!(root.join("New folder").is_dir(), "{}", app.status);
+        app.editor.set_text("Tri?p")?;
+        app.event(&mut ui, id, Event::TextChanged)?;
+        app.event(&mut ui, id, Event::TextSubmit)?;
+        assert!(app.error.is_some() && naming(&app, &made));
+        app.editor.set_text("Trip")?;
+        app.event(&mut ui, id, Event::TextSubmit)?;
+        let chosen = |app: &App, name: &str| app.selected_paths() == [root.join(name).to_string_lossy()];
+        wait(&mut app, |app| !app.busy && chosen(app, "Trip"));
+        assert!(root.join("Trip").is_dir() && !made.exists(), "{}", app.status);
+
+        // Tab keeps a name and goes on to the next one; Esc leaves it as it was.
+        app.command(Command::Rename)?;
+        app.editor.set_text("Trips")?;
+        app.key(&mut ui, 0x09, Default::default())?;
+        wait(&mut app, |app| naming(app, &root.join("a.txt")) && !app.busy);
+        assert!(root.join("Trips").is_dir());
+        app.editor.set_text("z.txt")?;
+        app.key(&mut ui, 0x1b, Default::default())?;
+        assert!(app.field == Field::None && root.join("a.txt").exists());
 
         app.command(Command::SortBy(Column::Modified))?;
         app.command(Command::SortBy(Column::Modified))?;
@@ -5807,8 +5927,8 @@ pub(super) mod tests {
         assert_eq!(app.selection.focus, Some(0));
         assert!(app.refreshing);
 
-        app.focus(Field::New { folder: true }).unwrap();
-        app.error = Some("Choose a valid file name".into());
+        app.focus(Field::Rename(app.shown[0].path.clone())).unwrap();
+        app.error = Some("A name is needed".into());
         app.focus(Field::None).unwrap();
         assert!(app.error.is_none());
 

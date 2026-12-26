@@ -736,12 +736,12 @@ impl App {
                 });
             };
         cmd(
-            "New folder…",
+            "New folder",
             Some("Ctrl+Shift+N"),
             Icon::Add,
             Command::NewFolder,
         );
-        cmd("New text file…", None, Icon::File, Command::NewFile);
+        cmd("New text file", None, Icon::File, Command::NewFile);
         cmd("Full screen", Some("F11"), Icon::Window, Command::Fullscreen);
         cmd("New tab", Some("Ctrl+T"), Icon::Add, Command::OpenTab);
         cmd(
@@ -903,7 +903,7 @@ impl App {
             Command::CopyPath,
         );
         cmd("Keep on the shelf", None, Icon::Layers, Command::Shelve);
-        cmd("Rename…", Some("F2"), Icon::Edit, Command::Rename);
+        cmd("Rename", Some("F2"), Icon::Edit, Command::Rename);
         cmd(
             "Move to Recycle Bin",
             Some("Delete"),
@@ -911,12 +911,12 @@ impl App {
             Command::Delete,
         );
         cmd(
-            "Undo the last deletion",
+            "Undo",
             Some("Ctrl+Z"),
             Icon::Undo,
             Command::Undo,
         );
-        cmd("Redo deletion", Some("Ctrl+Y"), Icon::Redo, Command::Redo);
+        cmd("Redo", Some("Ctrl+Y"), Icon::Redo, Command::Redo);
         if self.in_bin() {
             cmd("Restore", None, Icon::Undo, Command::Restore);
             cmd("Restore all items", None, Icon::Undo, Command::RestoreAll);

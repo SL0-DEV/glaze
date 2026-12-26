@@ -392,7 +392,7 @@ impl App {
         if self.tabs[0].path.is_empty() && key != 0x1b {
             return Ok(true);
         }
-        if self.quick_look || matches!(self.field, Field::New { .. }) {
+        if self.quick_look || matches!(self.field, Field::Rename(_)) {
             return Ok(false);
         }
         if self.picker.as_ref().is_some_and(|p| p.replace.is_some()) {

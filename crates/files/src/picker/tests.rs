@@ -162,7 +162,7 @@ fn render_picker() -> Result<()> {
                 .name
                 .set_style(&style, app.theme.color.label);
             app.focus(match state {
-                "new" => Field::New { folder: true },
+                "new" => Field::Rename(app.shown.iter().find(|e| e.directory).unwrap().path.clone()),
                 "save" => Field::Name,
                 _ => Field::None,
             })?;
@@ -172,7 +172,7 @@ fn render_picker() -> Result<()> {
                 let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12., false, 1.);
                 assert!(list.hits.iter().any(|h| h.id
                     == match state {
-                        "new" => SUBMIT,
+                        "new" => crate::app::EDIT_FIELD,
                         "replace" => REPLACE,
                         _ => ACCEPT,
                     }));

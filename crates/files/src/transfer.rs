@@ -286,7 +286,9 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        if self.dragged.borrow().is_some() && self.enabled.load(Ordering::Relaxed) {
+        // Also where nothing can be dropped yet: this is what takes in a folder that opens itself
+        // under one of our own drags.
+        if self.dragged.borrow().is_some() {
             let accepts = self.effect(keys, point) != DROPEFFECT_NONE;
             crate::native::geometry_changed(crate::native::GeometryChange::DragOver(
                 point.x, point.y, accepts,

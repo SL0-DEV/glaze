@@ -37,7 +37,7 @@ struct Context {
     two: Option<IContextMenu2>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Modifiers {
     pub control: bool,
     pub shift: bool,
