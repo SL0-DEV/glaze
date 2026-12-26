@@ -80,7 +80,7 @@ use glaze_ui::{
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT,
+    GetKeyState, ReleaseCapture, SetCapture, VK_APPS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT,
     VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowRect};
@@ -366,6 +366,10 @@ pub trait Panel {
     }
     fn submit(&mut self, _cx: &mut Cx) -> Effect {
         Effect::None
+    }
+    /// What Enter means while nothing has the keyboard's focus: the first thing typing found.
+    fn first(&self) -> Option<HitId> {
+        None
     }
     /// The selected result whose actions Ctrl+Enter should open.
     fn action_target(&self) -> Option<HitId> {
@@ -1408,6 +1412,7 @@ impl Flyouts {
             winkey::Target::Emoji => (Kind::Launcher, launcher::command("emoji")),
             winkey::Target::Notifications => (Kind::Notifications, None),
             winkey::Target::Quick => (Kind::Quick, None),
+            winkey::Target::Tray => (Kind::TrayOverflow, None),
             winkey::Target::Files => return open_files(),
             winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
             winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
@@ -2243,19 +2248,7 @@ impl Flyouts {
                     .filter(|h| h.enabled)
                     .map(|h| h.id);
                 if let Some(id) = hit {
-                    self.target(id);
-                    if let Some(open) = &mut self.open
-                        && open.kind == Kind::TrayOverflow
-                    {
-                        open.dismiss.set_paused(true);
-                        open.held = None;
-                        open.held = Some(menu_hold::Hold::new(
-                            self.surface.hwnd(),
-                            open.panel.context_owner(id),
-                            open.return_to,
-                        ));
-                    }
-                    self.with_panel(ui, bars, |panel, cx| panel.context(id, cx));
+                    self.context(ui, bars, id);
                 }
             }
             Event::Release(p, Button::Middle) | Event::DoubleClick(p, Button::Left) => {
@@ -2454,13 +2447,37 @@ impl Flyouts {
                 }
             }
             k if k == VK_RETURN.0 || k == VK_SPACE.0 => {
-                if let Some((id, _)) = focused {
+                let first = || (k == VK_RETURN.0).then(|| open.panel.first()).flatten();
+                if let Some(id) = focused.map(|f| f.0).or_else(first) {
                     self.target(id);
                     self.activate(ui, bars, id);
                 }
             }
+            k if k == VK_APPS.0 => {
+                if let Some(id) = focused.map(|f| f.0).or_else(|| open.panel.first()) {
+                    self.context(ui, bars, id);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// A right click on `id`, or the keyboard's menu key. A tray icon's menu is its program's: the
+    /// panel stays open behind it.
+    fn context(&mut self, ui: &mut Ui, bars: &mut Bars, id: HitId) {
+        self.target(id);
+        if let Some(open) = &mut self.open
+            && open.kind == Kind::TrayOverflow
+        {
+            open.dismiss.set_paused(true);
+            open.held = None;
+            open.held = Some(menu_hold::Hold::new(
+                self.surface.hwnd(),
+                open.panel.context_owner(id),
+                open.return_to,
+            ));
+        }
+        self.with_panel(ui, bars, |panel, cx| panel.context(id, cx));
     }
 
     fn slider_current(&self, id: HitId) -> Option<f32> {

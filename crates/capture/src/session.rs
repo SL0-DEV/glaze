@@ -1,6 +1,7 @@
 //! One capture from start to finish: freeze, pick, keep, and the card that says so.
 use crate::{
     card::{self, Act, Card, Countdown},
+    live::Piece,
     picker::{Choice, Picker, Session},
     pin::{Action, Floating},
     record::{self, Pill, Target},
@@ -27,13 +28,29 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     Graphics::Dwm::DwmFlush,
     UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots},
 };
 
 /// How often the stop control looks at what is heard.
 const METER: Duration = Duration::from_millis(80);
+
+/// What `area` of `display` shows of a window: the `clicked` one, or the front one in the middle.
+fn piece(display: &Display, area: glaze_app::glaze_ui::Rect, clicked: Option<isize>) -> Option<Piece> {
+    let window = match clicked {
+        Some(window) => window,
+        None if area == display.whole() => return None,
+        None => display.windows.iter().find(|(r, _)| r.contains(area.center()))?.1,
+    };
+    let (x, y) = display.at;
+    Piece::of(window, RECT {
+        left: x + area.left as i32,
+        top: y + area.top as i32,
+        right: x + area.right as i32,
+        bottom: y + area.bottom as i32,
+    })
+}
 
 /// What a worker made of a capture.
 pub struct Kept {
@@ -54,6 +71,8 @@ enum Stage {
 struct Shot {
     card: Overlay<Card>,
     image: Arc<Image>,
+    /// What of which window it is of.
+    piece: Option<Piece>,
     taken: usize,
     base: Place,
     busy: usize,
@@ -80,6 +99,9 @@ struct Capture {
     text: bool,
     record: bool,
     scroll: bool,
+    live: bool,
+    /// What of which window was just chosen.
+    piece: Option<Piece>,
     color: bool,
     /// The window that asked for a color (`--answer`): it gets it, instead of the clipboard.
     answer: Option<isize>,
@@ -122,6 +144,8 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         text: false,
         record: false,
         scroll: false,
+        live: false,
+        piece: None,
         color: false,
         answer: None,
         pins: vec![],
@@ -144,7 +168,8 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         }
         while let Some(args) = instance.next_args() {
             // Pressed again over the frozen screen: it is frozen already.
-            if args.first().is_some_and(|arg| arg == "--pin") && !matches!(capture.stage, Stage::Over) {
+            let floats = args.len() == 2 && (args[0] == "--pin" || args[0] == "--live");
+            if floats && !matches!(capture.stage, Stage::Over) {
                 continue;
             }
             if let Stage::Recording(pill, ..) = &mut capture.stage {
@@ -189,6 +214,12 @@ impl Capture {
             });
             return Ok(());
         }
+        if let [flag, window] = args
+            && flag == "--live"
+        {
+            let window = window.to_str().and_then(|w| w.parse().ok()).context("--live takes a window")?;
+            return self.float(Some(Piece { window, area: None }));
+        }
         // A card still showing isn't part of the next picture.
         for pin in &self.pins {
             pin.visible(false);
@@ -199,8 +230,9 @@ impl Capture {
         self.clear();
         let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.get(i + 1));
         self.scroll = after("--scroll").is_some();
-        self.record = !self.scroll && after("--record").is_some();
-        self.text = !self.scroll && after("--text").is_some();
+        self.live = !self.scroll && after("--live").is_some();
+        self.record = !self.scroll && !self.live && after("--record").is_some();
+        self.text = !self.scroll && !self.live && after("--text").is_some();
         self.color = after("--color").is_some();
         self.answer = after("--answer").and_then(|window| window?.to_str()?.parse().ok());
         if let Some(seconds) = after("--delay") {
@@ -297,6 +329,7 @@ impl Capture {
         let session = Session {
             record: self.record,
             scroll: self.scroll,
+            live: self.live,
             repeat: self.last.is_some(),
             text: self.text,
             color: self.color,
@@ -304,7 +337,7 @@ impl Capture {
             with_pointer: self.with_pointer,
             displays: displays.len(),
             recording: self.config.recording,
-            markup: self.config.markup && !(self.record || self.scroll || self.text || self.color),
+            markup: self.config.markup && !(self.record || self.scroll || self.live || self.text || self.color),
             ..Default::default()
         };
         let session = Rc::new(RefCell::new(session));
@@ -517,10 +550,11 @@ impl Capture {
                 self.text = session.borrow().text;
                 self.record = session.borrow().record;
                 self.scroll = session.borrow().scroll;
+                self.live = session.borrow().live;
                 let recording = session.borrow().recording;
                 let marks = std::mem::take(&mut session.borrow_mut().marks);
                 // Taking text or a video once says nothing about the next capture.
-                let markup = match self.record || self.scroll || self.text || self.color {
+                let markup = match self.record || self.scroll || self.live || self.text || self.color {
                     true => self.config.markup,
                     false => session.borrow().markup,
                 };
@@ -545,6 +579,16 @@ impl Capture {
                     return self.step();
                 }
                 let displays = std::mem::take(displays);
+                self.piece = match choice {
+                    Choice::Area(index, area) => piece(&displays[index], area, session.borrow().window),
+                    _ => None,
+                };
+                if self.live && matches!(choice, Choice::Area(..)) {
+                    self.stage = Stage::Over;
+                    let piece = self.piece.take();
+                    self.float(piece)?;
+                    return self.step();
+                }
                 match choice {
                     Choice::Repeat => {
                         if !self.repeat(&displays)? {
@@ -560,37 +604,12 @@ impl Capture {
                         let colour = crate::picker::colour_text(pixel, rgb);
 
                         self.stage = Stage::Over;
-                        let at = screen::pointer();
-                        let screen = screen_at(at.0, at.1);
-                        let scale = screen.dpi as f32 / 96.;
-                        let size = ((card::SIZE.0 * scale) as u32, (card::SIZE.1 * scale) as u32);
-                        let base = Place {
-                            at: (screen.work.2 - size.0 as i32, screen.work.3 - size.1 as i32),
-                            size,
-                            scale,
-                        };
-                        let mut note = Card::new(None);
-                        note.say(colour.clone());
-                        note.show();
-                        let card = Overlay::new("Color", false, note, base)?;
-                        self.taken += 1;
-                        let (id, owner) = (self.taken, card.hwnd().0 as isize);
+                        let (id, owner) = self.note(colour.clone(), pixel, 1)?;
                         self.handle.spawn("copy-colour", move |h| {
                             h.send(Reply::Action(
                                 id,
                                 picture::copy_text(HWND(owner as _), &colour).map(|_| Some(format!("Copied {colour}"))),
                             ))
-                        });
-                        self.cards.push(Shot {
-                            card,
-                            image: Arc::new(Image {
-                                width: 1,
-                                height: 1,
-                                pixels: pixel.to_vec(),
-                            }),
-                            base,
-                            taken: self.taken,
-                            busy: 1,
                         });
                     }
                     Choice::Cancel => {
@@ -655,6 +674,44 @@ impl Capture {
         }
     }
 
+    /// A card that only says something, about a point of the screen (`pixel`) or nothing. Which it
+    /// is, and its window.
+    fn note(&mut self, line: String, pixel: [u8; 4], busy: usize) -> Result<(usize, isize)> {
+        let at = screen::pointer();
+        let screen = screen_at(at.0, at.1);
+        let scale = screen.dpi as f32 / 96.;
+        let size = ((card::SIZE.0 * scale) as u32, (card::SIZE.1 * scale) as u32);
+        let base = Place { at: (screen.work.2 - size.0 as i32, screen.work.3 - size.1 as i32), size, scale };
+        let mut note = Card::new(None);
+        note.say(line);
+        note.show();
+        let card = Overlay::new("Capture", false, note, base)?;
+        self.taken += 1;
+        let made = (self.taken, card.hwnd().0 as isize);
+        self.cards.push(Shot {
+            card,
+            image: Arc::new(Image { width: 1, height: 1, pixels: pixel.to_vec() }),
+            piece: None,
+            base,
+            taken: self.taken,
+            busy,
+        });
+        Ok(made)
+    }
+
+    /// Keeps a window, or a piece of it, on top as a live picture.
+    fn float(&mut self, piece: Option<Piece>) -> Result<()> {
+        self.taken += 1;
+        let made = piece
+            .context("Choose a window, or a part of one.")
+            .and_then(|piece| Floating::live(self.taken, piece, self.pins.len()));
+        match made {
+            Ok(pin) => self.pins.push(pin),
+            Err(error) => _ = self.note(error.to_string(), [0; 4], 0)?,
+        }
+        Ok(())
+    }
+
     /// Tells the window that asked which color was chosen, and gives it the keyboard back.
     fn answer(&mut self, color: Option<[u8; 3]>) {
         use windows::Win32::{
@@ -679,8 +736,9 @@ impl Capture {
         for pin in &mut self.pins {
             let (next, action) = pin.frame()?;
             wake = next.into_iter().chain(wake).min();
-            if let Some(action) = action {
-                let image = pin.pane.touch(|p| p.image.clone());
+            if let Some(action) = action
+                && let Some(image) = pin.pane.touch(|p| p.image.clone())
+            {
                 let owner = pin.pane.hwnd().0 as isize;
                 let config = self.config.clone();
                 let id = pin.id;
@@ -776,6 +834,17 @@ impl Capture {
                             .push(Floating::new(shot.taken, shot.image.clone(), shot.base)?);
                         card.update(Card::leave);
                     }
+                    Act::Live => {
+                        if let Some(piece) = shot.piece {
+                            match Floating::live(shot.taken, piece, self.pins.len()) {
+                                Ok(pin) => {
+                                    self.pins.push(pin);
+                                    card.update(Card::leave);
+                                }
+                                Err(error) => card.update(|c| c.say(error.to_string())),
+                            }
+                        }
+                    }
                     Act::CloseAll => close = true,
                     Act::Drag => {
                         if let Some(path) = saved {
@@ -827,8 +896,10 @@ impl Capture {
         self.keep_card(image, at, card)
     }
 
-    fn keep_card(&mut self, image: Arc<Image>, at: (i32, i32), card: Card) -> Result<()> {
+    fn keep_card(&mut self, image: Arc<Image>, at: (i32, i32), mut card: Card) -> Result<()> {
         self.stage = Stage::Over;
+        let piece = self.piece.take();
+        card.live = piece.is_some();
         let screen = screen_at(at.0, at.1);
         let ((_, _, right, bottom), scale) = (screen.work, screen.dpi as f32 / 96.0);
         let size = (card::SIZE.0 * scale, card::SIZE.1 * scale);
@@ -857,6 +928,7 @@ impl Capture {
             self.cards.push(Shot {
                 card,
                 image,
+                piece,
                 base: place,
                 taken,
                 busy: 1,
@@ -876,6 +948,7 @@ impl Capture {
         self.cards.push(Shot {
             card,
             image,
+            piece,
             base: place,
             taken,
             busy: 1,

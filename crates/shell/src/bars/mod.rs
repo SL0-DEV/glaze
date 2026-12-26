@@ -150,6 +150,8 @@ enum Command {
     Jump(providers::jump_list::Launch),
     Close(isize),
     CloseAll(Vec<isize>),
+    /// A small live picture of a window on top.
+    Live(isize),
     EndTask(system::EndTask),
     Launch(String),
     Pin(Pinned),
@@ -2478,9 +2480,9 @@ impl Bars {
         true
     }
 
-    /// The live pill answers for what it shows: a song and a timer pause at their picture, and the
-    /// rest of the pill (`place`, on its screen) opens the home panel. The volume's own click opens
-    /// the mixer. The wheel always changes the volume.
+    /// The live pill answers for what it shows: a song and a timer pause at their picture, a plan's
+    /// button opens its page, and the rest of the pill (`place`, on its screen) opens the home
+    /// panel. The volume's own click opens the mixer. The wheel always changes the volume.
     fn live_click(
         &mut self,
         ui: &mut Ui,
@@ -2499,6 +2501,13 @@ impl Bars {
                 return self.module_click(ui, index, Module::Timer, input, point);
             }
             (Some(Live::Song { .. }), Trigger::Left) if on_picture => self.services.media.control(MediaAction::Toggle),
+            (Some(Live::Event { way: Some(_), .. }), Trigger::Left)
+                if point.0 as f32 >= place.right - (live::WAY + 12.0) * self.bars[index].scale() =>
+            {
+                if let Some((event, _)) = &self.services.model.more.near {
+                    crate::agenda::go(Some(event.id), &event.date, &event.link);
+                }
+            }
             (Some(Live::Song { .. } | Live::Timer { .. } | Live::Event { .. }), Trigger::Left) => {
                 flyouts::open(flyouts::Kind::Home, place, monitor);
             }
@@ -2859,6 +2868,8 @@ impl Bars {
                             ).with_icon(glaze_ui::MenuIcon::Glyph('\u{E718}'))
                         });
                         if item.windows.len() == 1 {
+                            entries.push(Entry::action("Keep it live on top", Command::Live(item.windows[0].hwnd))
+                                .with_icon(glaze_ui::MenuIcon::Glyph('\u{E7B3}')));
                             entries.push(Entry::action(
                                 "Close window",
                                 Command::Close(item.windows[0].hwnd),
@@ -3062,6 +3073,7 @@ impl Bars {
         match command {
             Command::EndTask(task) => task.run(),
             Command::Close(w) => system::close(system::hwnd(w)),
+            Command::Live(w) => _ = system::open_app(glaze_config::programs::Program::Capture, &["--live", &w.to_string()]),
             Command::CloseAll(windows) => {
                 for w in windows {
                     system::close(system::hwnd(w));

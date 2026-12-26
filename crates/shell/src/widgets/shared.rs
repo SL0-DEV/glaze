@@ -75,16 +75,19 @@ pub fn keep_tasks(m: &Model) -> anyhow::Result<()> {
 /// Puts a written event into the shared list, in place of the one at `index`, or takes that one
 /// away (`None`).
 pub fn put(m: &mut Model, index: Option<usize>, event: Option<&Value>) -> Result<(), String> {
-    let id = index.and_then(|i| m.events.get(i)?["id"].as_u64()).unwrap_or(0);
+    let old = index.and_then(|i| m.events.get(i));
+    let id = old.and_then(|old| old["id"].as_u64()).unwrap_or(0);
+    // The widget's editor knows nothing of links: one stays with its event.
+    let link = old.and_then(|old| old["link"].as_str()).unwrap_or_default();
     agenda::change(|a| match event {
-        Some(event) => a.put(read(event, id)).map(|_| ()),
+        Some(event) => a.put(Event { link: link.to_owned(), ..read(event, id) }).map(|_| ()),
         None => a.remove(id),
     })
 }
 
 fn read(event: &Value, id: u64) -> Event {
     let text = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-    Event { id, title: text("title"), date: text("date"), time: text("time"), color: event["color"].as_u64().unwrap_or(0) as u8 }
+    Event { id, title: text("title"), date: text("date"), time: text("time"), color: event["color"].as_u64().unwrap_or(0) as u8, link: String::new() }
 }
 
 /// Up to 0.6.15 every calendar widget kept events of its own. They go to the shared list, once;

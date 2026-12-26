@@ -5,6 +5,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Duration, Local, NaiveDate, SecondsFormat, Utc};
+use glaze_config::calls;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Notify, mpsc};
@@ -23,6 +24,8 @@ pub struct Event {
     /// All-day dates use the provider's exclusive end date, independent of machine timezone.
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    /// The call it takes place in; empty without one.
+    pub link: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -68,6 +71,13 @@ fn midnight(date: &str) -> Result<i64> {
         .unwrap()
         .and_utc()
         .timestamp_millis())
+}
+/// Where an event takes place, if that is a call: the link its calendar names for that (`own`),
+/// else one of a known service's in the place or the words written into it.
+fn call(own: &str, written: [&str; 2]) -> String {
+    let own = Some(own).filter(|link| calls::host(link).is_some());
+    let link = own.or_else(|| written.into_iter().find_map(calls::call));
+    link.filter(|link| link.len() <= 2048).unwrap_or_default().to_owned()
 }
 fn text(value: &Value, key: &str) -> String {
     value[key]
@@ -132,7 +142,7 @@ pub fn view_events(snapshot: &Snapshot) -> Vec<Value> {
                         })
                         .map_or(0, |(i, _)| i)
                 });
-            events.push(serde_json::json!({"id":format!("remote:{}:{}:{}",event.calendar_id,event.id,date),"title":event.title,"date":date.to_string(),"time":time,"color":index,"calendarColor":event.color,"calendar":event.calendar,"readOnly":true,"source":"calendar"}));
+            events.push(serde_json::json!({"id":format!("remote:{}:{}:{}",event.calendar_id,event.id,date),"title":event.title,"date":date.to_string(),"time":time,"color":index,"calendarColor":event.color,"calendar":event.calendar,"readOnly":true,"source":"calendar","link":event.link}));
             if events.len() >= 4096 {
                 break 'events;
             }
@@ -173,6 +183,9 @@ async fn windows_events(
             AppointmentProperties::StartTime()?,
             AppointmentProperties::Duration()?,
             AppointmentProperties::AllDay()?,
+            AppointmentProperties::OnlineMeetingLink()?,
+            AppointmentProperties::Location()?,
+            AppointmentProperties::Details()?,
         ] {
             properties.Append(&property)?;
         }
@@ -191,6 +204,8 @@ async fn windows_events(
             let start_ms = appointment.StartTime()?.UniversalTime / 10_000 - 11_644_473_600_000;
             let end_ms = start_ms + appointment.Duration()?.Duration / 10_000;
             let all_day = appointment.AllDay()?;
+            let words = |text: windows::core::Result<windows::core::HSTRING>| text.unwrap_or_default().to_string();
+            let link = call(&words(appointment.OnlineMeetingLink()), [&words(appointment.Location()), &words(appointment.Details())]);
             result.push(Event {
                 id: format!("{}:{start_ms}", appointment.LocalId()?),
                 calendar_id: format!("windows:{id}"),
@@ -214,6 +229,7 @@ async fn windows_events(
                         .date_naive()
                         .to_string()
                 }),
+                link,
             });
             if result.len() >= 1000 {
                 return Ok(result);
@@ -300,6 +316,12 @@ fn google(
                     color: color(calendar["backgroundColor"].as_str().unwrap_or(""), index),
                     start_date: start_date.map(str::to_owned),
                     end_date: end_date.map(str::to_owned),
+                    link: {
+                        let ways = item["conferenceData"]["entryPoints"].as_array().into_iter().flatten();
+                        let mut video = ways.filter(|way| way["entryPointType"] == "video").filter_map(|way| way["uri"].as_str());
+                        let written = |key: &str| item[key].as_str().unwrap_or_default();
+                        call(item["hangoutLink"].as_str().or(video.next()).unwrap_or_default(), [written("location"), written("description")])
+                    },
                 });
                 if events.len() >= 1000 {
                     return Ok(events);
@@ -359,7 +381,7 @@ fn microsoft(
     for (index, calendar) in calendars.iter().take(32).enumerate() {
         let id = text(calendar, "id");
         let url = format!(
-            "https://graph.microsoft.com/v1.0/me/calendars/{}/calendarView?startDateTime={}&endDateTime={}&$top=250&$select=id,subject,start,end,isAllDay,isCancelled",
+            "https://graph.microsoft.com/v1.0/me/calendars/{}/calendarView?startDateTime={}&endDateTime={}&$top=250&$select=id,subject,start,end,isAllDay,isCancelled,onlineMeeting,location,bodyPreview",
             http::encode(&id),
             http::encode(&start.to_rfc3339()),
             http::encode(&end.to_rfc3339())
@@ -382,6 +404,11 @@ fn microsoft(
                 color: color(calendar["hexColor"].as_str().unwrap_or(""), index),
                 start_date: all_day.then(|| first.get(..10).unwrap_or("").into()),
                 end_date: all_day.then(|| last.get(..10).unwrap_or("").into()),
+                link: {
+                    let written = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                    let place = written(&item["location"]["displayName"]);
+                    call(&written(&item["onlineMeeting"]["joinUrl"]), [&place, &written(&item["bodyPreview"])])
+                },
             });
             if events.len() >= 1000 {
                 return Ok(events);
@@ -447,7 +474,15 @@ async fn cloud(
     }
 }
 
-/// Loads once on demand and on Windows StoreChanged. Cloud refresh is explicitly requested by the user.
+/// How often calendars that can't tell of a change are read again.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Whether a calendar elsewhere is connected, whose plans nothing on this PC reminds of.
+pub fn connected() -> bool {
+    [Service::Google, Service::Microsoft].into_iter().any(oauth::connected)
+}
+
+/// Loads on demand and on Windows StoreChanged; connected calendars also every half hour.
 pub(crate) async fn run(
     config: &super::config::Calendar,
     publish: &Publish,
@@ -468,8 +503,8 @@ pub(crate) async fn run(
         }
     }
     let _apartment = Apartment;
-    let start = Utc::now() - Duration::days(180);
-    let end = Utc::now() + Duration::days(365);
+    let span = || (Utc::now() - Duration::days(180), Utc::now() + Duration::days(365));
+    let (mut start, mut end) = span();
     let mut snapshot = match publish.snapshot.lock().unwrap().data.clone() {
         Some(Data::Calendar(snapshot)) => snapshot,
         _ => Snapshot::default(),
@@ -528,7 +563,13 @@ pub(crate) async fn run(
         }
         snapshot.events.sort_by_key(|e| e.start_ms);
         publish.set(Availability::Cached, Some(Data::Calendar(snapshot.clone())));
-        changed.notified().await;
+        tokio::select! {
+            () = changed.notified() => {}
+            () = tokio::time::sleep(AGAIN), if connected() => {
+                (start, end) = span();
+                cloud(config, &mut snapshot, start, end).await;
+            }
+        }
     }
 }
 
@@ -549,6 +590,7 @@ mod tests {
                 color: [4, 5, 6],
                 start_date: Some("2026-11-05".into()),
                 end_date: Some("2026-11-07".into()),
+                link: String::new(),
             }],
             ..Default::default()
         };
@@ -557,6 +599,13 @@ mod tests {
         assert_eq!(events[1]["date"], "2026-11-06");
         assert_eq!(events[0]["calendarColor"], serde_json::json!([4, 5, 6]));
         assert_eq!(events[0]["readOnly"], true);
+    }
+    #[test]
+    fn a_call_is_the_calendars_own_link_or_one_of_a_known_service() {
+        let zoom = "https://us02web.zoom.us/j/812";
+        assert_eq!(call("https://meet.example.com/1", [zoom, ""]), "https://meet.example.com/1");
+        assert_eq!(call("", ["Room 4", "Agenda https://example.com/a\nJoin: https://us02web.zoom.us/j/812."]), zoom);
+        assert_eq!(call("ms-teams:l", ["https://example.com/a", ""]), "");
     }
     #[test]
     fn parses_graph_utc_and_rejects_broken_dates() {

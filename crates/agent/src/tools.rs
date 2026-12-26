@@ -134,7 +134,7 @@ pub static TOOLS: &[Tool] = &[
         first: "title",
         input: || object(&["do"], json!({
             "do": {"type": "string", "enum": ["event", "todo", "tick", "remove"]},
-            "title": text("event, todo: what it is"),
+            "title": text("event, todo: what it is; an https link in it becomes the event's Join button"),
             "date": text("event: 2026-12-25; today when left out"),
             "time": text("event: 13:00, local; the whole day when left out"),
             "id": {"type": "integer", "description": "tick, remove"},
@@ -658,7 +658,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "window_move",
         title: "Move a window",
-        about: "Puts a window in a part of its display, on the next display, or out of sight. window_layouts back undoes it.",
+        about: "Puts a window in a part of its display, on the next display, or out of sight. window_layouts back undoes it. live-on-top leaves it and floats a small live picture of it.",
         program: Ctl,
         effect: Changes,
         first: "window",
@@ -666,7 +666,7 @@ pub static TOOLS: &[Tool] = &[
             "window": text("Its id, or words of its title or app that fit only it"),
             "to": {"type": "string", "enum": ["left-half", "right-half", "top-half", "bottom-half", "top-left", "top-right", "bottom-left",
                 "bottom-right", "first-third", "center-third", "last-third", "first-two-thirds", "last-two-thirds", "full", "almost-full",
-                "center", "next-display", "minimized"]},
+                "center", "next-display", "minimized", "live-on-top"]},
         })),
     },
     Tool {

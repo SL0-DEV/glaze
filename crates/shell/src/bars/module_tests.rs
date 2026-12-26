@@ -391,6 +391,9 @@ fn the_row_matches_its_pictures() {
     let code = said("Your code", "Use 482 913 to sign in.");
     let mut plan = busy();
     plan.more.near = Some((glaze_config::agenda::Event { title: "Lunch with Ada".into(), ..Default::default() }, 2));
+    let mut call = busy();
+    let link = "https://meet.google.com/abc-defg-hij".into();
+    call.more.near = Some((glaze_config::agenda::Event { title: "Weekly planning".into(), link, ..Default::default() }, 0));
     let mut calm = model();
     calm.media = None;
     for (scheme, name, wall) in [
@@ -398,7 +401,7 @@ fn the_row_matches_its_pictures() {
         (Scheme::Light, "row-light", Rgba::new(0.72, 0.78, 0.85, 1.0)),
     ] {
         let mut sheet = Sheet::default();
-        for model in [&busy(), &volume, &timer, &message, &code, &plan, &calm] {
+        for model in [&busy(), &volume, &timer, &message, &code, &plan, &call, &calm] {
             let mut config = parse(r#"{ "dock": { "design": "row" } }"#);
             config.dock.look.scheme = Some(scheme);
             // The plates without the blur, which is the desktop's own.

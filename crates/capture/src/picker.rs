@@ -44,6 +44,8 @@ pub struct Session {
     pub text: bool,
     pub record: bool,
     pub scroll: bool,
+    /// Keep a window, or a piece of one, on top as a live picture.
+    pub live: bool,
     /// Draw on the chosen area before it is kept, and the display where that goes on.
     pub markup: bool,
     pub sketching: Option<usize>,
@@ -55,6 +57,13 @@ pub struct Session {
     pub displays: usize,
     pub repeat: bool,
     pub preset: usize,
+}
+
+impl Session {
+    /// It wants a window, not the whole display.
+    fn of_window(&self) -> bool {
+        self.scroll || self.live
+    }
 }
 
 pub struct Picker {
@@ -183,12 +192,12 @@ impl Picker {
             session.marks = sketch.finish();
         }
     }
-    /// One way to take it, instead of the others: record, text, scroll or markup.
+    /// One way to take it, instead of the others: record, text, scroll, live or markup.
     fn mode(&self, of: impl Fn(&mut Session) -> &mut bool) {
         let mut session = self.session.borrow_mut();
         let on = !*of(&mut session);
         let s = &mut *session;
-        (s.record, s.text, s.scroll, s.markup) = (false, false, false, false);
+        (s.record, s.text, s.scroll, s.live, s.markup) = (false, false, false, false, false);
         *of(s) = on;
     }
     /// One of the switches under the bar, by its key.
@@ -427,11 +436,12 @@ fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32), colour: S
 
 fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Picker> {
     let compact = width < 840.;
-    let max = match (compact, session.scroll) {
-        (true, true) => 410.,
-        (true, false) => 500.,
-        (false, true) => 810.,
-        (false, false) => 970.,
+    let of_window = session.of_window();
+    let max = match (compact, of_window) {
+        (true, true) => 445.,
+        (true, false) => 535.,
+        (false, true) => 890.,
+        (false, false) => 1050.,
     };
     let wide = (width - 20.).min(max);
     use glaze_app::kit::{Menu, MenuItem};
@@ -459,7 +469,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 }),
         );
     }
-    if session.repeat && !session.record && !session.scroll {
+    if session.repeat && !session.record && !of_window {
         menu = menu.item(
             MenuItem::new("Repeat last area")
                 .shortcut("R")
@@ -485,12 +495,14 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         .align(Align::Center)
         .gap(2.0)
         .child(
-            text(if width < 990. && !(session.scroll && !compact) {
+            text(if width < 1070. && !(of_window && !compact) {
                 ""
             } else if session.record {
                 "Record an area or window"
             } else if session.scroll {
                 "Pick a page to scroll"
+            } else if session.live {
+                "A window, or a piece of one"
             } else if session.text {
                 "Drag to copy text"
             } else if session.markup {
@@ -518,17 +530,22 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             session.scroll,
         ))
         .child(parts::chosen(
+            labelled("live", Icon::Eye, "Live".into(), "Keep a window, or a piece of it, live on top (W)")
+                .on_press(|m: &mut Picker| m.mode(|s| &mut s.live)),
+            session.live,
+        ))
+        .child(parts::chosen(
             labelled("markup", Icon::Edit, "Mark up".into(), "Draw on it before it is copied (D)")
                 .on_press(|m: &mut Picker| m.mode(|s| &mut s.markup)),
             session.markup,
         ));
-    if !session.scroll {
+    if !of_window {
         tools = tools.child(
             labelled("display", Icon::Desktop, "Display".into(), "This whole display (Enter)")
                 .on_press(|m: &mut Picker| m.choose(m.whole())),
         );
     }
-    if session.displays > 1 && !session.record && !session.scroll {
+    if session.displays > 1 && !session.record && !of_window {
         tools = tools.child(
             labelled("everything", Icon::Layers, "All".into(), "Every display (Ctrl+A)")
                 .on_press(|m: &mut Picker| m.choose(Choice::Everything)),
@@ -726,6 +743,7 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
             m.adjusted = Some(placed(rect, dx, dy, tx.modifiers().shift, m.display.size()));
         }
         _ if key == KeyCode::of('L') => m.mode(|s| &mut s.scroll),
+        _ if key == KeyCode::of('W') => m.mode(|s| &mut s.live),
         _ if key == KeyCode::of('V') => m.mode(|s| &mut s.record),
         _ if key == KeyCode::of('P') && m.session.borrow().record => m.flip("sound"),
         _ if key == KeyCode::of('M') && m.session.borrow().record => m.flip("mic"),
@@ -735,20 +753,20 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
                 m.choose(Choice::Colour(pixel, tx.modifiers().shift));
             }
         }
-        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record && !m.session.borrow().scroll => {
+        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record && !m.session.borrow().of_window() => {
             m.choose(Choice::Repeat)
         }
         KeyCode::ESCAPE => m.choose(Choice::Cancel),
         _ if key == KeyCode::of('T') => m.mode(|s| &mut s.text),
         _ if key == KeyCode::of('D') => m.mode(|s| &mut s.markup),
-        KeyCode::ENTER if m.session.borrow().scroll && m.dragged().is_none() => {
+        KeyCode::ENTER if m.session.borrow().of_window() && m.dragged().is_none() => {
             if let Some(area) = m.under() {
                 m.session.borrow_mut().window = m.display.windows.iter().find(|(r, _)| *r == area).map(|(_, id)| *id);
                 m.choose(Choice::Area(m.index, area));
             }
         }
         KeyCode::ENTER => m.choose(m.dragged().map_or_else(|| m.whole(), |r| Choice::Area(m.index, r))),
-        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record && !m.session.borrow().scroll => {
+        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record && !m.session.borrow().of_window() => {
             m.choose(Choice::Everything)
         }
         _ => return Handled::No,

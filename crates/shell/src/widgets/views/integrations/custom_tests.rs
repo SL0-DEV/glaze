@@ -228,6 +228,7 @@ fn imported_calendar_occurrences_leave_local_events_and_edit_limits_alone() {
             color: [10, 132, 255],
             start_date: None,
             end_date: None,
+            link: String::new(),
         }];
     }
     crate::integrations::calendar::sync(&mut m);

@@ -41,6 +41,7 @@ const ADD: HitId = 9;
 const DAYS: HitId = 100;
 const PLANS: HitId = 200;
 const PLAN_AWAY: HitId = 300;
+const PLAN_GO: HitId = 400;
 const TODOS: HitId = 1000;
 const TODO_AWAY: HitId = 3000;
 const MESSAGES: HitId = 5000;
@@ -359,11 +360,11 @@ impl Home {
             f.text_in(lines.next(line), &text, TextRole::Callout, c.tertiary, Align::Center);
         }
         for (i, plan) in plans.iter().enumerate() {
-            let (id, away) = (PLANS + i as HitId, PLAN_AWAY + i as HitId);
+            let (id, away, go) = (PLANS + i as HitId, PLAN_AWAY + i as HitId, PLAN_GO + i as HitId);
             let row = lines.next(line);
             let near = plan.id.is_some() && pointed(f, id, away);
-            plans::line(f, row, plan, &self.prefs, !near);
             f.hit(id, row, Role::ListItem, &plan.title, true, None);
+            plans::line(f, row, plan, &self.prefs, !near, go);
             if near {
                 let (slot, _) = row.take_right(f.px(24.0), 0.0);
                 header_button(f, away, slot, Icon::Close, 22.0, "Remove", false, true);
@@ -555,7 +556,13 @@ impl Panel for Home {
             ALL_TODOS => self.all = !self.all,
             ADD => return self.add(cx),
             DAYS..PLANS => self.day = self.week().add_days(i64::from(id - DAYS)),
-            PLAN_AWAY..TODOS => {
+            PLAN_GO..TODOS => {
+                let plans = self.plans.on(self.day);
+                let Some(plan) = plans.get((id - PLAN_GO) as usize) else { return Effect::None };
+                agenda::go(plan.id, &self.day.key(), &plan.link);
+                return Effect::Close;
+            }
+            PLAN_AWAY..PLAN_GO => {
                 return self.removable(PLANS + id - PLAN_AWAY).map_or(Effect::None, |id| self.remove(id, cx));
             }
             TODOS..TODO_AWAY => {

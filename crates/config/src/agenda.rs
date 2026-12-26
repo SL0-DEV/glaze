@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::calls;
+
 const MOST: usize = 1000;
 const LONGEST: usize = 200;
 
@@ -29,6 +31,9 @@ pub struct Event {
     /// `13:00`; empty for the whole day.
     pub time: String,
     pub color: u8,
+    /// Where it takes place, if that is a page: a call, or anything else on `https`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -64,8 +69,13 @@ impl Agenda {
         self.put(Event { title: title.into(), date: date.into(), time: time.into(), ..Event::default() })
     }
 
-    /// Puts `event` in place of the one with its id; without one there it is new. Its id.
+    /// Puts `event` in place of the one with its id; without one there it is new. Its id. A link
+    /// written into the title becomes the event's own.
     pub fn put(&mut self, mut event: Event) -> Result<u64> {
+        if let (title, Some(link)) = calls::apart(&event.title) {
+            (event.link, event.title) = (link.into(), title);
+        }
+        ensure!(event.link.is_empty() || calls::host(&event.link).is_some() && event.link.len() <= 2048, "A link starts with https://.");
         event.title = worded(&event.title)?;
         ensure!(is_date(&event.date), "A date looks like 2026-12-25.");
         ensure!(event.time.is_empty() || is_time(&event.time), "A time looks like 13:00.");
@@ -201,6 +211,20 @@ mod tests {
         let later = Event { id: lunch, title: "Late lunch".into(), date: "2026-12-26".into(), ..Event::default() };
         assert_eq!(agenda.put(later).unwrap(), lunch);
         assert_eq!(agenda.events.iter().map(|e| e.id).collect::<Vec<_>>(), [dinner, lunch]);
+    }
+
+    #[test]
+    fn a_link_in_the_title_becomes_the_events_own() {
+        let mut agenda = Agenda::default();
+        agenda.add_event("Standup https://meet.google.com/abc-defg-hij", "2026-12-26", "10:00").unwrap();
+        agenda.add_event("https://us02web.zoom.us/j/812", "2026-12-26", "11:00").unwrap();
+        let is = agenda.events.iter().map(|e| (e.title.as_str(), e.link.as_str())).collect::<Vec<_>>();
+        assert_eq!(is, [("Standup", "https://meet.google.com/abc-defg-hij"), ("Zoom", "https://us02web.zoom.us/j/812")]);
+        // Written again without it, it stays.
+        let again = Event { title: "Daily".into(), ..agenda.events[0].clone() };
+        agenda.put(again).unwrap();
+        assert_eq!((agenda.events[0].title.as_str(), agenda.events[0].link.is_empty()), ("Daily", false));
+        assert!(agenda.put(Event { link: "file:///c:/x".into(), title: "x".into(), date: "2026-12-26".into(), ..Event::default() }).is_err());
     }
 
     #[test]

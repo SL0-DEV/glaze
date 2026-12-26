@@ -12,6 +12,7 @@ mod codes;
 mod encode;
 mod join;
 mod picker;
+mod live;
 mod pin;
 mod record;
 mod screen;

@@ -32,6 +32,8 @@ pub enum Act {
     Hide,
     CloseWindow(isize),
     MinimizeWindow(isize),
+    /// A small live picture of it on top.
+    LiveWindow(isize),
     ForceQuit(isize),
     DeleteSnippet,
     DeleteLink,
@@ -106,6 +108,7 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
         Run::Window(window) => {
             add("Close window", Icon::Close, "", Act::CloseWindow(*window));
             add("Minimize", Icon::Window, "", Act::MinimizeWindow(*window));
+            add("Keep it live on top", Icon::Eye, "", Act::LiveWindow(*window));
             add("End the app", Icon::Power, "", Act::ForceQuit(*window));
         }
         Run::Layout(name) => {

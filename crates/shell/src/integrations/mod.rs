@@ -141,6 +141,7 @@ pub fn config() -> Config {
 /// other thread: its `join` would then meet a killed worker, which std treats as a bug ("threads
 /// should not terminate unexpectedly"): the shell's exit crash (0xc0000409, 0xe06d7363 unwinding).
 pub fn shutdown() {
+    crate::agenda::let_go();
     let leases = STATE.with_borrow_mut(|s| std::mem::take(&mut s.bars));
     drop(leases);
     STATE.with_borrow(|s| s.hub.stop_all());

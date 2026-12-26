@@ -1,12 +1,12 @@
-//! The Windows key opens the launcher (docs/bars.md, "Launcher"), and Win+N and Win+A open the
-//! notifications and quick settings flyouts, through a low-level keyboard hook (`WH_KEYBOARD_LL`)
+//! The Windows key opens the launcher (docs/bars.md, "Launcher"), and Win+N, Win+A and Win+B open the
+//! notifications, quick settings and tray flyouts, through a low-level keyboard hook (`WH_KEYBOARD_LL`)
 //! in our own process: Windows calls it on our thread, nothing is loaded into anyone else's. It's
 //! only installed while one of its keys is wanted ([`Wants`]), on a thread of its own (a hook that
 //! answers late is dropped by Windows), and it decides with a few comparisons and atomic loads per
 //! key.
 //!
-//! Only a lone press and release replaces Start, and only Win+N and Win+A (with nothing else
-//! held) replace the action center, both while `launcher.winKey` is on and the native taskbar is
+//! Only a lone press and release replaces Start, and only Win+N, Win+A and Win+B (with nothing else
+//! held) replace the action center and the taskbar's icons, all while `launcher.winKey` is on and the native taskbar is
 //! hidden. The shortcuts of Windows' own tools are each a choice of the person (`config.json`,
 //! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q, Win+V and Win+. for the launcher, Ctrl+Shift+Esc,
 //! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Win and a number are the dock's
@@ -18,7 +18,7 @@
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
 //!   stays closed (AutoHotkey's "menu mask key"), and the launcher opens.
-//! - For Win+N and Win+A the letter is swallowed (its press, repeats and release) after the mask
+//! - For Win+N, Win+A and Win+B the letter is swallowed (its press, repeats and release) after the mask
 //!   key went in, so Explorer sees a combination and opens neither Start nor its own panel. The
 //!   flyout opens on Win's release, replayed exactly like a lone press's: our injected input is
 //!   then the last input, which is what lets the bar take the foreground (opening at the letter,
@@ -81,6 +81,8 @@ pub enum Target {
     Notifications,
     /// Win+A.
     Quick,
+    /// Win+B: the notification area's icons.
+    Tray,
     /// Win+V: the launcher's clipboard history.
     Clipboard,
     /// Win+E.
@@ -167,7 +169,7 @@ pub enum Sound {
 pub struct Wants(u32);
 
 impl Wants {
-    /// The Windows key alone, Win+N and Win+A.
+    /// The Windows key alone, Win+N, Win+A and Win+B.
     pub const PANELS: Self = Self(1);
     pub const FILES: Self = Self(1 << 1);
     pub const CAPTURE: Self = Self(1 << 2);
@@ -231,6 +233,7 @@ impl Target {
         let (target, needs) = match u8::try_from(vk).ok()? {
             b'N' => (Self::Notifications, Wants::PANELS),
             b'A' => (Self::Quick, Wants::PANELS),
+            b'B' => (Self::Tray, Wants::PANELS),
             b'E' => (Self::Files, Wants::FILES),
             b'I' => (Self::Settings, Wants::SETTINGS),
             b'R' | b'S' | b'Q' => (Self::Launcher, Wants::SEARCH),

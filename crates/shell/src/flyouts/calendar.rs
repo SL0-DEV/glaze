@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::agenda;
 use crate::widgets::time;
 use glaze_bars::clock;
 use glaze_bars::config::ClockConfig;
@@ -30,6 +31,8 @@ const LATER: HitId = 7;
 /// Plans listed at a time, and the height of one.
 const PAGE: usize = 3;
 const LINE: f32 = 24.0;
+/// The buttons of listed plans that take place on a page.
+const GO: HitId = 20;
 /// Day cells use the one-based day in the displayed calendar.
 const DAYS: HitId = 100;
 
@@ -128,8 +131,8 @@ impl Calendar {
         if plans.is_empty() {
             f.text_in(lines.next(f.px(LINE)), self.plans.none(), TextRole::Callout, c.secondary, Align::Start);
         }
-        for plan in plans.iter().skip(first).take(PAGE) {
-            plans::line(f, lines.next(f.px(LINE)), plan, &self.prefs, true);
+        for (plan, go) in plans.iter().skip(first).take(PAGE).zip(GO..) {
+            plans::line(f, lines.next(f.px(LINE)), plan, &self.prefs, true, go);
         }
         area.top + rows.used()
     }
@@ -361,6 +364,13 @@ impl Calendar {
         match id {
             EARLIER => self.event_page = self.event_page.saturating_sub(1),
             LATER => self.event_page += 1,
+            GO..DAYS => {
+                let Some(date) = self.selected else { return false };
+                let plans = self.plans.on(date);
+                let first = self.event_page.min(plans.len().saturating_sub(1) / PAGE) * PAGE;
+                let Some(plan) = plans.get(first + (id - GO) as usize) else { return false };
+                agenda::go(plan.id, &date.key(), &plan.link);
+            }
             PREVIOUS | NEXT | TODAY => {
                 self.selected = None;
                 self.shown = if id == TODAY {

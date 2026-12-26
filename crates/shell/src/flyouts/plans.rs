@@ -5,7 +5,7 @@ use glaze_config::time::TimeConfig;
 use glaze_integrations::{Availability, Data, Lease, Provider};
 use glaze_ui::calendar::Date;
 use glaze_ui::layout::Align;
-use glaze_ui::{Frame, Rect, Rgba, TextRole};
+use glaze_ui::{ButtonKind, Frame, HitId, Rect, Rgba, TextRole};
 use serde_json::Value;
 
 use crate::widgets::time;
@@ -21,6 +21,8 @@ pub struct Plan {
     pub time: String,
     /// Without one, the accent.
     pub color: Option<Rgba>,
+    /// The page it takes place on; empty without one.
+    pub link: String,
 }
 
 #[derive(Default)]
@@ -82,6 +84,7 @@ impl Plans {
                 title: e.title.clone(),
                 time: e.time.clone(),
                 color: (e.color > 0).then(|| event_color(e.color.into())),
+                link: e.link.clone(),
             });
             shared
                 .chain(connected.map(|e| Plan {
@@ -89,6 +92,7 @@ impl Plans {
                     title: text(e, "title").split_whitespace().collect::<Vec<_>>().join(" "),
                     time: text(e, "time"),
                     color: Some(source_color(e)),
+                    link: text(e, "link"),
                 }))
                 .collect()
         });
@@ -109,8 +113,8 @@ impl Plans {
     }
 }
 
-/// A plan in one line: its color, what it is, and when. `room` is what is left for its text.
-pub fn line(f: &mut Frame, rect: Rect, plan: &Plan, prefs: &TimeConfig, when: bool) {
+/// A plan in one line: its color, what it is, and when, with a button (`go`) for its page.
+pub fn line(f: &mut Frame, rect: Rect, plan: &Plan, prefs: &TimeConfig, when: bool, go: HitId) {
     let c = f.theme.color;
     let (mark, rest) = rect.take_left(f.px(3.0), f.px(9.0));
     let mark = mark.place(mark.width(), f.px(14.0), Align::Center, Align::Center);
@@ -120,6 +124,13 @@ pub fn line(f: &mut Frame, rect: Rect, plan: &Plan, prefs: &TimeConfig, when: bo
     let (slot, title) = rest.take_right(width, f.px(10.0));
     if when {
         f.text_in(slot, &at, TextRole::Footnote, c.secondary, Align::End);
+    }
+    let mut title = title;
+    if let Some(label) = agenda::way(&plan.link) {
+        let width = f.button_size(label, false).0 - f.px(8.0);
+        let (slot, rest) = title.take_right(width, f.px(8.0));
+        f.button(go, slot.place(width, f.px(20.0), Align::Center, Align::Center), label, None, ButtonKind::Tinted, true);
+        title = rest;
     }
     f.text_in(title, &plan.title, TextRole::Callout, c.label, Align::Start);
 }

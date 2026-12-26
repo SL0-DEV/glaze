@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use glaze_bars::clock;
+use glaze_config::calls;
 use glaze_ui::calendar::Date;
 
 use super::super::Cx;
@@ -71,7 +72,12 @@ impl Plan {
     /// The row's name and what is said after it.
     pub fn says(&self, today: Date) -> (String, String) {
         match self {
-            Self::Event { title, date, time } => (format!("Add “{title}”"), at(*date, *time, today)),
+            Self::Event { title, date, time } => {
+                let (title, link) = calls::apart(title);
+                let when = at(*date, *time, today);
+                let leads = link.and_then(|link| calls::service(link).or_else(|| calls::host(link)));
+                (format!("Add “{title}”"), leads.map_or(when.clone(), |leads| format!("{when} · {leads}")))
+            }
             Self::Todo(text) => (format!("Add “{text}”"), "To do".into()),
             Self::Note(text) => (format!("Note “{text}”"), QUICK.into()),
             Self::Timer { name, length } if name.is_empty() => (format!("Start a timer for {}", long(*length)), String::new()),
@@ -86,7 +92,7 @@ pub fn keep(plan: &Plan, cx: &mut Cx) -> Result<Option<String>, String> {
         Plan::Event { title, date, time } => {
             let clock = time.map_or_else(String::new, |(hour, minute)| format!("{hour:02}:{minute:02}"));
             agenda::change(|a| a.add_event(title, &date.key(), &clock))?;
-            format!("{title}: {}", at(*date, *time, Stamp::now().date))
+            format!("{}: {}", calls::apart(title).0, at(*date, *time, Stamp::now().date))
         }
         Plan::Todo(text) => {
             agenda::change(|a| a.add_todo(text))?;
@@ -141,7 +147,11 @@ fn after<'a>(text: &'a str, start: &str) -> Option<&'a str> {
 }
 
 fn capital(text: &str) -> String {
-    let mut chars = text.trim().chars();
+    let text = text.trim();
+    if text.starts_with("https://") {
+        return text.into();
+    }
+    let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
@@ -260,6 +270,7 @@ mod tests {
         for (query, kept) in [
             ("lunch 15:00", "Lunch | 2026-12-25 15:00"),
             ("lunch 13:00", "Lunch | 2026-12-26 13:00"),
+            ("https://us02web.zoom.us/j/812 16:00", "https://us02web.zoom.us/j/812 | 2026-12-25 16:00"),
             ("lunch tomorrow 13:00", "Lunch | 2026-12-26 13:00"),
             ("tomorrow at 1pm lunch with Ada", "Lunch with Ada | 2026-12-26 13:00"),
             ("dentist monday at 3 pm", "Dentist | 2026-12-28 15:00"),

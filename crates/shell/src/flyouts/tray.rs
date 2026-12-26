@@ -1,6 +1,7 @@
 //! Tray overflow: the notification-area icons the bar doesn't show, in a tidy grid directly on
 //! the flyout surface (no inner card), with a compact title header that shows the hovered or
-//! focused icon's name and a quiet pin toggle for choosing which icons stay on the bar.
+//! focused icon's name and a quiet pin toggle for choosing which icons stay on the bar. Typing finds
+//! an icon by its name or its program's, on the bar or not; Enter clicks the first one found.
 //! Clicks go to each icon's app exactly as from the bar (the tray host's versioned callbacks,
 //! with the icon's screen rectangle as the anchor), so its own menus and windows open.
 
@@ -13,6 +14,7 @@ use glaze_ui::layout::{self, Align, Stack};
 use glaze_ui::{Button, HitId, Image, Op, Rect, Role, TextRole};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
+use super::filter::TypeFilter;
 use super::kit::{Kit, header_button};
 use super::{Cx, Effect, LIST, Panel};
 
@@ -22,6 +24,7 @@ const CELL: f32 = 44.0;
 const CELL_GAP: f32 = 4.0;
 /// Header pin-mode toggle button hit id (below `LIST`).
 const PIN_MODE: HitId = 1;
+const CLEAR_FILTER: HitId = 2;
 
 pub struct Overflow {
     items: Vec<TrayItem>,
@@ -32,6 +35,7 @@ pub struct Overflow {
     has_any: bool,
     /// When true, the grid shows all tray icons and clicking toggles `tray.pinned`.
     pinning: bool,
+    filter: TypeFilter,
 }
 
 impl Overflow {
@@ -42,6 +46,7 @@ impl Overflow {
             pinned: Vec::new(),
             has_any: false,
             pinning: false,
+            filter: TypeFilter::default(),
         };
         overflow.refresh(cx);
         overflow
@@ -55,7 +60,8 @@ impl Overflow {
             .collect()
     }
 
-    /// All non-overflow icons (pinned and hidden), shown while choosing which icons stay on the bar.
+    /// All non-overflow icons (pinned and hidden), shown while choosing which icons stay on the bar,
+    /// for a search, and where none is hidden.
     fn all(tray: &[TrayItem]) -> Vec<TrayItem> {
         tray.iter()
             .filter(|i| i.id != OVERFLOW)
@@ -71,6 +77,7 @@ impl Overflow {
             pinned: vec![false; len],
             has_any: len > 0,
             pinning: false,
+            filter: TypeFilter::default(),
             items,
         }
     }
@@ -79,11 +86,19 @@ impl Overflow {
         let tray = cx.bars.tray();
         let pin_list = cx.bars.config().tray.pinned.clone();
         let has_any = tray.iter().any(|i| i.id != OVERFLOW);
-        let items = if self.pinning {
+        let hidden = Self::of(tray, &pin_list);
+        let mut items = if self.pinning || self.filter.active() || hidden.is_empty() {
             Self::all(tray)
         } else {
-            Self::of(tray, &pin_list)
+            hidden
         };
+        let named = |i: &TrayItem, how: fn(&TypeFilter, &str) -> bool| {
+            how(&self.filter, &i.name) || i.exe_name().is_some_and(|exe| how(&self.filter, exe))
+        };
+        items.retain(|i| named(i, TypeFilter::matches));
+        if self.filter.active() {
+            items.sort_by_key(|i| !named(i, TypeFilter::begins));
+        }
         let pinned: Vec<bool> = items.iter().map(|i| is_pinned(i, &pin_list)).collect();
         if items == self.items && pinned == self.pinned && has_any == self.has_any {
             return false;
@@ -129,9 +144,11 @@ impl Panel for Overflow {
     }
 
     fn view(&self, kit: &mut Kit) {
+        let first = self.first().filter(|_| kit.focus.is_none());
         let active_name = kit
             .hover
             .or(kit.focus)
+            .or(first)
             .and_then(|id| id.checked_sub(LIST))
             .and_then(|i| self.items.get(i as usize))
             .map(|item| item.name.as_str());
@@ -159,12 +176,9 @@ impl Panel for Overflow {
                 _ => ("Hidden icons", c.secondary),
             };
             f.text_in(title_rect, label, TextRole::Subheadline, color, Align::Start);
+            self.filter.view(f, &mut column, CLEAR_FILTER);
             if self.items.is_empty() {
-                let empty_text = if self.has_any {
-                    "All icons pinned to bar"
-                } else {
-                    "No hidden icons"
-                };
+                let empty_text = if self.has_any { "No such icon" } else { "No icons" };
                 let h = f.empty(column.rest(), Some(Icon::Apps), empty_text, None);
                 column.next(h);
                 return area.top + column.used();
@@ -188,6 +202,8 @@ impl Panel for Overflow {
                 let is_item_pinned = self.pinning && self.pinned.get(i).copied().unwrap_or(false);
                 if is_item_pinned {
                     f.fill(rect, radius, c.accent_wash);
+                } else if first == Some(id) {
+                    f.fill(rect, radius, c.fill);
                 }
                 f.wash(id, rect, radius, true);
                 let bitmap = self.icons.get(i).cloned().flatten();
@@ -242,6 +258,11 @@ impl Panel for Overflow {
             self.sync(cx);
             return Effect::Redraw;
         }
+        if id == CLEAR_FILTER {
+            self.filter.clear();
+            self.sync(cx);
+            return Effect::Redraw;
+        }
         self.click(id, Button::Left, cx)
     }
 
@@ -283,7 +304,15 @@ impl Panel for Overflow {
         Effect::None
     }
 
+    fn first(&self) -> Option<HitId> {
+        (self.filter.active() && !self.items.is_empty()).then_some(LIST)
+    }
+
     fn key(&mut self, key: u16, cx: &mut Cx) -> Option<Effect> {
+        if self.filter.on_key(key) {
+            self.sync(cx);
+            return Some(Effect::Redraw);
+        }
         if key == VK_ESCAPE.0 && self.pinning {
             self.pinning = false;
             self.sync(cx);
@@ -378,6 +407,7 @@ mod tests {
             pinned: vec![false; 5],
             has_any: true,
             pinning: false,
+            filter: TypeFilter::default(),
         };
         let (list, _) = build(&panel, &mut ui.text, &look, 1.0, 600.0, (Some(LIST), None, None), false);
         // Must NOT draw a nested card inside the flyout surface.
@@ -443,6 +473,7 @@ mod tests {
             pinned: vec![true, false],
             has_any: true,
             pinning: true,
+            filter: TypeFilter::default(),
         };
         assert_eq!(panel.context_owner(LIST), None);
         let (list, _) = build(&panel, &mut ui.text, &look, 1.0, 600.0, (None, None, None), false);
@@ -456,6 +487,23 @@ mod tests {
                 .any(|op| matches!(op, Op::Fill { color, .. } if *color == theme.color.accent)),
             "pinned icon in pin mode should show an accent indicator dot"
         );
+    }
+
+    #[test]
+    fn enter_takes_the_first_icon_found() {
+        let mut ui = Ui::new().unwrap();
+        let look = Look::default();
+        let mut panel = Overflow::with(vec![
+            TrayItem { id: "10:1".into(), name: "Everything is up to date".into(), ..Default::default() },
+            TrayItem { id: "11:1".into(), name: "Muted".into(), ..Default::default() },
+        ]);
+        assert_eq!(panel.first(), None, "nothing typed yet");
+        assert!(panel.filter.on_key_plain(b'E' as u16));
+        assert_eq!(panel.first(), Some(LIST));
+        let (list, _) = build(&panel, &mut ui.text, &look, 1.0, 600.0, (None, None, None), false);
+        assert!(list.ops.iter().any(|op| matches!(op, Op::Text { text, .. } if text.as_ref() == "Everything is up to date")));
+        panel.items.clear();
+        assert_eq!(panel.first(), None);
     }
 
     /// Writes themed single-surface tray overflow renders (normal + pin mode) when
@@ -526,6 +574,7 @@ mod tests {
                 pinned: vec![true, false, false, false, false, false],
                 has_any: true,
                 pinning,
+                filter: TypeFilter::default(),
             };
             let (list, size) = build(&panel, &mut ui.text, &look, 1.0, 600.0, (hover, None, None), false);
             let image = render(&mut ui, &list, size.0, size.1).unwrap();

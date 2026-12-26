@@ -37,6 +37,8 @@ pub enum Act {
     Delete,
     Drag,
     Pin,
+    /// The window it is of, or that piece of it, live and on top.
+    Live,
     Text,
     Snippet(usize),
     Code(usize, CodeAction),
@@ -54,6 +56,8 @@ pub struct Card {
     pub reading: Option<String>,
     pub snippets: Vec<(&'static str, String)>,
     pub limit: Option<u32>,
+    /// It is of a window, which can be kept on top live.
+    pub live: bool,
     pub codes: Vec<String>,
     pub show_codes: bool,
     pub dropped: Vec<PathBuf>,
@@ -81,6 +85,7 @@ impl Card {
             compact: false,
             menu: false,
             limit: None,
+            live: false,
             codes: vec![],
             show_codes: false,
             dropped: vec![],
@@ -161,7 +166,11 @@ impl Model for Card {
             menu = menu
                 .item(item("Edit", Icon::Edit, Act::Edit))
                 .item(item("Copy", Icon::Copy, Act::Copy))
-                .item(item("Pin on top", Icon::Pin, Act::Pin))
+                .item(item("Pin on top", Icon::Pin, Act::Pin));
+            if self.live {
+                menu = menu.item(item("Keep it live on top", Icon::Eye, Act::Live));
+            }
+            menu = menu
                 .item(item("Copy text", Icon::Notes, Act::Text));
         }
         if self.small.is_some() && self.assist {

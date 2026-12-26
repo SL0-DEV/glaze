@@ -25,7 +25,6 @@ impl TypeFilter {
     }
 
     /// Whether any filter is active.
-    #[cfg(test)]
     pub fn active(&self) -> bool {
         !self.query.is_empty()
     }
@@ -43,6 +42,13 @@ impl TypeFilter {
     /// Whether `haystack` matches the active filter (case-insensitive substring).
     pub fn matches(&self, haystack: &str) -> bool {
         self.query.is_empty() || haystack.to_lowercase().contains(&self.query)
+    }
+
+    /// Whether a word of `haystack` begins with it: the better match of two.
+    pub fn begins(&self, haystack: &str) -> bool {
+        let text = haystack.to_lowercase();
+        let mut words = text.match_indices(&self.query).map(|(at, _)| text[..at].chars().next_back());
+        words.any(|before| before.is_none_or(|c| !c.is_alphanumeric()))
     }
 
     /// Handles a virtual-key press. Returns `true` when the key was consumed by the filter.
@@ -124,6 +130,7 @@ mod tests {
         assert_eq!(f.query(), "spo");
         assert!(f.matches("Spotify"));
         assert!(!f.matches("Discord"));
+        assert!(f.begins("Play Spotify") && f.begins("spotify.exe") && !f.begins("Hotspot") && f.matches("Hotspot"));
         assert!(f.on_key_plain(VK_BACK.0));
         assert_eq!(f.query(), "sp");
         assert!(f.on_key_plain(VK_ESCAPE.0));

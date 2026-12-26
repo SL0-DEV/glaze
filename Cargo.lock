@@ -1813,6 +1813,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "glaze-config",
  "glaze-desktop",
  "hyper",
  "log",

@@ -15,7 +15,7 @@ use glaze_config::agenda;
 use glaze_desktop::Monitor;
 use glaze_ui::icons::Icon;
 use glaze_ui::{
-    Align, Button, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Surface, SurfaceId,
+    Align, Button, ButtonKind, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Surface, SurfaceId,
     Text, TextRole, Ui,
 };
 
@@ -74,6 +74,7 @@ const EDGE: f32 = 12.0;
 const GAP: f32 = 8.0;
 const CARD: HitId = 1;
 const CLOSE: HitId = 2;
+const GO: HitId = 3;
 
 #[derive(Default)]
 pub(super) struct Toasts {
@@ -84,6 +85,8 @@ pub(super) struct Toasts {
 
 struct Card {
     note: Notification,
+    /// The plan it is about, when it takes place on a page.
+    plan: Option<agenda::Event>,
     icon: Option<Arc<Image>>,
     surface: Surface,
     input: Interaction,
@@ -108,7 +111,7 @@ impl Toasts {
     pub fn arrived(&mut self, ui: &mut Ui, look: &Look, notes: Vec<Notification>, monitor: &Monitor) {
         for note in notes {
             let icon = note.icon.as_deref().and_then(|path| Image::load(ui, Path::new(path)).ok()).map(Arc::new);
-            self.add(note, icon, STAYS);
+            self.add(note, icon, None, STAYS);
         }
         self.cards.truncate(MOST);
         self.place(ui, look, monitor);
@@ -118,7 +121,10 @@ impl Toasts {
     pub fn plan(&mut self, ui: &mut Ui, look: &Look, event: &agenda::Event, minutes: i64, monitor: &Monitor) {
         let clock = crate::widgets::time::display_event_time(&event.time);
         let body = if minutes == 0 { format!("Now · {clock}") } else { format!("In {minutes} min · {clock}") };
-        self.show(ui, look, note(PLAN, "Calendar", event.title.clone(), body), if minutes == 0 { STARTS } else { STAYS }, monitor);
+        let plan = Some(event.clone()).filter(|event| crate::agenda::way(&event.link).is_some());
+        self.add(note(PLAN, "Calendar", event.title.clone(), body), None, plan, if minutes == 0 { STARTS } else { STAYS });
+        self.cards.truncate(MOST);
+        self.place(ui, look, monitor);
     }
 
     /// Counts along while clips are pasted in order, and goes when that ends. Closing it ends it.
@@ -142,12 +148,12 @@ impl Toasts {
     }
 
     fn show(&mut self, ui: &mut Ui, look: &Look, note: Notification, stays: Duration, monitor: &Monitor) {
-        self.add(note, None, stays);
+        self.add(note, None, None, stays);
         self.cards.truncate(MOST);
         self.place(ui, look, monitor);
     }
 
-    fn add(&mut self, note: Notification, icon: Option<Arc<Image>>, stays: Duration) {
+    fn add(&mut self, note: Notification, icon: Option<Arc<Image>>, plan: Option<agenda::Event>, stays: Duration) {
         let surface = match Surface::new(Kind::Popup { activate: false }, "Notification", Role::Group) {
             Ok(surface) => surface,
             Err(error) => return log::warn!("notification: {error:#}"),
@@ -157,7 +163,7 @@ impl Toasts {
         // What an app says under the same id takes the old one's place.
         self.cards.retain(|card| card.note.id != note.id);
         let until = came + stays;
-        self.cards.insert(0, Card { note, icon, surface, input: Interaction::default(), over: false, came, until });
+        self.cards.insert(0, Card { note, plan, icon, surface, input: Interaction::default(), over: false, came, until });
     }
 
     /// Puts the cards one below the other, and shows new ones.
@@ -167,7 +173,7 @@ impl Toasts {
         let right = monitor.work.x + monitor.work.width - px(EDGE);
         let mut top = monitor.work.y + px(EDGE);
         self.cards.retain_mut(|card| {
-            let (list, size) = view(&mut ui.text, look, s, &card.input, &card.note, card.icon.as_ref());
+            let (list, size) = view(&mut ui.text, look, s, &card.input, &card.note, card.icon.as_ref(), card.go());
             let origin = (right - size.0 as i32, top);
             top += size.1 as i32 + px(GAP);
             let new = !card.surface.is_visible();
@@ -225,6 +231,12 @@ impl Toasts {
                         true
                     }
                     (Button::Left, Some(CLOSE)) => card.input.pressed == Some(CLOSE),
+                    (Button::Left, Some(GO)) if card.input.pressed == Some(GO) => {
+                        if let Some(plan) = &card.plan {
+                            crate::agenda::go(Some(plan.id), &plan.date, &plan.link);
+                        }
+                        true
+                    }
                     (Button::Middle, Some(_)) => true,
                     _ => false,
                 };
@@ -255,6 +267,11 @@ impl Toasts {
 }
 
 impl Card {
+    /// What its button says.
+    fn go(&self) -> Option<&'static str> {
+        crate::agenda::way(&self.plan.as_ref()?.link)
+    }
+
     fn fading(&self, now: Instant) -> bool {
         now < self.came + FADES || (!self.over && now >= self.until)
     }
@@ -272,6 +289,7 @@ fn view(
     input: &Interaction,
     note: &Notification,
     icon: Option<&Arc<Image>>,
+    go: Option<&'static str>,
 ) -> (DisplayList, (u32, u32)) {
     let theme = look.theme();
     let mut f = Frame::new(text, &theme, s, input);
@@ -279,10 +297,13 @@ fn view(
     let (pad, width) = (f.px(theme.metrics.pad + 2.0), f.px(WIDTH));
     let slot = f.px(32.0);
     let words = Rect::new(pad + slot + f.px(12.0), pad, width - pad * 2.0 - slot - f.px(12.0), 0.0);
+    // Its button stands beside what it says.
+    let button = go.map_or(0.0, |go| f.button_size(go, false).0);
+    let said = words.width() - if go.is_some() { button + f.px(12.0) } else { 0.0 };
     // One that is only a picture says at least whose it is.
     let title = if note.title.is_empty() { "New notification" } else { &note.title };
     let body = note.body.trim();
-    let lines = if body.is_empty() { 0 } else { f.line_count(body, TextRole::Callout, words.width(), 3) };
+    let lines = if body.is_empty() { 0 } else { f.line_count(body, TextRole::Callout, said, 3) };
     let (small, head, line) =
         (f.line(TextRole::Footnote), f.line(TextRole::Headline), f.line(TextRole::Callout));
     let gap = f.px(2.0);
@@ -303,9 +324,14 @@ fn view(
     }
     f.text_in(app, &note.app, TextRole::Footnote, c.secondary, Align::Start);
     let top = pad + small + gap;
-    f.text_in(Rect::new(words.left, top, words.width(), head), title, TextRole::Headline, c.label, Align::Start);
+    f.text_in(Rect::new(words.left, top, said, head), title, TextRole::Headline, c.label, Align::Start);
     if lines > 0 {
-        f.paragraph(words.left, top + head, words.width(), body, TextRole::Callout, c.secondary, 3);
+        f.paragraph(words.left, top + head, said, body, TextRole::Callout, c.secondary, 3);
+    }
+    if let Some(go) = go {
+        let tall = f.px(28.0);
+        let middle = top + (height - pad - top) / 2.0;
+        f.button(GO, Rect::new(width - pad - button, (middle - tall / 2.0).round(), button, tall), go, None, ButtonKind::Filled, true);
     }
     (f.list, (width as u32, height as u32))
 }
@@ -325,13 +351,14 @@ pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, Displa
     };
     let hover = Interaction { hover: Some(CARD), ..Default::default() };
     [
-        ("toast", note("Lunch on Friday?", "The new place by the river has a table for four at one. Shall I take it?"), &hover),
-        ("toast-short", note("Backup finished", ""), &Interaction::default()),
-        ("toast-battery", low(super::batteries::Low { name: Some("WH-1000XM5".into()), percent: 15 }), &Interaction::default()),
+        ("toast", note("Lunch on Friday?", "The new place by the river has a table for four at one. Shall I take it?"), &hover, None),
+        ("toast-short", note("Backup finished", ""), &Interaction::default(), None),
+        ("toast-battery", low(super::batteries::Low { name: Some("WH-1000XM5".into()), percent: 15 }), &Interaction::default(), None),
+        ("toast-call", super::toasts::note(PLAN, "Calendar", "Weekly planning with the whole team".into(), "In 5 min · 10:00".into()), &hover, Some("Join")),
     ]
     .into_iter()
-    .map(|(name, note, input)| {
-        let (list, size) = view(text, look, 1.0, input, &note, None);
+    .map(|(name, note, input, go)| {
+        let (list, size) = view(text, look, 1.0, input, &note, None, go);
         (name, list, size)
     })
     .collect()

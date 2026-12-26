@@ -50,7 +50,13 @@ Open **History** on the card or run `glaze-capture --history` for the newest 100
 
 **Studio → Settings → Apps → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
 
-Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock picture** turns click-through off.
+Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel or drag a corner to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock** on it turns click-through off.
+
+### A window on top, live
+
+Choose **Live** (**W** or `glaze-capture --live`), then click a window or drag around the piece of it you want to watch: a build's last lines, a stream, a chat. It floats in the corner as a small live picture, and you go on in other windows. The window can lie behind others while you do. It is moved, resized and closed like a pinned picture; double-click goes to the window. After an ordinary capture of a window, **Keep it live on top** is in the card's menu. The dock's right-click menu and the launcher's actions of a window have it for the whole window, and agents use `window_move` to `live-on-top`.
+
+The picture stands still while the window is minimized, and goes when it closes. Windows draws it, as it draws the taskbar's previews: Glaze reads nothing from the program and puts nothing into it.
 
 **Use Glaze for screenshots** gives it Print Screen and Win+Shift+S. It's off until you turn it on. Alt+Print Screen and Win+Print Screen stay with Windows.
 

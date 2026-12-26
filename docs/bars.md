@@ -450,7 +450,7 @@ serialized command envelope.
 | shelf | Files put aside, with their number; a click opens them. On its own as long as something is on it. See "The shelf" |
 | timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
 | visualizer | Bars that move with whatever is playing |
-| live | One pill for what matters right now: a timer that ran out, a new notification, the volume while it changes, a plan that is about to start, the song with its cover, a running timer. With none of them it is not there. A click on it opens the home panel, one on its picture pauses the song or the timer; a message opens its app, or copies the sign-in code in it; a middle click goes to the next song, the wheel changes the volume. `messages` (`all`, `codes`, `off`) says which notifications it takes; without it, all of them where Windows shows none itself and those with a code otherwise. On a screen that shows it, the volume keys open no panel of their own |
+| live | One pill for what matters right now: a timer that ran out, a new notification, the volume while it changes, a plan that is about to start (with a button for its call), the song with its cover, a running timer. With none of them it is not there. A click on it opens the home panel, one on its picture pauses the song or the timer; a message opens its app, or copies the sign-in code in it; a middle click goes to the next song, the wheel changes the volume. `messages` (`all`, `codes`, `off`) says which notifications it takes; without it, all of them where Windows shows none itself and those with a code otherwise. On a screen that shows it, the volume keys open no panel of their own |
 | microphone, brightness, dnd, awake, theme | A switch each; the wheel changes a level |
 | bluetooth | Click opens the paired devices; a middle click switches the radio |
 | privacy, keys | Only there while an app uses the camera or microphone, or Caps Lock is on |
@@ -642,6 +642,9 @@ compatible with older readers). Each entry matches case-insensitively by canonic
 or bare executable filename (`onedrive.exe`). Icons can be pinned and unpinned directly from the
 overflow panel via its header pin toggle or Shift+left-click, and pinned bar icons can be returned
 to overflow via Shift+right-click -> "Move to hidden icons".
+Win+B opens the panel from anywhere. Typing in it finds an icon by its name or its program's, on the
+bar or not; Enter clicks the first one, the arrows go to another, and the keyboard's menu key opens
+its menu.
 
 Well-known Windows system tray icons (Bluetooth, Windows Security, Safely Remove Hardware, OneDrive,
 Location, Voice Access / microphone, Windows Update, Touch Keyboard, Volume, Network, Battery,
@@ -704,10 +707,10 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 | Mixer | The volume, the outputs and the microphones (a click makes one the default, at once), and a type-to-filter volume and mute per app | `mixer` lane, refreshed by session events |
 | Language | Keyboard header, type-to-filter installed layouts in a grouped card with short codes, the front app's checked; choosing switches it | `flyouts::language` |
 | Power | Power header, grouped card separating immediate actions (lock, sleep) from session-ending ones (sign out, restart, shut down); the last three show a destructive confirmation that Escape cancels back to the list | `system::power` |
-| TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons in a grouped card; left and right clicks go to the app as from the bar, and it stays open behind an icon's menu (see below) | `Bars::tray`, `Bars::click_tray` |
+| TrayOverflow | Hidden icons header showing the hovered/focused icon's name, unpinned tray icons (every one while typing); left and right clicks go to the app as from the bar, and it stays open behind an icon's menu (see below) | `Bars::tray`, `Bars::click_tray` |
 | Launcher | One field over apps, open windows, files, settings, commands, themes, links and snippets, with answers while typing, clipboard history and emoji; see [launcher.md](launcher.md) | `apps.json` caches Start entries; `launcher.json` keeps what was chosen, short names and hidden results |
 
-- **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
+- **Win, Win+N, Win+A, Win+B** open the launcher, notifications, quick settings and the tray, through the existing
   `winkey` hook, installed while `launcher.winKey` is on and the taskbar is hidden; a fullscreen app
   in front keeps the key for Windows. Pressing the same shortcut again closes it.
 - **Win and a number** opens the dock's app at that place, brings its window to the front, goes on to
@@ -759,7 +762,7 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   menu ends the overflow takes the foreground back. The hooks and a 50 ms check exist only
   while the hold does.
 - **Placement:** centred under (or over) the clicked module, a gap from the bar's band, inside the
-  work area; the launcher centred high on the monitor. Win+N and Win+A anchor at the work area's
+  work area; the launcher centred high on the monitor. Win+N, Win+A and Win+B anchor at the work area's
   top right corner.
 - **Motion:** position and alpha only, on a spring (~0.35 s), on a ticker armed only while it
   moves. It is visible from its first frame (alpha starts at 45%).

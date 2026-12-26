@@ -1,10 +1,11 @@
 //! What agents can do with the windows of any app: see where they are, move one, and keep and
 //! bring back whole layouts.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use glaze_bars::arrange::{Place, next_display};
 use glaze_bars::layouts::{self, Kept};
 use glaze_bars::system;
+use glaze_config::programs::Program;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,17 +39,26 @@ enum To {
 enum Other {
     NextDisplay,
     Minimized,
+    /// It stays, and a small live picture of it lies on top of everything.
+    LiveOnTop,
 }
 
 pub fn put(input: &Move) -> Result<Value> {
     let open = layouts::windows();
     let before = find(&open, &input.window)?;
     let window = before.window;
+    if input.to == To::Other(Other::LiveOnTop) {
+        // Started here and not on a thread of its own: `glaze-ctl` ends as soon as it has answered.
+        let capture = Program::Capture.path().context("Glaze Capture isn’t installed.")?;
+        std::process::Command::new(capture).args(["--live", &window.to_string()]).spawn()?;
+        return Ok(told(before));
+    }
     layouts::remember(window);
     match input.to {
         To::Place(place) => place.put(system::hwnd(window)),
         To::Other(Other::NextDisplay) => next_display(system::hwnd(window)),
         To::Other(Other::Minimized) => system::minimize(system::hwnd(window)),
+        To::Other(Other::LiveOnTop) => {}
     }
     // The window moves when it gets to it. One that was there already never does.
     let mut now = None;
@@ -132,7 +142,7 @@ mod tests {
     fn every_place_an_agent_is_offered_is_known() {
         let schema = (glaze_agent::tool("window_move").unwrap().input)();
         let places = schema["properties"]["to"]["enum"].as_array().unwrap();
-        assert_eq!(places.len(), 18);
+        assert_eq!(places.len(), 19);
         for place in places {
             serde_json::from_value::<To>(place.clone()).unwrap();
         }

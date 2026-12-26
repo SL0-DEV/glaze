@@ -73,7 +73,8 @@ const HOLD: HitId = 17;
 const CANCEL: HitId = 18;
 const BESIDE: HitId = 19;
 /// Pastes what was chosen one after the other.
-const APART: HitId = 20;
+// 20 and 21 are `ask`’s, which shows within this panel.
+const APART: HitId = 22;
 const TAB: HitId = 40;
 const ACTION: HitId = 100;
 
@@ -1518,6 +1519,7 @@ impl Launcher {
                 self.relist(cx);
             }
             Act::MinimizeWindow(window) => system::minimize(system::hwnd(window)),
+            Act::LiveWindow(window) => _ = item::launch("capture", &["--live", &window.to_string()]),
             Act::ForceQuit(window) => {
                 return self.cover(Over::Confirm {
                     question: format!("End {} now?", if item.detail.is_empty() { &item.name } else { &item.detail }),

@@ -8,7 +8,10 @@ use glaze_ui::{
     platform::windows::host as system,
 };
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+};
 
 /// Where an overlay goes, in the desktop's own pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +58,8 @@ impl<M: Model> Overlay<M> {
         overlay.rt.present(&mut overlay.surface, place.at)?;
         overlay.surface.show();
         if focus {
-            log::debug!("{title}: focus {}", overlay.surface.take_focus());
+            let how = overlay.surface.take_focus();
+            log::debug!("{title}: focus {how}");
         }
         Ok(overlay)
     }
@@ -80,7 +84,9 @@ impl<M: Model> Overlay<M> {
     /// Takes the keyboard, also where [`new`](Self::new) left it alone.
     pub fn focus(&self) {
         self.surface.set_no_activate(false);
-        log::debug!("overlay focus {}", self.surface.take_focus());
+        // Not within the log line: what is there runs only while such lines are written.
+        let how = self.surface.take_focus();
+        log::debug!("overlay focus {how}");
     }
     pub fn click_through(&self, through: bool) {
         self.surface.set_click_through(through);
@@ -94,7 +100,16 @@ impl<M: Model> Overlay<M> {
     pub fn hwnd(&self) -> HWND {
         self.surface.hwnd()
     }
+    /// While a button is down the pointer is this view's, also where a quick drag has left it.
     pub fn handle(&mut self, event: &Event) {
+        // SAFETY: this thread's own window, and only its own hold is given up.
+        unsafe {
+            match event {
+                Event::Press(..) | Event::DoubleClick(..) => _ = SetCapture(self.hwnd()),
+                Event::Release(..) if GetCapture() == self.hwnd() => _ = ReleaseCapture(),
+                _ => {}
+            }
+        }
         match event {
             Event::Key(vk) => self.rt.key_with(*vk, system::modifiers()),
             Event::Invoke(hit) => match self.surface.take_accessibility_action(*hit) {

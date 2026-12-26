@@ -5,6 +5,7 @@
 //! Missing fields take their defaults, so older files keep working.
 
 pub mod agenda;
+pub mod calls;
 pub mod apps;
 mod apps_options;
 mod arrange;

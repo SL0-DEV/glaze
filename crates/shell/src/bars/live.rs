@@ -9,6 +9,7 @@ use glaze_ui::{Image, Op, Point, Rect, Rgba, Text, TextStyle, kit};
 
 use super::modules::left;
 use super::services::Model;
+use crate::agenda;
 
 /// How long a changed volume shows.
 pub const HEARD: Duration = Duration::from_millis(1600);
@@ -26,6 +27,8 @@ const BAR: f32 = 96.0;
 const SONG: f32 = 168.0;
 /// The widest a message or a plan gets.
 const SAYS: f32 = 260.0;
+/// The button of a plan that takes place on a page.
+pub const WAY: f32 = 46.0;
 const GAP: f32 = 8.0;
 
 #[derive(Clone)]
@@ -34,7 +37,8 @@ pub enum Live {
     Song { title: String, artist: String, cover: Option<Arc<Image>>, playing: bool },
     /// `passed` from 0 to 1. The name may be empty.
     Timer { name: String, left: String, passed: f32, over: bool },
-    Event { title: String, when: String },
+    /// `way`: what the button to its page says, if it takes place on one.
+    Event { title: String, when: String, way: Option<&'static str> },
     Message { app: String, title: String, body: String, icon: Option<Arc<Image>>, code: Option<String>, copied: bool },
 }
 
@@ -65,7 +69,7 @@ impl Live {
         }
         let near = more.near.as_ref().map(|(event, minutes)| {
             let when = if *minutes == 0 { "Now".into() } else { format!("In {minutes} min") };
-            (Self::Event { title: event.title.clone(), when }, *minutes)
+            (Self::Event { title: event.title.clone(), when, way: agenda::way(&event.link) }, *minutes)
         });
         // It comes before the song when it is first near and when it is about to start.
         if let Some((event, _)) = near.as_ref().filter(|(_, minutes)| *minutes <= 2 || *minutes == 10) {
@@ -95,7 +99,7 @@ impl Live {
             Self::Timer { name, left, over: true, .. } if name.is_empty() => left.clone(),
             Self::Timer { name, over: true, .. } => format!("{name} is done"),
             Self::Timer { name, left, .. } => format!("{}: {left} left", if name.is_empty() { "Timer" } else { name }),
-            Self::Event { title, when } => format!("{title}: {}", when.to_lowercase()),
+            Self::Event { title, when, .. } => format!("{title}: {}", when.to_lowercase()),
             Self::Message { app, code: Some(code), .. } => format!("{app}: code {code}"),
             Self::Message { app, title, body, .. } => [app.as_str(), title, body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": "),
         }
@@ -170,7 +174,9 @@ impl Pill {
             }
             // The widest digits, so a second gone by doesn't move the bar.
             Live::Timer { name, left, .. } => m.side * 0.8 + m.gap + m.words(text, &still(left), name).min(SONG * s),
-            Live::Event { title, when } => m.side * 0.8 + m.gap + m.words(text, title, &still(when)).min(SAYS * s),
+            Live::Event { title, when, way } => {
+                m.side * 0.8 + m.gap + m.words(text, title, &still(when)).min(SAYS * s) + way.map_or(0.0, |_| m.gap + WAY * s)
+            }
             Live::Message { title, body, .. } => {
                 let (first, second) = self.live.said().unwrap_or((title, body));
                 m.side + m.gap + m.words(text, first, second).min(SAYS * s)
@@ -202,8 +208,8 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
         f.label_styled(x, (middle - height / 2.0).round(), &fitted, style, ink, room);
     };
     // Two texts: one over the other, or side by side in a low bar.
-    let words = |f: &mut kit::Frame, x: f32, first: &str, second: &str, ink: Rgba| {
-        let room = right - x;
+    let words = |f: &mut kit::Frame, x: f32, end: f32, first: &str, second: &str, ink: Rgba| {
+        let room = end - x;
         if m.tall && !second.is_empty() {
             line(f, x, middle - 7.5 * s, first, &m.title, ink, room);
             line(f, x, middle + 7.5 * s, second, &m.small, c.secondary, room);
@@ -251,7 +257,7 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
                     f.icon(art, Icon::Music, side / s * 0.56, c.on_accent);
                 }
             }
-            words(f, art.right + m.gap, title, artist, if *playing { ink } else { c.secondary });
+            words(f, art.right + m.gap, right, title, artist, if *playing { ink } else { c.secondary });
         }
         Live::Message { icon, code, .. } => {
             let side = m.side;
@@ -267,13 +273,22 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
                 (None, None) => f.icon(slot, Icon::Message, side / s * 0.56, c.accent),
             }
             if let Some((first, second)) = live.said() {
-                words(f, slot.right + m.gap, first, second, ink);
+                words(f, slot.right + m.gap, right, first, second, ink);
             }
         }
-        Live::Event { title, when } => {
+        Live::Event { title, when, way } => {
             let side = m.side * 0.8;
             f.icon(Rect::new(x, middle - side / 2.0, side, side), Icon::Calendar, side / s * 0.8, c.accent);
-            words(f, x + side + m.gap, title, when, ink);
+            let mut end = right;
+            if let Some(way) = way {
+                let tall = (rect.height() - 8.0 * s).min(24.0 * s).round();
+                let button = Rect::new((right - WAY * s).round(), (middle - tall / 2.0).round(), (WAY * s).round(), tall);
+                f.fill(button, f.control_radius(tall), c.accent);
+                let width = f.text.measure(way, &m.title).0;
+                line(f, (button.left + (button.width() - width) / 2.0).round(), middle, way, &m.title, c.on_accent, button.width());
+                end = button.left - m.gap;
+            }
+            words(f, x + side + m.gap, end, title, when, ink);
         }
         Live::Timer { name, left, passed, over } => {
             let side = m.side * 0.8;
@@ -285,7 +300,7 @@ fn draw(f: &mut kit::Frame, live: &Live, rect: Rect, m: &Measures, ink: Rgba) {
                 ring(f, slot, 1.0 - passed, tone, ink.with_alpha(ink.a * 0.2));
             }
             x += side + m.gap;
-            words(f, x, left, name, if *over { tone } else { ink });
+            words(f, x, right, left, name, if *over { tone } else { ink });
         }
     }
 }
