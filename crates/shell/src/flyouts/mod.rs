@@ -135,6 +135,7 @@ struct Request {
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
     static SOUNDS: RefCell<Vec<(Option<Who>, winkey::Sound)>> = const { RefCell::new(Vec::new()) };
+    static ANSWERS: RefCell<Vec<Notification>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Opens flyout `kind` for `anchor_rect` (the clicked module, in physical **screen** pixels) on
@@ -155,6 +156,11 @@ pub fn run(id: &str, anchor: Rect, monitor: &Monitor) -> bool {
 /// A program made louder, quieter or silent from a bar; `None`: the one in front.
 pub fn program_sound(who: Option<Who>, key: winkey::Sound) {
     SOUNDS.with_borrow_mut(|sounds| sounds.push((who, key)));
+}
+
+/// Shows a notification as a card with its buttons, and its field open where it has one.
+pub fn answer(note: Notification) {
+    ANSWERS.with_borrow_mut(|answers| answers.push(note));
 }
 
 /// A program whose volume is asked for.
@@ -205,6 +211,10 @@ pub enum PanelCommand {
     WifiSettings,
     MuteNotificationApp(String),
     UnmuteNotificationApp(String),
+    /// A button of a notification of the center: its id, and which.
+    PressNotification(u32, usize),
+    /// Shows one as a card, to reply in its field.
+    AnswerNotification(Box<Notification>),
     /// A plan or a to-do of the shared list.
     Forget(u64),
     /// Something with one thing on the shelf.
@@ -238,6 +248,8 @@ pub enum Reply {
     /// Batteries that run low, each said once.
     Low(Vec<batteries::Low>),
     NotificationIcons(Vec<(String, Option<String>)>),
+    /// What notifications can do beyond a click that opens their app.
+    NotificationOffers(Vec<(u32, glaze_bars::flyouts::toast::Offer)>),
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
     Files(Vec<glaze_bars::flyouts::index::RecentFile>),
@@ -1179,6 +1191,11 @@ impl Flyouts {
                         }
                     })
                 }
+            }
+        }
+        for note in ANSWERS.take() {
+            if let Some(monitor) = monitor_at(None) {
+                self.toasts.answer(ui, &self.look, note, &monitor);
             }
         }
         while let Ok(reply) = self.replies.try_recv() {
@@ -2191,6 +2208,10 @@ impl Flyouts {
                 // SAFETY: read-only foreground query.
                 let elsewhere = matches!(event, Event::Deactivated)
                     && unsafe { GetForegroundWindow() } != self.surface.hwnd();
+                if let glaze_ui::Outcome::Chosen(PanelCommand::AnswerNotification(note)) = outcome {
+                    self.close(ui);
+                    return answer(*note);
+                }
                 if let glaze_ui::Outcome::Chosen(command) = outcome {
                     self.with_panel(ui, bars, |panel, cx| panel.command(command, cx));
                 }

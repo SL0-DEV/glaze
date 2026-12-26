@@ -38,7 +38,7 @@ screens instead of the 83 MB here, because the card's driver comes with it.
 | Taskbar, Start, search, tray icons | The dock, the top bar and the launcher |
 | Alt+Tab, Win+Tab | The [window switcher](bars.md#window-switcher) |
 | Volume keys, input language (Win+Space) | A small panel of Glaze's |
-| Notifications | Cards in the upper right corner; a click opens the app. Do not disturb holds them back. Buttons and reply fields in them don't work |
+| Notifications | Cards in the upper right corner; a click opens what it is about, their buttons work, and you can reply in those that have a field for it. Do not disturb holds them back |
 | Win+D, M, Shift+M, Home, 1 to 9, X, Pause | Glaze's |
 | Programs that start with Windows, Store apps too | Started by `glaze-logon`, without those you switched off |
 

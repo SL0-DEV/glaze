@@ -18,6 +18,8 @@ use windows::UI::Notifications::Management::{
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+use super::toast::Offer;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notification {
@@ -33,6 +35,9 @@ pub struct Notification {
     pub body: String,
     /// When it arrived, ms since the epoch.
     pub at: u64,
+    /// What it can do, once that was asked for.
+    #[serde(skip)]
+    pub offer: Option<Offer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -177,6 +182,7 @@ impl NotificationsLane {
                         .CreationTime()
                         .map(|t| epoch_ms(t.UniversalTime))
                         .unwrap_or(0),
+                    offer: None,
                 })
             })
             .collect();
@@ -258,6 +264,7 @@ mod tests {
             title: String::new(),
             body: String::new(),
             at,
+            offer: None,
         };
         let mut list = vec![n(1, 10), n(2, 30), n(3, 20)];
         order(&mut list);

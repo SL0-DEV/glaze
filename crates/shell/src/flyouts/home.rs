@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use glaze_bars::clock;
 use glaze_bars::flyouts::notifications::Notification;
-use glaze_bars::system;
+use glaze_bars::flyouts::toast;
 use glaze_config::time::TimeConfig;
 use glaze_integrations::{Data, Lease, Provider};
 use glaze_ui::calendar::Date;
@@ -569,8 +569,8 @@ impl Panel for Home {
             }
             _ => {
                 let message = id.checked_sub(MESSAGES).and_then(|i| self.messages.get(i as usize));
-                let Some(app) = message.and_then(|m| m.aumid.as_ref()) else { return Effect::None };
-                system::open(format!("shell:AppsFolder\\{app}"));
+                let Some((id, app)) = message.and_then(|m| Some((m.id, m.aumid.clone()?))) else { return Effect::None };
+                toast::press(app, id, None, None, String::new());
                 return Effect::Close;
             }
         }

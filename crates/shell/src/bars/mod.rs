@@ -57,6 +57,7 @@ pub(crate) use readings::{Timer, ring};
 pub use services::OpenWindow;
 use live::Live;
 use glaze_bars::flyouts::notifications::Notification;
+use glaze_bars::flyouts::toast;
 use services::Services;
 use std::{
     collections::BTreeMap,
@@ -2546,13 +2547,15 @@ impl Bars {
                 }
             }
             (Some(Live::Message { .. }), Trigger::Left | Trigger::Right | Trigger::Middle) => {
-                if let Some(message) = self.services.model.more.message.take()
-                    && input == Trigger::Left
-                {
-                    if let Some((kind, _)) = flyouts::toasts::own(message.note.id) {
+                let message = self.services.model.more.message.take();
+                let more = |note: &Notification| note.offer.as_ref().is_some_and(|offer| !offer.buttons.is_empty());
+                if let Some(message) = message.filter(|m| input == Trigger::Left || input == Trigger::Right && more(&m.note)) {
+                    if input == Trigger::Right {
+                        flyouts::answer(message.note);
+                    } else if let Some((kind, _)) = flyouts::toasts::own(message.note.id) {
                         flyouts::open(kind, place, monitor);
                     } else if let Some(aumid) = message.note.aumid {
-                        system::open(format!("shell:AppsFolder\\{aumid}"));
+                        toast::press(aumid, message.note.id, message.note.offer, None, String::new());
                     }
                 }
             }

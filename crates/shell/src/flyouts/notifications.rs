@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use glaze_bars::flyouts::index::epoch_ms;
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
+use glaze_bars::flyouts::toast::{self, Offer};
 use glaze_bars::flyouts::toggles;
 use glaze_bars::system;
 use glaze_integrations::{Action, Availability, Data, Lease, Provider};
@@ -132,6 +133,10 @@ pub struct Center {
     revision: u64,
     generation: u64,
     logos: HashMap<String, Option<String>>,
+    /// Those whose offers were asked for.
+    asked: BTreeSet<u32>,
+    /// What each can do, once Windows said so.
+    offers: HashMap<u32, Offer>,
     error: Option<String>,
     availability: Availability,
     /// App keys muted by the user (persisted in `%LOCALAPPDATA%\glaze\muted-notifications.json`).
@@ -183,6 +188,8 @@ impl Center {
             revision: u64::MAX,
             generation: crate::integrations::generation(),
             logos: HashMap::new(),
+            asked: BTreeSet::new(),
+            offers: HashMap::new(),
             error,
             availability: Availability::Connecting,
             muted_apps: load_muted_apps(),
@@ -211,6 +218,8 @@ impl Center {
             revision: 0,
             generation: crate::integrations::generation(),
             logos: HashMap::new(),
+            asked: BTreeSet::new(),
+            offers: HashMap::new(),
             error: None,
             availability: Availability::Live,
             muted_apps: BTreeSet::new(),
@@ -283,6 +292,35 @@ impl Center {
             .collect()
     }
 
+    /// The menu of a card: what its app offers with it, then muting the app.
+    fn options(&self, g: usize, i: usize) -> Vec<Entry<PanelCommand>> {
+        let group = &self.groups[g];
+        let note = &group.items[i];
+        let mut entries = Vec::new();
+        if let Some(offer) = self.offers.get(&note.id) {
+            if offer.sends().is_some() {
+                let note = Notification { offer: Some(offer.clone()), ..note.clone() };
+                entries.push(Entry::action("Reply", PanelCommand::AnswerNotification(note.into())));
+            }
+            let others = offer.buttons.iter().enumerate().filter(|(_, button)| !button.sends);
+            entries.extend(others.map(|(at, button)| Entry::action(&button.label, PanelCommand::PressNotification(note.id, at))));
+            if !entries.is_empty() {
+                entries.push(Entry::Separator);
+            }
+        }
+        let mute = PanelCommand::MuteNotificationApp(group.key.clone());
+        entries.push(Entry::action(&format!("Mute {}", group.app), mute));
+        entries
+    }
+
+    /// Passes a click on to the app of the notification, on one of its buttons or on itself.
+    fn press(&mut self, id: u32, button: Option<usize>) -> Effect {
+        let note = self.groups.iter().flat_map(|group| &group.items).find(|note| note.id == id);
+        let Some(app) = note.and_then(|note| note.aumid.clone()) else { return Effect::None };
+        toast::press(app, id, self.offers.remove(&id), button, String::new());
+        Effect::Close
+    }
+
     /// Count of retained notifications currently hidden by per-app mute.
     fn muted_count(&self) -> usize {
         self.groups
@@ -318,6 +356,7 @@ pub(super) fn card(card: glaze_integrations::notifications::Card) -> Notificatio
         title: card.title,
         body: card.body,
         at: glaze_bars::flyouts::notifications::epoch_ms(card.at),
+        offer: None,
     }
 }
 
@@ -635,10 +674,7 @@ impl Panel for Center {
                         return Effect::Redraw;
                     }
                     2 => {
-                        self.menu_entries = vec![Entry::action(
-                            &format!("Mute {}", group.app),
-                            PanelCommand::MuteNotificationApp(group.key.clone()),
-                        )];
+                        self.menu_entries = self.options(g, i);
                         return Effect::Menu;
                     }
                     _ => {}
@@ -647,12 +683,7 @@ impl Panel for Center {
                     self.open.insert(group.key.clone());
                     return Effect::Redraw;
                 }
-                // A card opens its app (toasts can't be activated from here).
-                if let Some(aumid) = &group.items[i].aumid {
-                    system::open(format!("shell:AppsFolder\\{aumid}"));
-                    return Effect::Close;
-                }
-                Effect::None
+                self.press(group.items[i].id, None)
             }
             _ => Effect::None,
         }
@@ -680,14 +711,10 @@ impl Panel for Center {
             return Effect::None;
         };
         let cards = self.cards();
-        let Some(&(g, _)) = cards.get((offset / 3) as usize) else {
+        let Some(&(g, i)) = cards.get((offset / 3) as usize) else {
             return Effect::None;
         };
-        let group = &self.groups[g];
-        self.menu_entries = vec![Entry::action(
-            &format!("Mute {}", group.app),
-            PanelCommand::MuteNotificationApp(group.key.clone()),
-        )];
+        self.menu_entries = self.options(g, i);
         Effect::Menu
     }
 
@@ -702,6 +729,7 @@ impl Panel for Center {
                 save_muted_apps(&self.muted_apps);
                 Effect::Redraw
             }
+            PanelCommand::PressNotification(id, button) => self.press(id, Some(button)),
             PanelCommand::UnmuteNotificationApp(key) => {
                 self.muted_apps.remove(&key);
                 save_muted_apps(&self.muted_apps);
@@ -747,6 +775,10 @@ impl Panel for Center {
                     }
                     return self.accept(list, cx);
                 }
+                false
+            }
+            Reply::NotificationOffers(offers) => {
+                self.offers.extend(offers.iter().cloned());
                 false
             }
             Reply::NotificationAccess(result) => {
@@ -796,7 +828,7 @@ impl Panel for Center {
         self.error = state.action_error;
         if let Some(Data::Notifications(state)) = state.data {
             let mut pending = BTreeSet::new();
-            let notifications = state
+            let notifications: Vec<Notification> = state
                 .cards
                 .into_iter()
                 .map(|c| {
@@ -811,6 +843,13 @@ impl Panel for Center {
                     n
                 })
                 .collect();
+            let shown: BTreeSet<u32> = notifications.iter().map(|n| n.id).collect();
+            let new: Vec<u32> = shown.difference(&self.asked).copied().collect();
+            self.asked = shown;
+            if !new.is_empty() {
+                let offer = |id| toast::offer(id).map(|offer| (id, offer));
+                cx.lanes.apps(move |_| Reply::NotificationOffers(new.into_iter().filter_map(offer).collect()));
+            }
             if !pending.is_empty() {
                 let ids: Vec<_> = pending.into_iter().collect();
                 for id in &ids {
@@ -1075,6 +1114,7 @@ mod tests {
                 body: "A body long enough to wrap onto a second line of the card in the list."
                     .into(),
                 at: now - u64::from(i) * 7 * 60_000,
+                offer: None,
             })
             .collect();
         let mut center = Center::fixture(Data::Notifications(Default::default()));
@@ -1115,6 +1155,25 @@ mod tests {
         let cleared = height(&empty, full);
         assert_eq!(cleared, height(&empty, 0));
         assert!(cleared < full);
+    }
+
+    #[test]
+    fn a_cards_menu_has_what_its_app_offers() {
+        let mut center = many();
+        let labels = |center: &Center| -> Vec<String> {
+            let label = |entry| match entry {
+                Entry::Action { label, .. } => label,
+                _ => "-".into(),
+            };
+            center.options(0, 0).into_iter().map(label).collect()
+        };
+        let [mute] = &labels(&center)[..] else { panic!("only muting its app") };
+        let mute = mute.clone();
+        let offer = Offer::read(
+            r#"<toast><actions><input id="t" type="text"/><action content="Send" arguments="1" hint-inputId="t"/><action content="Like" arguments="2"/></actions></toast>"#,
+        );
+        center.offers.insert(center.groups[0].items[0].id, offer.expect("read"));
+        assert_eq!(labels(&center), ["Reply", "Like", "-", &mute]);
     }
 
     /// The scroll bug: wheel over the list scrolled whole cards, resized the flyout, and the

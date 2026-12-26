@@ -9,6 +9,7 @@ pub mod lights;
 pub mod mixer;
 pub mod notifications;
 pub mod quick;
+pub mod toast;
 pub mod toggles;
 pub mod unfold;
 pub mod vpn;

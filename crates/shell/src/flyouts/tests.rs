@@ -75,6 +75,7 @@ fn note(
         title: title.into(),
         body: body.into(),
         at: NOW_MS - minutes_ago * 60_000,
+        offer: None,
     }
 }
 

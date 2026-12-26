@@ -13,6 +13,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::core::{s, w};
 
 use super::notifications::{Notification, NotificationList, NotificationsLane};
+use super::toast;
 use super::toggles::dnd;
 use crate::flyouts::Done;
 use crate::wake::{Msg, Waker};
@@ -67,8 +68,9 @@ impl Arrivals {
                         Wake::Stop => return,
                     }
                 }
-                let new = seen.new_in(lane.list());
+                let mut new = seen.new_in(lane.list());
                 if !new.is_empty() && dnd::read() != Some(true) {
+                    new.iter_mut().for_each(|note| note.offer = toast::offer(note.id));
                     waker.send(Msg::Flyout(Done::Arrived(new)));
                 }
             }
@@ -169,6 +171,7 @@ mod tests {
             title: format!("{id}"),
             body: String::new(),
             at,
+            offer: None,
         }
     }
 

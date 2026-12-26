@@ -381,6 +381,7 @@ fn the_row_matches_its_pictures() {
             title: title.into(),
             body: body.into(),
             at: 0,
+            offer: None,
         };
         let code = super::code::find(title, body);
         let mut model = busy();
