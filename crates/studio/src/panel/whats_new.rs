@@ -151,7 +151,7 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
             });
             group(b, c, "Already yours", |b, c| {
                 info_row(b, c, glyph::KEYBOARD, "Snippets that unfold", "Give one a short like ;addr and type that anywhere. In Studio, under Bars, Start menu");
-                info_row(b, c, glyph::SEARCH, "Words inside pictures and PDFs", "Write text: and a word in Files' search");
+                info_row(b, c, glyph::SEARCH, "Words inside pictures and PDFs", "Type a word from a screenshot in the launcher or in Photos, or text: and a word in Files");
                 info_row(b, c, glyph::VIDEO, "Recordings, written down", "Right-click a sound or video file in Files");
                 info_row(b, c, glyph::CALENDAR, "Plans by typing them", "\"dentist friday 15:30\" in the launcher, or \"tea 5 min\" for a timer");
             });

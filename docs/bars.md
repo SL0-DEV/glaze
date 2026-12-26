@@ -730,12 +730,13 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **The volume keys** show a small panel over the dock while `replace.volume` is on. With **Ctrl** held
   they are for the program in front, in steps of 5 %: all it plays on the default output together, what
   a browser inside it plays (Teams, Steam) included.
+- **Win+Space** (with Shift backwards) shows a key per keyboard language while `replace.volume` is on, each
+  with a letter of its script and its own name, and the accent slides to the chosen one; a click on a key
+  chooses it (`flyouts/keyboards.rs`).
 - **Batteries.** Connected Bluetooth devices are looked at every ten minutes and said once below 20 % and
   once below 10 %, in the live pill or as a card (`flyouts/batteries.rs`); without Explorer the PC's own too.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
-  Win+M, Win+Home, Win+Space, Win+X and Win+Pause. Win+Space (with Shift backwards) shows a key per
-  keyboard language, each with a letter of its script and its own name, and the accent slides to the chosen
-  one; a click on a key chooses it (`flyouts/keyboards.rs`).
+  Win+M, Win+Home, Win+X and Win+Pause.
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while
   `capture.shortcuts` in `config.json` is on, with or without the launcher and over a full-screen
   program too. Without Explorer both are also registered with Windows, for the times the hook isn't

@@ -370,7 +370,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/tiling/center_focused_column": { "type": "enum", "values": ["never", "always", "on-overflow"], "default": "never" },
                 "/tiling/float": { "type": "array", "note": "Files of programs that are left where they are, such as spotify.exe." },
                 "/tiling/keybindings": { "type": "array", "note": "All keys, if not the usual ones: {key: virtual key, ctrl, shift, alt, command: {action, direction}}. The Windows key is implied. See docs/tiling.md." },
-                "/replace/volume": { "type": "boolean", "default": false, "note": "The volume keys" },
+                "/replace/volume": { "type": "boolean", "default": false, "note": "The volume keys, and Win+Space for the keyboard's language" },
                 "/experimental/files_default": { "type": "boolean", "default": false },
                 "/experimental/file_index": { "type": "boolean", "default": false },
                 "/experimental/app_styler": { "type": "boolean", "default": false },

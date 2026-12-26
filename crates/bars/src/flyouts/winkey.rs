@@ -9,10 +9,10 @@
 //! held) replace the action center and the taskbar's icons, all while `launcher.winKey` is on and the native taskbar is
 //! hidden. The shortcuts of Windows' own tools are each a choice of the person (`config.json`,
 //! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q, Win+V and Win+. for the launcher, Ctrl+Shift+Esc,
-//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Win and a number are the dock's
+//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys with Win+Space. Win and a number are the dock's
 //! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
-//! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
-//! Win+X, Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
+//! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+X,
+//! Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
 //! and an arrow unless `arrange.keys` is on. Ctrl and the Windows key held together write what is
 //! said once that is set up (`dictation.shortcut`, [`Talk`]). While windows arrange themselves
 //! (`tiling`), its keys come before all others. With `arrange.drag` the mouse is followed for as long
@@ -213,7 +213,7 @@ impl Wants {
     pub const SEARCH: Self = Self(1 << 5);
     /// Alt+Tab.
     pub const SWITCHER: Self = Self(1 << 6);
-    /// The volume keys.
+    /// What shows a small panel over the dock: the volume keys, and Win+Space for the keyboard's language.
     pub const SOUND: Self = Self(1 << 7);
     /// Explorer doesn't run: its taskbar's shortcuts and the media keys too, and the volume keys
     /// also in a fullscreen app, as nobody else answers them.
@@ -313,6 +313,9 @@ impl Target {
         {
             return Some(Self::Arrange(step));
         }
+        if vk == VK_SPACE.0 && wants.has(Wants::SOUND) {
+            return Some(Self::Layout(if mods.shift { Direction::Left } else { Direction::Right }));
+        }
         if !wants.has(Wants::ALONE) {
             return None;
         }
@@ -321,8 +324,6 @@ impl Target {
             (M, false) => Self::Desk(Desk::Clear),
             (M, true) => Self::Desk(Desk::Back),
             (VK_HOME, false) => Self::Desk(Desk::Others),
-            (VK_SPACE, false) => Self::Layout(Direction::Right),
-            (VK_SPACE, true) => Self::Layout(Direction::Left),
             _ => return None,
         })
     }
@@ -1732,6 +1733,22 @@ mod tests {
         assert_eq!(machine.on_key(VK_RETURN.0, true, false, wants, NONE), Action::Now(Target::Switch(Switch::Take)));
         assert_eq!(machine.on_key(VK_RETURN.0, false, false, wants, NONE), Action::Swallow);
         assert_eq!(machine.on_key(E, true, false, wants, NONE), Action::Pass);
+    }
+
+    #[test]
+    fn the_language_keys_work_beside_explorer_with_the_volume_keys_panel() {
+        const SPACE: u16 = VK_SPACE.0;
+        let wants = PANELS.with(Wants::SOUND, true);
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, wants, NONE);
+        assert_eq!(machine.on_key(SPACE, true, false, wants, NONE), Action::Now(Target::Layout(Direction::Right)));
+        assert_eq!(machine.on_key(SPACE, false, false, wants, NONE), Action::Swallow);
+        let shift = Held { shift: true, ..NONE };
+        assert_eq!(machine.on_key(SPACE, true, false, wants, shift), Action::Now(Target::Layout(Direction::Left)));
+        machine.on_key(SPACE, false, false, wants, shift);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Pass, "no launcher after it");
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(SPACE, true, false, PANELS, NONE), Action::Pass, "Windows' own");
     }
 
     #[test]

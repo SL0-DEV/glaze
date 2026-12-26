@@ -68,9 +68,9 @@ Your pinned apps stay where they are.
 | **Tasks** | Task Manager | Processes, graphs, startup programs, services, and what slows this PC down right now |
 | **Settings** | Settings | Displays, sound, network, Bluetooth, power, updates, and Windows' own apps |
 | **Notes** | Notepad | Markdown, text and code; reads PDF, Word, Excel and e-books |
-| **Photos** | Photos | Browse, compare, crop, draw, copy text out of a picture |
+| **Photos** | Photos | Every picture on the PC, by date, type or the words in it; compare, crop, draw |
 | **Media** | Media Player | Video and music with a queue, subtitles, lyrics and a small player on top |
-| **Capture** | Snipping Tool | Areas, windows, long pages, text, QR codes, and recordings with sound |
+| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy, text in many languages, QR codes, recordings with sound |
 | **Calculator** · **Clock** | The same | Sums you can read back, units, money and dates; alarms, timers, focus rounds |
 | **System Tools** | Registry Editor, Event Viewer, Device and Disk Management | One window for all of them |
 
@@ -111,8 +111,12 @@ glass at all (**solid**, **mono**). [How the glass works](docs/glass.md).
 
 ### Dock and top bar
 
-- 21 ready designs for each, or your own: size, color, corners, magnification, modules, clicks.
-- Live window previews, tray icons, Show Desktop, the Recycle Bin.
+- 21 ready designs for each, or your own: size, color, corners, magnification, modules, clicks. Or one
+  row with everything at the bottom.
+- **The live pill** shows what matters now: a message, a sign-in code, the next plan, the song, a timer.
+  A click opens your day.
+- Live window previews, folders that open as a panel, tray icons, Show Desktop, the Recycle Bin, and a
+  shelf that keeps files while you go somewhere else.
 - Modules for the clock, media, network, battery, processor, memory, graphics card, weather, timers,
   a sound visualizer, OBS, Docker, Tailscale and buttons of your own.
 - Over a window that fills the screen a bar can hide, stay, turn solid or take that window's color.
@@ -126,11 +130,23 @@ You can also keep Windows' taskbar. [More about bars](docs/bars.md).
 </p>
 
 - **Launcher** (Win): apps, windows, settings, files, clipboard history, emoji and commands in one
-  field. It answers sums, units, money, times and dates as you type. [More](docs/launcher.md)
+  field. It answers sums, units, money, times and dates as you type, finds pictures by the words in
+  them, and turns "dentist fri 3pm" into a plan. [More](docs/launcher.md)
 - **Search over every drive** as you type, from Glaze's own [index](docs/index.md).
-- **Control Center**, notifications with a calendar, a volume mixer, Wi-Fi, power and the tray.
+- **Control Center**, notifications you answer in place, a calendar, a volume mixer, Wi-Fi, power and the tray.
 - **Window switcher** with live pictures on Alt+Tab.
 - **Desktop menu** with every entry Windows has, drawn by Glaze.
+
+### Windows and words
+
+- **Windows that find their place:** halves, thirds and corners with Win and the arrows, zones, saved
+  layouts, or windows that arrange themselves, side by side or in a row that scrolls.
+  [More](docs/desktop-tools.md#moving-windows)
+- **Dictation:** hold **Ctrl+Win** and speak into any program. Your PC writes it down by itself, without
+  the ums and with the last thing you meant.
+- **Snippets:** `;addr` becomes your address in any program.
+
+The first two stay off until you switch them on.
 
 ### Widgets
 

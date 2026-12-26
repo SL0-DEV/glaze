@@ -220,7 +220,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Task Manager | Ctrl+Shift+Esc |
 | Search, Run, clipboard history and emoji | Win+S, Win+Q, Win+R, Win+V and Win+. |
 | Window switcher | [Alt+Tab](bars.md#window-switcher): type to find a window; Alt and the key above Tab for one app's windows. Without Explorer Win+Tab too |
-| Volume keys | A small panel over the dock instead of Windows' own |
+| Volume and language keys | Small panels over the dock, for Win+Space too, instead of Windows' own |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
 | Clock | Offers Clock for `ms-clock:` links in Windows default apps |

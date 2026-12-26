@@ -178,7 +178,7 @@ pub struct Replace {
     /// Alt+Tab opens the window switcher.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub switcher: bool,
-    /// The volume keys show Glaze's own panel.
+    /// The volume keys, and Win+Space for the keyboard's language, show Glaze's own panels.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub volume: bool,
 }
