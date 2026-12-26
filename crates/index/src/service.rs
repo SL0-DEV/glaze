@@ -21,6 +21,10 @@ use crate::{
 /// Journal-verified volumes move their saved cursor forward this often, committing the
 /// cursor read one period earlier once a durable checkpoint covers it.
 const JOURNAL_PERIOD: Duration = Duration::from_secs(600);
+/// While files change, cursors move along with the saves instead: a build fills a drive's
+/// journal (32 MB unless someone changed it) within minutes, and a cursor it no longer reaches
+/// costs a whole scan. A mark this old has had its notifications delivered.
+const MARK_AGE: Duration = Duration::from_secs(60);
 
 const BENCH_QUERIES: [&str; 11] = [
     "cargo",
@@ -594,9 +598,32 @@ fn changed_in(state: &RwLock<State>, rules: &Rules, directory: &Path) -> Vec<Pat
     changed
 }
 
-/// Queues the directories the journal says changed in `(since, until)` as ordinary change
-/// notifications, so they replay through the same final-state path as live events.
-/// Returns how many paths were queued; an error means the caller needs a full scan.
+/// What to apply for the directories the journal says changed in `(since, until)`, as if each
+/// change had been notified. An error means the caller needs a full scan.
+fn journal_changes(
+    state: &RwLock<State>,
+    root: &Path,
+    since: Cursor,
+    until: Cursor,
+) -> Result<Vec<PathBuf>> {
+    let (rules, entries) = {
+        let state = state.read().expect("index state");
+        let rules = state.rules.read().expect("index rules").clone();
+        (rules, state.store.len())
+    };
+    // Listing one folder in fifty entries is still far less than reading a drive.
+    let limit = watch::MAX_DIRTY.max(entries / 50);
+    match journal::changed_directories(root, since, until, limit, |path| rules.notify(path))? {
+        journal::Replay::Directories(changed) => Ok(changed
+            .iter()
+            .flat_map(|directory| changed_in(state, &rules, directory))
+            .collect()),
+        journal::Replay::Lost(reason) => bail!(reason),
+    }
+}
+
+/// Queues what [`journal_changes`] finds as ordinary change notifications, so it goes through
+/// the same final-state path as live events. Returns how many paths were queued.
 fn replay_journal(
     state: &RwLock<State>,
     root: &Path,
@@ -604,24 +631,7 @@ fn replay_journal(
     until: Cursor,
     tx: &mpsc::SyncSender<Change>,
 ) -> Result<usize> {
-    let rules = state
-        .read()
-        .expect("index state")
-        .rules
-        .read()
-        .expect("index rules")
-        .clone();
-    let changed =
-        match journal::changed_directories(root, since, until, watch::MAX_DIRTY, |path| {
-            rules.notify(path)
-        })? {
-            journal::Replay::Directories(changed) => changed,
-            journal::Replay::Lost(reason) => bail!(reason),
-        };
-    let paths: Vec<_> = changed
-        .iter()
-        .flat_map(|directory| changed_in(state, &rules, directory))
-        .collect();
+    let paths = journal_changes(state, root, since, until)?;
     let queued = paths.len();
     if !paths.is_empty() {
         tx.send(Change::Paths {
@@ -939,6 +949,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     let mut initializing = false;
     let mut pending_paths = BTreeSet::new();
     let mut pending_overflows = BTreeSet::new();
+    // Roots of which notifications were lost: the journal still has them, unless it wrapped.
+    let mut pending_missed = BTreeSet::<PathBuf>::new();
     let mut pending_directories = BTreeSet::new();
     let mut dirty = None::<Duration>;
     // Something waits for disk space.
@@ -953,9 +965,11 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     // cursors read at the previous journal tick, dropped whenever a change could be lost.
     let mut journal_roots = BTreeSet::<PathBuf>::new();
     let mut journal_marks = BTreeMap::<PathBuf, Cursor>::new();
+    let mut marked_at = Duration::ZERO;
     let mut journal_at = None::<Duration>;
     let mut last_burst = Instant::now() - BURST_WINDOW;
     loop {
+        let mut just_saved = false;
         let catchup_at = scheduled.values().copied().min();
         if !initializing && !quiet.paused() && catchup_at.is_some_and(|at| quiet.now() >= at) {
             let initial = state.clone();
@@ -1066,6 +1080,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
             Ok(first) => {
                 let mut paths = BTreeSet::new();
                 let mut overflows = BTreeSet::new();
+                let mut missed = BTreeSet::new();
                 let mut directories = BTreeSet::new();
                 let mut changes: Vec<_> = std::iter::once(first)
                     .chain(rx.try_iter().take(255))
@@ -1199,7 +1214,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         Change::Overflow(root) => {
                             if roots.contains(&root) {
                                 journal_marks.remove(&root);
-                                overflows.insert(root);
+                                missed.insert(root);
                             }
                         }
                         Change::Failed { root, error } => {
@@ -1228,6 +1243,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 if initializing || quiet.paused() {
                     pending_paths.extend(paths);
                     pending_overflows.extend(overflows);
+                    pending_missed.extend(missed);
                     pending_directories.extend(directories);
                     // Small edits retain their precise names until resume.
                     // Collapse large bursts back to bounded directory replay.
@@ -1239,7 +1255,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         );
                     }
                     if pending_paths.len() > 128_000 {
-                        pending_overflows.extend(
+                        pending_missed.extend(
                             roots
                                 .iter()
                                 .filter(|root| {
@@ -1250,7 +1266,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         pending_paths.clear();
                     }
                     if pending_directories.len() > watch::MAX_DIRTY {
-                        pending_overflows.extend(
+                        pending_missed.extend(
                             roots
                                 .iter()
                                 .filter(|root| {
@@ -1273,15 +1289,55 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 // the durable checkpoint before certifying any volume as recent.
                 let _replay_budget = completed.as_ref().map(|_| crate::budget::Budget::enter());
                 overflows.append(&mut pending_overflows);
+                missed.append(&mut pending_missed);
                 directories.append(&mut pending_directories);
                 overflows.retain(|root| roots.contains(root));
                 let online = |path: &Path| roots.iter().any(|root| path.starts_with(root));
                 paths.retain(|path| online(path));
                 directories.retain(|path| online(path) && !path.starts_with(&cache));
+                let mut verified_roots = Vec::new();
+                missed.retain(|root| roots.contains(root) && !overflows.contains(root));
+                for root in missed {
+                    let since = {
+                        let generation = state.read().expect("index state").store.generation();
+                        crate::startup::Freshness::load(&cache, &current_config)
+                            .journal(&root, generation)
+                            .filter(|_| journal_roots.contains(&root))
+                    };
+                    // Read first: what changes from here on reaches the watch.
+                    let until = journal::cursor(&root).ok();
+                    let found = since
+                        .zip(until)
+                        .context("no cursor to go on from")
+                        .and_then(|(since, until)| journal_changes(&state, &root, since, until));
+                    match found {
+                        Ok(found) => {
+                            event(
+                                &cache,
+                                format_args!(
+                                    "lost notifications on {}: {} paths from its journal",
+                                    root.display(),
+                                    found.len()
+                                ),
+                            );
+                            paths.extend(found.into_iter().filter(|p| !p.starts_with(&cache)));
+                            verified_roots.push((root, until));
+                        }
+                        Err(error) => {
+                            event(
+                                &cache,
+                                format_args!(
+                                    "lost notifications on {}: {error:#}",
+                                    root.display()
+                                ),
+                            );
+                            overflows.insert(root);
+                        }
+                    }
+                }
                 if !paths.is_empty() || !overflows.is_empty() || !directories.is_empty() {
                     dirty.get_or_insert_with(|| quiet.now());
                 }
-                let mut verified_roots = Vec::new();
                 for root in &overflows {
                     event(&cache, format_args!("reconcile root {}", root.display()));
                     let until = journal::cursor(root).ok();
@@ -1319,6 +1375,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 if dirty.is_some_and(|t| quiet.now().saturating_sub(t) >= Duration::from_secs(120))
                 {
                     full = !checkpoint_changes(&state, &snapshot)?;
+                    just_saved = !full;
                     dirty = dirty.filter(|_| full);
                     trim_at = Some(quiet.now() + Duration::from_secs(2));
                 }
@@ -1386,6 +1443,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !initializing && dirty.is_some() {
                     full = !checkpoint_changes(&state, &snapshot)?;
+                    just_saved = !full;
                     dirty = dirty.filter(|_| full);
                 }
                 let mut current = state.write().expect("index state");
@@ -1410,13 +1468,19 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         }
         if !initializing
             && !quiet.paused()
-            && journal_at.is_some_and(|at| quiet.now() >= at)
+            && journal_at.is_some_and(|at| {
+                quiet.now() >= at
+                    || just_saved
+                        && (journal_marks.is_empty()
+                            || quiet.now().saturating_sub(marked_at) >= MARK_AGE)
+            })
             && pending_paths.is_empty()
             && pending_directories.is_empty()
             && pending_overflows.is_empty()
+            && pending_missed.is_empty()
         {
             // Commit the previous tick's cursors only once everything applied so far is
-            // durable; notifications for changes before that mark have had a full period.
+            // durable; notifications for changes before that mark have had `MARK_AGE`.
             // What waits for disk space keeps them where they are.
             let waiting = !state.read().expect("index state").room.waiting.is_empty();
             let saved = !waiting && (dirty.is_none() || checkpoint_changes(&state, &snapshot)?);
@@ -1442,6 +1506,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     .iter()
                     .filter_map(|root| Some((root.clone(), journal::cursor(root).ok()?)))
                     .collect();
+                marked_at = quiet.now();
             }
             journal_at = (!journal_roots.is_empty()).then(|| quiet.now() + JOURNAL_PERIOD);
         }
@@ -2470,6 +2535,55 @@ mod tests {
         assert_eq!(store.record(id).size, 6);
         // A drive has no entry of its own to find missing.
         super::apply(&state, Path::new(r"C:\")).unwrap();
+    }
+
+    #[test]
+    fn what_the_watch_lost_comes_from_the_journal() {
+        let dir = std::env::temp_dir().join(format!("glaze-index-missed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/deep")).unwrap();
+        let dir = PathBuf::from(
+            std::fs::canonicalize(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\"),
+        );
+        let (gone, fresh) = (dir.join(r"a\gone.txt"), dir.join(r"a\deep\fresh.txt"));
+        std::fs::write(&gone, b"1").unwrap();
+        let state = RwLock::new(State {
+            store: scan::scan(&dir, Fetch::Large, Pace::Background).unwrap().store,
+            scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
+            cache: dir.join("cache"),
+            activity: None,
+            rules: Arc::new(RwLock::new(
+                Rules::new(&Default::default(), Path::new("")).unwrap(),
+            )),
+            quiet: Arc::new(crate::quiet::Quiet::default()),
+            offline: BTreeSet::new(),
+            room: Room::default(),
+        });
+        let since = journal::cursor(&dir).unwrap();
+        std::fs::write(&fresh, b"123").unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        let until = journal::cursor(&dir).unwrap();
+        let changes = journal_changes(&state, &dir, since, until).unwrap();
+        let mut whole = BTreeSet::new();
+        apply_paths(&state, changes.into_iter().collect(), &mut whole).unwrap();
+        assert!(whole.is_empty(), "read whole: {whole:?}");
+        let known = |path: &Path| {
+            let state = state.read().unwrap();
+            state.store.find(&path.to_string_lossy()).is_some()
+        };
+        assert!(known(&fresh) && !known(&gone));
+        // Another journal says nothing about this one's changes: the drive is read instead.
+        let other = Cursor {
+            journal: since.journal ^ 1,
+            ..since
+        };
+        assert!(journal_changes(&state, &dir, other, until).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
