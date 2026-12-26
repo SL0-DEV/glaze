@@ -33,6 +33,8 @@ pub const WM_BARS: u32 = WM_APP + 13;
 pub const WM_AGENDA: u32 = WM_APP + 14;
 /// The shelf was changed by someone; with 1, by a drag out of it that ended.
 pub const WM_SHELF: u32 = WM_APP + 15;
+/// The Clock app's timers and alarms changed.
+pub const WM_CLOCK: u32 = WM_APP + 16;
 
 /// A message waiting for the UI loop.
 #[derive(Debug, Clone, Copy)]

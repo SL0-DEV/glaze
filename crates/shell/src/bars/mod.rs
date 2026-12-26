@@ -761,6 +761,22 @@ impl Bars {
         self.dirty();
         true
     }
+    /// The Clock app's timers changed: the next one shows unless the bar has its own.
+    pub fn follow_clock(&mut self) {
+        let more = &mut self.services.model.more;
+        let shown = more.timer.as_ref().map(|t| t.item);
+        if shown == Some(None) {
+            return;
+        }
+        let file = glaze_config::dir().ok().and_then(|dir| std::fs::read_to_string(dir.join("clock.json")).ok());
+        let now = Instant::now();
+        let ms = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
+        more.timer = file.and_then(|file| readings::Timer::of_clock(&file, shown.flatten(), now, ms));
+        if shown.is_some() || more.timer.is_some() {
+            self.services.sources.count(now, more);
+            self.dirty();
+        }
+    }
     pub fn external_foreground(&self) -> isize {
         self.services.model.foreground.unwrap_or(0)
     }
@@ -2462,7 +2478,8 @@ impl Bars {
                 let tokens = self.bars[index].tokens.menu(&ui.text);
                 self.open_menu(ui, entries, point, &tokens);
             }
-            (Module::Timer, Trigger::WheelUp) if model.timer.is_some() => self.time(TimerDo::Add(1)),
+            // Not the Clock app's: each step would start it.
+            (Module::Timer, Trigger::WheelUp) if model.timer.as_ref().is_some_and(|t| t.item.is_none()) => self.time(TimerDo::Add(1)),
             (Module::Microphone, Trigger::Left | Trigger::Middle) => sources.change_microphone(None, true),
             (Module::Microphone, _) if step != 0 => sources.change_microphone(Some(0.04 * step as f32), false),
             (Module::Brightness, _) if step != 0 => sources.brighten(5 * step, model),
@@ -2549,6 +2566,19 @@ impl Bars {
         let now = Instant::now();
         let more = &mut self.services.model.more;
         let minutes = |m: u64| Duration::from_secs(60 * m);
+        // One of the Clock app's changes there; here it shows at once.
+        let item = more.timer.as_ref().and_then(|timer| timer.item);
+        if let Some(id) = item.map(|id| id.to_string()) {
+            let change = match what {
+                TimerDo::Start(_) => None,
+                TimerDo::Stop => Some("stop".to_owned()),
+                TimerDo::Pause => Some("toggle".to_owned()),
+                TimerDo::Add(m) => Some(m.to_string()),
+            };
+            if let Some(change) = change {
+                system::open_app(glaze_config::programs::Program::Clock, &["--timer", &id, &change]);
+            }
+        }
         match (what, &mut more.timer) {
             (TimerDo::Start(m), timer) => *timer = Some(readings::Timer::start("", minutes(m), now)),
             (TimerDo::Stop, timer) => *timer = None,
@@ -2558,6 +2588,10 @@ impl Bars {
         }
         self.services.sources.count(now, more);
         self.dirty();
+        // The bar's own ended: one of the Clock app's may run.
+        if item.is_none() && matches!(what, TimerDo::Stop) {
+            self.follow_clock();
+        }
     }
 
     /// Light to dark and back, for Glaze and the apps.

@@ -117,6 +117,7 @@ fn run() -> Result<()> {
             .flatten(),
     };
     shell.follow_config(&ui);
+    shell.bars.follow_clock();
     shell.bars.tick(&mut ui);
     startup::ready("shell", "ready_ms");
     log::info!("running");
@@ -485,6 +486,7 @@ impl Shell {
                 match msg.message {
                     inbox::WM_BARS => bars_changed = true,
                     inbox::WM_AGENDA => crate::agenda::reload(),
+                    inbox::WM_CLOCK => self.bars.follow_clock(),
                     inbox::WM_SHELF => crate::shelf::reload(msg.lparam == 1),
                     WM_CONFIG | WM_PALETTE => {
                         config_changed = true;
@@ -643,15 +645,20 @@ fn single_instance() -> Result<bool> {
     }
 }
 
-/// `config.json`, `palette.json`, `agenda.json` and `shelf.json` changes, as inbox messages.
-fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>, [Option<ConfigWatcher>; 2]) {
+/// `config.json`, `palette.json`, `agenda.json`, `shelf.json` and `clock.json` changes, as inbox
+/// messages.
+fn watch_files() -> (Option<ConfigWatcher>, Option<PaletteWatcher>, [Option<ConfigWatcher>; 3]) {
     let config = watch_config(|| inbox::post(WM_CONFIG, 0))
         .inspect_err(|e| log::warn!("not watching config.json: {e:#}"))
         .ok();
     let palette = palette::watch(|| inbox::post(WM_PALETTE, 0))
         .inspect_err(|e| log::warn!("not watching palette.json: {e:#}"))
         .ok();
-    let shared = [(glaze_config::agenda::path(), inbox::WM_AGENDA), (glaze_config::shelf::path(), inbox::WM_SHELF)];
+    let shared = [
+        (glaze_config::agenda::path(), inbox::WM_AGENDA),
+        (glaze_config::shelf::path(), inbox::WM_SHELF),
+        (glaze_config::dir().map(|dir| dir.join("clock.json")), inbox::WM_CLOCK),
+    ];
     let shared = shared.map(|(path, message)| {
         path.and_then(|path| glaze_desktop::watch_file(&path, move || inbox::post(message, 0)))
             .inspect_err(|e| log::warn!("not watching a shared list: {e:#}"))

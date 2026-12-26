@@ -76,12 +76,14 @@ pub struct Keys {
     pub caps: bool,
 }
 
-/// A countdown someone started from the bar or the launcher.
+/// A countdown someone started from the bar, the launcher or the Clock app.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timer {
     /// May be empty.
     pub name: String,
     pub total: Duration,
+    /// The Clock app's number for it, if it is one of its timers. Those ring by themselves.
+    pub item: Option<u64>,
     state: Countdown,
 }
 
@@ -94,7 +96,25 @@ enum Countdown {
 
 impl Timer {
     pub fn start(name: &str, total: Duration, now: Instant) -> Self {
-        Self { name: name.into(), total, state: Countdown::Until(now + total) }
+        Self { name: name.into(), total, item: None, state: Countdown::Until(now + total) }
+    }
+
+    /// The timer in the Clock app's file that ends first; with none running, `shown` if it pauses.
+    pub fn of_clock(file: &str, shown: Option<u64>, now: Instant, now_ms: i64) -> Option<Self> {
+        let file: serde_json::Value = serde_json::from_str(file).ok()?;
+        let timers = file["items"].as_array()?.iter().filter_map(|item| {
+            let id = item["id"].as_u64()?;
+            let timer = item["kind"].get("Timer")?;
+            let ms = |ms: i64| Duration::from_millis(ms.max(0) as u64);
+            let state = match item["due"].as_i64() {
+                Some(due) if due > now_ms => Countdown::Until(now + ms(due - now_ms)),
+                Some(_) => return None,
+                None => Countdown::Paused(ms(timer["left"].as_i64().filter(|left| *left > 0 && shown == Some(id))?)),
+            };
+            let name = item["name"].as_str().filter(|name| *name != "Timer").unwrap_or_default();
+            Some(Self { name: name.into(), total: ms(timer["length"].as_i64()?), item: Some(id), state })
+        });
+        timers.min_by_key(|timer| (timer.paused(), timer.left(now)))
     }
 
     pub fn left(&self, now: Instant) -> Duration {
@@ -558,8 +578,12 @@ impl Sources {
         if let Some(timer) = &mut model.timer
             && matches!(timer.state, Countdown::Until(end) if end <= now)
         {
-            timer.state = Countdown::Over;
-            ring();
+            if timer.item.is_some() {
+                model.timer = None;
+            } else {
+                timer.state = Countdown::Over;
+                ring();
+            }
         }
         self.timer_due = model.timer.as_ref().and_then(|t| t.next(now));
     }
@@ -808,6 +832,26 @@ mod tests {
         assert_eq!((timer.left(start + 4 * minute), timer.total), (8 * minute, 8 * minute));
         let next = timer.next(start + 4 * minute + Duration::from_millis(300)).unwrap();
         assert_eq!(next - start - 4 * minute, Duration::from_secs(1), "wakes when the second changes");
+    }
+
+    #[test]
+    fn the_clock_app_s_next_timer_shows() {
+        let now = Instant::now();
+        let file = r#"{"items": [
+            {"id": 1, "name": "Alarm", "due": 2000, "kind": {"Alarm": {"minute": 450, "days": 0}}},
+            {"id": 2, "name": "Tea", "due": 61000, "kind": {"Timer": {"length": 240000, "left": 240000, "focus": null}}},
+            {"id": 3, "name": "Timer", "due": 31000, "kind": {"Timer": {"length": 60000, "left": 60000, "focus": null}}},
+            {"id": 4, "name": "Done", "due": null, "kind": {"Timer": {"length": 60000, "left": 0, "focus": null}}},
+            {"id": 5, "name": "Pasta", "due": null, "kind": {"Timer": {"length": 60000, "left": 5000, "focus": null}}}
+        ]}"#;
+        let next = |shown, ms| {
+            Timer::of_clock(file, shown, now, ms).map(|t| (t.item.unwrap(), t.name.clone(), t.left(now).as_secs(), t.paused()))
+        };
+        assert_eq!(next(None, 1000), Some((3, String::new(), 30, false)));
+        assert_eq!(next(Some(3), 31000), Some((2, "Tea".into(), 30, false)));
+        assert_eq!(next(None, 70000), None, "one that pauses doesn't come by itself");
+        assert_eq!(next(Some(5), 70000), Some((5, "Pasta".into(), 5, true)), "one paused here stays");
+        assert_eq!(Timer::of_clock("{", None, now, 0), None);
     }
 
     #[test]

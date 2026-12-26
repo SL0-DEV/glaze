@@ -117,6 +117,26 @@ impl Item {
             _ => bail!("Try timer 10 min or alarm 7:30."),
         }
     }
+    /// Ends a timer before its time; it can be started again from the beginning.
+    pub fn stop(&mut self) -> Result<()> {
+        self.due = None;
+        if let Kind::Timer { ref mut left, .. } = self.kind {
+            *left = 0;
+        }
+        Ok(())
+    }
+    /// More time for a timer that runs or pauses.
+    pub fn add(&mut self, minutes: i64) -> Result<()> {
+        let more = minutes * 60000;
+        if let Kind::Timer { ref mut left, ref mut length, .. } = self.kind {
+            match &mut self.due {
+                Some(due) => *due += more,
+                None => *left += more,
+            }
+            *length += more;
+        }
+        Ok(())
+    }
     pub fn toggle(&mut self, now: i64) -> Result<()> {
         if let Some(due) = self.due.take() {
             if let Kind::Timer { ref mut left, .. } = self.kind {
@@ -280,6 +300,22 @@ fn missed_once_and_snoozed_from_now() -> Result<()> {
     c.snooze(&ringing, 550000)?;
     assert_eq!(c.item(id)?.due, Some(850000));
     assert!(c.fire(id, 550000)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_timer_from_the_bar_takes_more_time_pauses_and_stops() -> Result<()> {
+    let mut c = Clock::default();
+    c.save(Item::parse("timer tea 4 min")?, 1000)?;
+    let id = c.items[0].id;
+    c.item(id)?.add(5)?;
+    assert_eq!(c.items[0].due, Some(541000));
+    c.item(id)?.toggle(61000)?;
+    c.item(id)?.add(1)?;
+    assert!(matches!(c.items[0].kind, Kind::Timer { left: 540000, length: 600000, .. }));
+    c.item(id)?.stop()?;
+    c.item(id)?.toggle(70000)?;
+    assert_eq!(c.items[0].due, Some(670000), "from the beginning");
     Ok(())
 }
 
