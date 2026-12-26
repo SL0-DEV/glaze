@@ -100,9 +100,13 @@ pub fn main() -> ExitCode {
             }
             Ok(strip)
         }),
-        Some("recording") => glaze_app::main(Process::Capture, options(record::Pill::SIZE), |_, _| {
+        Some("recording") => glaze_app::main(Process::Capture, options(record::Pill::SIZE), |args, _| {
             let mut p = record::Pill::new(glaze_config::RecordingConfig::default());
             p.label = "00:24".into();
+            p.running = true;
+            if args.last().is_some_and(|state| state == "paused") {
+                p.pause();
+            }
             p.live.sound.set(70, None);
             p.hear();
             Ok(p)

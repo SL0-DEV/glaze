@@ -101,6 +101,11 @@ fn clock() -> i64 {
     (i128::from(now) * 10_000_000 / i128::from(second.max(1))) as i64
 }
 
+/// Which frame of a recording from `start` on belongs to `at`.
+fn frame(at: i64, start: i64) -> i64 {
+    (at - start) * FRAMES / 10_000_000
+}
+
 /// The device Windows plays through, or listens to, at the moment.
 fn default_device(pc: bool) -> Result<(IMMDevice, String)> {
     // SAFETY: plain COM calls on the recording's own thread. The id is copied, then freed.
@@ -250,8 +255,7 @@ impl Lane<'_> {
             self.look = now + Duration::from_secs(1);
         }
         let Some(input) = &mut self.input else { return };
-        let frame = |at: i64| (at - start) * FRAMES / 10_000_000;
-        match input.drain(|at, packet| self.track.put(frame(at), frame(clock()), packet)) {
+        match input.drain(|at, packet| self.track.put(frame(at, start), frame(clock(), start), packet)) {
             // Falls slowly, so a word can be seen between two looks.
             Ok(peak) => self.heard.set(loudness(peak).max(self.heard.level().saturating_sub(6)), None),
             // Unplugged. Windows has settled on another device in a moment.
@@ -299,6 +303,25 @@ impl<'a> Ears<'a> {
             lane.listen(self.start);
         }
     }
+    /// The picture stops at `at`: writes what was heard up to there.
+    pub fn pause(&mut self, movie: &Movie, at: i64) -> Result<()> {
+        self.write(movie, at, true)
+    }
+    /// Listens on without keeping it, so the meters still move and it goes on at once.
+    pub fn ignore(&mut self) {
+        self.listen();
+        self.forget();
+    }
+    /// The picture goes on after being `away`.
+    pub fn resume(&mut self, away: Duration) {
+        self.start += (away.as_nanos() / 100) as i64;
+        self.forget();
+    }
+    fn forget(&mut self) {
+        for lane in &mut self.lanes {
+            lane.track = Track { from: self.written, samples: VecDeque::new() };
+        }
+    }
     /// Writes the sound of a picture that has come to `at`, in 100 nanoseconds. What can still
     /// arrive for the last moment waits for the next call, unless this is the `last`.
     pub fn write(&mut self, movie: &Movie, at: i64, last: bool) -> Result<()> {
@@ -344,6 +367,25 @@ mod tests {
         let mut track = Track::default();
         track.put(-50 * second, 4000, &packet);
         assert_eq!(taken(&mut track, 4000).iter().filter(|s| **s == 7).count(), 480);
+    }
+
+    #[test]
+    fn sound_goes_on_where_a_pause_began() {
+        let (off, second) = (Heard::new(false), 10_000_000);
+        let mut ears = Ears::open(&off, &off);
+        // Two seconds are written, and one was paused.
+        (ears.start, ears.written) = (0, 2 * FRAMES);
+        ears.resume(Duration::from_secs(1));
+        let put = |ears: &mut Ears, at| {
+            let at = frame(at, ears.start);
+            ears.lanes[0].track.put(at, at, &[7; 960]);
+        };
+        // Heard at the end of the pause, and half a second after it.
+        put(&mut ears, 2 * second + second / 2);
+        put(&mut ears, 3 * second + second / 2);
+        let heard = taken(&mut ears.lanes[0].track, 3 * FRAMES);
+        assert_eq!(heard.iter().position(|s| *s == 7), Some(FRAMES as usize / 2));
+        assert_eq!(heard.iter().filter(|s| **s == 7).count(), 480);
     }
 
     #[test]

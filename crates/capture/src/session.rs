@@ -505,9 +505,11 @@ impl Capture {
                         format!("Starting in {left}")
                     } else if live.stop.load(Ordering::Relaxed) {
                         *frame = None;
+                        pill.touch(|p| p.running = false);
                         "Saving…".into()
                     } else {
                         if let Some(target) = pending.take() {
+                            pill.touch(|p| p.running = true);
                             let config = self.config.clone();
                             self.handle.spawn("record-video", move |h| {
                                 let stem = name(SystemTime::now()).replace("Screenshot", "Recording");
@@ -516,8 +518,12 @@ impl Capture {
                                 ));
                             });
                         }
-                        let seconds = (now - *start).as_secs();
-                        next = Some((*start + Duration::from_secs(seconds + 1)).min(now + METER));
+                        let (length, paused) = pill.touch(|p| (p.length(*start), p.paused()));
+                        if let Some(frame) = frame {
+                            frame.dim(paused);
+                        }
+                        let seconds = length.as_secs();
+                        next = Some((now + Duration::from_secs(seconds + 1) - length).min(now + METER));
                         format!("{:02}:{:02}", seconds / 60, seconds % 60)
                     };
                     if pill.touch(|p| p.hear() | (p.label != label)) {

@@ -56,6 +56,8 @@ pub struct Target {
 #[derive(Default)]
 pub struct Live {
     pub stop: AtomicBool,
+    /// What is seen and heard meanwhile isn't kept.
+    pub paused: AtomicBool,
     pub sound: Heard,
     pub mic: Heard,
 }
@@ -63,6 +65,11 @@ pub struct Live {
 pub struct Pill {
     window: Window,
     pub label: String,
+    /// Counted down, and not saving yet.
+    pub running: bool,
+    /// Since when it is paused, and for how long it was before.
+    held: Option<Instant>,
+    away: Duration,
     pub live: Arc<Live>,
     /// The loudness and trouble it shows of the PC's sound and the microphone.
     pub heard: [(u8, Option<&'static str>); 2],
@@ -77,8 +84,12 @@ impl Pill {
         Self {
             window: Window::default(),
             label: "Starting in 3".into(),
+            running: false,
+            held: None,
+            away: Duration::ZERO,
             live: Arc::new(Live {
                 stop: false.into(),
+                paused: false.into(),
                 sound: Heard::new(options.sound),
                 mic: Heard::new(options.mic),
             }),
@@ -88,6 +99,21 @@ impl Pill {
             close: false,
             reveal: false,
         }
+    }
+    /// Pauses the recording, or goes on with it.
+    pub fn pause(&mut self) {
+        match self.held.take() {
+            Some(since) => self.away += since.elapsed(),
+            None => self.held = Some(Instant::now()),
+        }
+        self.live.paused.store(self.held.is_some(), Ordering::Relaxed);
+    }
+    pub fn paused(&self) -> bool {
+        self.held.is_some()
+    }
+    /// How long the video is by now, of a recording that began at `start`.
+    pub fn length(&self, start: Instant) -> Duration {
+        self.held.unwrap_or_else(Instant::now).saturating_duration_since(start).saturating_sub(self.away)
     }
     /// Catches up with what the recording hears. Says whether that changes the picture.
     pub fn hear(&mut self) -> bool {
@@ -136,12 +162,17 @@ impl Model for Pill {
     fn view(&self) -> El<Self> {
         let failed = self.done && self.result.is_none();
         let sign = match (self.done, failed) {
+            (false, _) if self.paused() => el::el().size(10.).radius(5.).fill(token::TERTIARY),
             // The light of a camera that is on.
             (false, _) => el::el().size(10.).radius(5.).fill(parts::DANGER),
             (true, true) => el::icon(Icon::Warning).size(17.).color(parts::DANGER),
             (true, false) => el::icon(Icon::Check).size(17.).color(token::ACCENT),
         };
-        let trouble = self.heard.iter().find_map(|h| h.1).filter(|_| !self.done);
+        let trouble = match (self.done, self.paused()) {
+            (true, _) => None,
+            (false, true) => Some("Paused"),
+            (false, false) => self.heard.iter().find_map(|h| h.1),
+        };
         let mut pill = row()
             .key("pill")
             .h(48.)
@@ -155,7 +186,8 @@ impl Model for Pill {
             .child(row().pad_x(6.).child(sign))
             .child(
                 col()
-                    .min_w(0.)
+                    // As wide as "Paused", so the buttons stay under the pointer.
+                    .min_w(if self.running { 46. } else { 0. })
                     .pad_x(4.)
                     .child(text(self.label.clone()).wrap(2).tooltip(self.label.clone()))
                     .children(trouble.map(|trouble| {
@@ -177,7 +209,12 @@ impl Model for Pill {
                         .on_timeout(Duration::from_secs(10), |m: &mut Self| m.close = true),
                 );
         } else if !self.live.stop.load(Ordering::Relaxed) {
-            pill = pill.child(self.source(0)).child(self.source(1)).child(
+            pill = pill.child(self.source(0)).child(self.source(1));
+            if self.running {
+                let (glyph, name) = if self.paused() { (Icon::Play, "Go on recording") } else { (Icon::Pause, "Pause") };
+                pill = pill.child(parts::tool(glyph, name, Self::pause).key("pause"));
+            }
+            pill = pill.child(
                 row()
                     .key("stop")
                     .size(30.)
@@ -376,7 +413,7 @@ pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<Pat
     let mut animation = target.gif.then(Gif::new).transpose()?;
     let (mut at, mut next_gif) = (0, 0);
     ears.begin();
-    let start = Instant::now();
+    let mut start = Instant::now();
     let frame = 10_000_000 / i64::from(FPS);
     let result = (|| -> Result<()> {
         loop {
@@ -398,6 +435,19 @@ pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<Pat
             if last {
                 break;
             }
+            if live.paused.load(Ordering::Relaxed) {
+                let since = Instant::now();
+                ears.pause(&movie, at)?;
+                while live.paused.load(Ordering::Relaxed) && !live.stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    ears.ignore();
+                    // The newest picture is the one it goes on with, also when nothing moves then.
+                    source.read()?;
+                }
+                let away = since.elapsed();
+                start += away;
+                ears.resume(away);
+            }
             source.read()?;
         }
         Ok(())
@@ -413,11 +463,25 @@ pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<Pat
     Ok(path)
 }
 
+#[test]
+fn a_pause_is_not_part_of_the_length() {
+    let mut pill = Pill::new(RecordingConfig::default());
+    let now = Instant::now();
+    let start = now - Duration::from_secs(10);
+    pill.pause();
+    assert!(pill.live.paused.load(Ordering::Relaxed));
+    pill.held = Some(now - Duration::from_secs(4));
+    assert_eq!(pill.length(start).as_secs(), 6);
+    pill.pause();
+    assert!(!pill.live.paused.load(Ordering::Relaxed));
+    assert_eq!(pill.length(start).as_secs(), 6);
+}
+
 /// Shows a window of its own without taking the focus, and records that and nothing else. The
-/// window turns black as a very quiet tone starts: `GLAZE_KEEP_RECORDING` names a folder to
+/// window turns black as a very quiet tone starts, and one of its four seconds is paused: `GLAZE_KEEP_RECORDING` names a folder to
 /// leave the movie in, to look at the two side by side.
 #[test]
-#[ignore = "live desktop: opens a small window for three seconds, with a tone"]
+#[ignore = "live desktop: opens a small window for four seconds, with a tone"]
 fn records_a_window_of_its_own() -> Result<()> {
     use windows::Win32::{
         Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
@@ -475,7 +539,9 @@ fn records_a_window_of_its_own() -> Result<()> {
             if start.is_none() && std::fs::read_dir(&dir).is_ok_and(|mut files| files.next().is_some()) {
                 start = Some(Instant::now());
             }
-            live.stop.store(start.unwrap_or(opened).elapsed() > Duration::from_secs(3), Ordering::Relaxed);
+            let gone = start.unwrap_or(opened).elapsed().as_secs_f32();
+            live.paused.store((2.0..3.0).contains(&gone), Ordering::Relaxed);
+            live.stop.store(gone > 4.0, Ordering::Relaxed);
             loudest = loudest.max(live.sound.level());
             let mut msg = MSG::default();
             // SAFETY: pumps this thread's own messages, and changes what the window shows.
@@ -505,7 +571,8 @@ fn records_a_window_of_its_own() -> Result<()> {
     let number = |at: usize| u32::from_be_bytes(movie[header + at..header + at + 4].try_into().unwrap());
     let seconds = number(20) as f32 / number(16) as f32;
     println!("{} bytes, {seconds:.2} s of video, {} frames of GIF", movie.len(), frames.len());
-    assert!(seconds > 1.0 && (frames.len() as f32 - seconds * 10.0).abs() < 2.5, "ten GIF frames a second");
+    assert!((seconds - 3.0).abs() < 0.6, "what was paused is left out");
+    assert!((frames.len() as f32 - seconds * 10.0).abs() < 2.5, "ten GIF frames a second");
     assert!(movie.windows(4).any(|b| b == b"avc1"));
     assert!(movie.windows(4).any(|b| b == b"mp4a"));
     if let Some(folder) = std::env::var_os("GLAZE_KEEP_RECORDING") {

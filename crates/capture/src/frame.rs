@@ -68,6 +68,12 @@ impl Frame {
             Ok(Some(frame))
         }
     }
+
+    /// Fainter while the recording is paused.
+    pub fn dim(&self, on: bool) {
+        // SAFETY: made on this thread, which also changes it.
+        let _ = unsafe { SetLayeredWindowAttributes(self.0, COLORREF(0), if on { 90 } else { 255 }, LWA_ALPHA) };
+    }
 }
 
 impl Drop for Frame {
