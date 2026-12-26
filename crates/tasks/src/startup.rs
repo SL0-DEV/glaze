@@ -1,6 +1,6 @@
 //! StartupApproved values refer to registration names, including the extension of shortcuts.
 use anyhow::{Context, Result, ensure};
-use glaze_desktop::startup_programs;
+use glaze_desktop::{startup_apps, startup_programs};
 use std::path::Path;
 use windows::{
     Win32::{
@@ -10,6 +10,9 @@ use windows::{
     },
     core::{HSTRING, Interface, w},
 };
+
+/// What [`Startup::source`] is for Store apps. Their location is their AppUserModelID.
+pub const STORE: &str = "Store app";
 
 #[derive(Clone)]
 pub struct Startup {
@@ -37,6 +40,14 @@ impl Startup {
     }
     pub fn toggle(&self) -> Result<()> {
         let enabled = self.enabled.context("Windows manages this item")?;
+        if self.source == STORE {
+            let app = startup_apps::list()?
+                .into_iter()
+                .find(|app| app.id == self.location && app.name == self.name)
+                .filter(|app| app.enabled() == self.enabled)
+                .context("Startup state changed. Refresh and try again.")?;
+            return app.enable(!enabled);
+        }
         if self.source == "Scheduled task" {
             // SAFETY: local scheduler, recheck state and trigger before changing the registration.
             unsafe {
@@ -88,21 +99,6 @@ impl Startup {
                 Some(&data),
             )
             .ok()?;
-        }
-        if self.source == "Scheduled task" {
-            // SAFETY: local scheduler, recheck state and trigger before changing the registration.
-            unsafe {
-                let job = scheduler()?.GetTask(&self.location.as_str().into())?;
-                let current = scheduled(job.clone())?;
-                ensure!(
-                    current.enabled == self.enabled
-                        && current.image == self.image
-                        && current.added == self.added,
-                    "Registration changed. Refresh first."
-                );
-                job.SetEnabled((!enabled).into())?;
-            }
-            return Ok(());
         }
         ensure!(
             self.state() == Some(!enabled),
@@ -214,6 +210,19 @@ pub fn list() -> Result<Vec<Startup>> {
             common: program.common,
             source: program.source,
         });
+    }
+    match startup_apps::list() {
+        Ok(apps) => rows.extend(apps.into_iter().map(|app| Startup {
+            added: String::new(),
+            image: app.program.as_ref().map(|program| program.display().to_string()),
+            enabled: app.enabled(),
+            location: app.id,
+            name: app.name,
+            publisher: app.publisher,
+            common: false,
+            source: STORE,
+        })),
+        Err(error) => log::warn!("Store apps that start with Windows: {error:#}"),
     }
     if let Ok(root) = scheduler() {
         let mut folders = vec![root];

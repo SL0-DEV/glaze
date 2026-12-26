@@ -193,7 +193,7 @@ fn background(app: &App, data: &Inventory) -> Vec<ui::V> {
         ui::Row::new("Store app permissions").detail("Choose Never in Windows to stop background work. Alerts may wait.")
             .button(app, if expanded { "Hide" } else { "Choose an app" }, |app| app.state.windows.details = !app.state.windows.details),
         ui::windows(app, "Search highlights", "Turn off daily highlights in Search. Web results depend on your region and policies.", "search-permissions"),
-        ui::Row::new("Start, Search and Widgets").detail("Signing in without Explorer also gives up Win + Z and Store startup tasks.")
+        ui::Row::new("Start, Search and Widgets").detail("Signing in without Explorer also gives up Win + Z.")
             .button(app, "Review in Studio", studio),
         ui::windows(app, "Tips and suggestions", "In Additional settings, turn off tips to stop advice from Windows.", "notifications"),
     ])));

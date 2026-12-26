@@ -40,10 +40,9 @@ screens instead of the 83 MB here, because the card's driver comes with it.
 | Volume keys, input language (Win+Space) | A small panel of Glaze's |
 | Notifications | Cards in the upper right corner; a click opens the app. Do not disturb holds them back. Buttons and reply fields in them don't work |
 | Win+D, M, Shift+M, Home, 1 to 9, X, Pause | Glaze's |
-| Programs that start with Windows | Started by `glaze-logon`, without those you switched off |
+| Programs that start with Windows, Store apps too | Started by `glaze-logon`, without those you switched off |
 
-These don't work: Windows' widgets board, the layout picker of Win+Z, startup entries of Store apps,
-and one-time setup steps that an installer leaves for an administrator (`HKLM\…\RunOnce`).
+These don't work: Windows' widgets board, the layout picker of Win+Z, and one-time setup steps that an installer leaves for an administrator (`HKLM\…\RunOnce`).
 
 The desktop is entered in Windows' list of shell windows, as Explorer does it. The desktop menu's View,
 Sort, New and Paste reach the icons through that entry, and so do installers that start a program

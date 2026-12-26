@@ -5,7 +5,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use glaze_desktop::startup_programs::{self, Program};
+use glaze_desktop::{
+    startup_apps,
+    startup_programs::{self, Program},
+};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Registry::*;
@@ -60,7 +63,15 @@ pub fn run() -> Result<()> {
             log::warn!("a program that starts with Windows: {error:#}");
         }
     }
-    log::info!("{} programs that start with Windows started, {failed} failed", on.len() - failed);
+    let apps: Vec<_> = startup_apps::list()?.into_iter().filter(startup_apps::App::starts).collect();
+    for app in &apps {
+        if let Err(error) = app.start() {
+            failed += 1;
+            log::warn!("a Store app that starts with Windows: {error:#}");
+        }
+    }
+    let all = on.len() + apps.len();
+    log::info!("{} programs that start with Windows started, {} of them Store apps, {failed} failed", all - failed, apps.len());
     Ok(())
 }
 

@@ -25,6 +25,7 @@ pub mod others;
 mod power;
 pub mod raw_input;
 pub mod startup;
+pub mod startup_apps;
 pub mod startup_programs;
 pub mod tiling_recovery;
 pub mod typing;

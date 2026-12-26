@@ -1138,16 +1138,8 @@ fn inspector(m: &App, r: &Row) -> View {
         Page::Users => r.title.clone(),
         Page::Startup => {
             let a = &m.startup[i];
-            format!(
-                "{} · {} · {}",
-                a.source.replace("StartupFolder", "Startup folder"),
-                if a.added.is_empty() {
-                    "Date unavailable".into()
-                } else {
-                    format!("Added {}", a.added)
-                },
-                a.location
-            )
+            let added = if a.added.is_empty() { String::new() } else { format!(" · Added {}", a.added) };
+            format!("{}{added} · {}", a.source.replace("StartupFolder", "Startup folder"), a.location)
         }
         _ => {
             let t = &m.sample.tasks[i];

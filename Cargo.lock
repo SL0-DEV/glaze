@@ -1724,7 +1724,9 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "windows-collections",
  "windows-core",
+ "windows-future",
 ]
 
 [[package]]
@@ -2099,6 +2101,7 @@ dependencies = [
  "glaze-assist",
  "glaze-config",
  "glaze-desktop",
+ "log",
  "serde",
  "serde_json",
  "windows",
