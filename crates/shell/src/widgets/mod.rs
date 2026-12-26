@@ -925,7 +925,7 @@ impl Widgets {
         let now = Stamp::now();
         if self.startup_release.is_some_and(|at| at <= instant) {
             self.startup_release = None;
-            release_startup_heap();
+            release_heap();
         }
         if self.display_gone.is_some_and(|at| at <= instant) {
             self.follow_monitors(monitor_infos(), instant);
@@ -4607,9 +4607,9 @@ impl Drop for Widgets {
     }
 }
 
-/// Return free startup allocation caches to Windows once providers/fonts have settled. Live
-/// widget data and renderer caches remain allocated; this never becomes an idle polling task.
-fn release_startup_heap() {
+/// Returns freed memory to Windows, once the start has settled or a panel closed. What is in use
+/// stays; nothing calls this again and again.
+pub(crate) fn release_heap() {
     use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
     use windows::Win32::System::SystemServices::{
         HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
@@ -4628,7 +4628,7 @@ fn release_startup_heap() {
             size_of_val(&info),
         )
     } {
-        log::debug!("widget startup heap release: {error}");
+        log::debug!("heap release: {error}");
     }
 }
 

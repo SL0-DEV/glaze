@@ -256,6 +256,8 @@ pub enum Reply {
     Layout(Result<glaze_bars::layouts::Layout, String>),
     /// What the launcher shows beside the result with this id.
     Details(String, launcher::Details),
+    /// A row of the launcher's emoji, drawn at this size.
+    Emoji(f32, Vec<(&'static str, Option<Arc<Image>>)>),
     /// Today's exchange rates, or `None` when they could not be had.
     Rates(Option<launcher::Rates>),
     /// The assistant's words, or why there are none.
@@ -432,6 +434,7 @@ pub struct Lanes {
     pictures: Option<Lane<()>>,
     apps: Option<Lane<Builder>>,
     clipboard: Option<Lane<glaze_bars::flyouts::clipboard::ClipboardLane>>,
+    emoji: launcher::EmojiPictures,
     /// The default output's volume (quick settings and the mixer), with change notifications.
     pub audio: Option<Audio>,
 }
@@ -555,8 +558,17 @@ impl Lanes {
         self.audio.as_ref()
     }
 
-    /// Ends every lane and the volume watch (a few seconds after the flyout closed).
-    fn release(&mut self) {
+    /// Ends every lane and the volume watch (a few seconds after the flyout closed). Whether
+    /// any ran.
+    fn release(&mut self) -> bool {
+        let ran = self.quick.is_some()
+            || self.mixer.is_some()
+            || self.wifi.is_some()
+            || self.devices.is_some()
+            || self.pictures.is_some()
+            || self.apps.is_some()
+            || self.clipboard.is_some()
+            || self.audio.is_some();
         self.quick = None;
         self.mixer = None;
         self.wifi = None;
@@ -564,7 +576,9 @@ impl Lanes {
         self.pictures = None;
         self.apps = None;
         self.clipboard = None;
+        self.emoji.rest();
         self.audio = None;
+        ran
     }
 }
 
@@ -922,6 +936,7 @@ impl Flyouts {
                 pictures: None,
                 apps: None,
                 clipboard: None,
+                emoji: Default::default(),
                 audio: None,
             },
             look,
@@ -1215,8 +1230,13 @@ impl Flyouts {
         if self.release_due.is_some_and(|d| d <= now) {
             self.release_due = None;
             if self.open.is_none() {
-                self.lanes.release();
-                log::debug!("flyouts: providers released");
+                if self.lanes.release() {
+                    log::debug!("flyouts: providers released");
+                    // Their threads end first, then what all of it used goes back to Windows.
+                    self.release_due = Some(now + Duration::from_secs(1));
+                } else {
+                    crate::widgets::release_heap();
+                }
             }
         }
         if let Some(open) = &mut self.open {

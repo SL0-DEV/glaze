@@ -46,6 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 pub use self::actions::unfold;
 pub use self::command::{Command, windows_work};
 pub use self::currency::Rates;
+pub use self::emoji::Pictures as EmojiPictures;
 pub use self::details::{Details, icon, picture, preview, size, start as start_pictures, when};
 
 use self::actions::{Act, Action};
@@ -184,6 +185,8 @@ pub struct Launcher {
     /// What is in the field.
     query: String,
     scope: Scope,
+    /// Where it opened: Escape there closes it (Windows + . opens the emoji).
+    home: Scope,
     over: Option<Over>,
     /// What was typed before [`Over`] took the field, and the result chosen then.
     saved: Option<(String, usize)>,
@@ -226,6 +229,10 @@ pub struct Launcher {
     scroll: Scroll,
     /// Icon files of the rows on screen and a few around them.
     icons: HashMap<String, Option<Arc<Image>>>,
+    /// The emoji around those on screen that are drawn; `None` where nothing draws them ahead.
+    faces: Option<HashMap<&'static str, Arc<Image>>>,
+    /// A row of them is being drawn.
+    drawing: bool,
     /// The chosen file or clip in the pane beside the list, by its result's id.
     details: Option<(String, Option<Details>)>,
     /// Feedback in the footer until the next key.
@@ -239,6 +246,7 @@ pub struct Launcher {
     typed_path: Option<Item>,
     probing: bool,
     details_lane: Option<Lane<()>>,
+    emoji_lane: Option<Lane<Option<glaze_ui::Ui>>>,
     rates_lane: Option<Lane<()>>,
     generation: Arc<AtomicU64>,
     looked: Arc<AtomicU64>,
@@ -256,6 +264,7 @@ impl Launcher {
             field_rect,
             query: String::new(),
             scope: Scope::All,
+            home: Scope::All,
             over: None,
             saved: None,
             apps: Vec::new(),
@@ -284,6 +293,8 @@ impl Launcher {
             chosen: 0,
             scroll: Scroll::default(),
             icons: HashMap::new(),
+            faces: None,
+            drawing: false,
             details: None,
             notice: None,
             loading: false,
@@ -293,6 +304,7 @@ impl Launcher {
             typed_path: None,
             probing: false,
             details_lane: None,
+            emoji_lane: None,
             rates_lane: None,
             generation: Arc::default(),
             looked: Arc::default(),
@@ -671,6 +683,30 @@ impl Launcher {
         let range = self.list.on_screen(view::list_width(self.width, self.pane()) * cx.scale, cx.scale, self.scroll.offset(Instant::now()));
         let paths: Vec<_> = self.list.items[range].iter().filter_map(|item| item.picture()).map(str::to_owned).collect();
         self.icons = paths.into_iter().map(|path| (path.clone(), cx.image(Some(&path)))).collect();
+        self.draw_emoji(cx);
+    }
+
+    /// Has the emoji on screen and around it drawn, a row at a time.
+    fn draw_emoji(&mut self, cx: &mut Cx) {
+        let range = self.list.on_screen(view::list_width(self.width, self.pane()) * cx.scale, cx.scale, self.scroll.offset(Instant::now()));
+        let grid = |i: &usize| self.list.in_grid(*i);
+        let wanted: Vec<_> = range.filter(grid).filter_map(|i| match self.list.items[i].run { Run::Emoji(emoji) => Some(emoji), _ => None }).collect();
+        let size = view::EMOJI_SIZE * cx.scale;
+        let (ready, next) = cx.lanes.emoji.look(&wanted, size);
+        self.faces = Some(ready);
+        if self.drawing {
+            return;
+        }
+        if next.is_empty() {
+            // Its fonts take 20 MB.
+            self.emoji_lane = None;
+            return;
+        }
+        self.drawing = true;
+        super::Lanes::run(&mut self.emoji_lane, "launcher-emoji", || glaze_ui::Ui::isolated().ok(), &cx.lanes.replies, &cx.lanes.waker, move |ui| {
+            let mut draw = |emoji| ui.as_mut().and_then(|ui| emoji::draw(ui, emoji, size));
+            Reply::Emoji(size, next.into_iter().map(|emoji| (emoji, draw(emoji))).collect())
+        });
     }
 
     /// Whether the chosen result is shown beside the list.
@@ -881,6 +917,7 @@ impl Launcher {
     /// Opens with what `command` shows or asks.
     pub fn start_with(&mut self, command: Command, cx: &mut Cx) {
         self.carry_out(command, false, cx);
+        self.home = self.scope;
     }
 
     fn carry_out(&mut self, command: Command, sure: bool, cx: &mut Cx) -> Effect {
@@ -1304,7 +1341,7 @@ impl Panel for Launcher {
                 Some(Effect::Redraw)
             }
             k if k == VK_ESCAPE.0 && !self.query.is_empty() => Some(self.activate(CLEAR, cx)),
-            k if k == VK_ESCAPE.0 && self.scope != Scope::All => Some(self.go(Scope::All, cx)),
+            k if k == VK_ESCAPE.0 && self.scope != Scope::All && self.scope != self.home => Some(self.go(Scope::All, cx)),
             k if k == VK_RIGHT.0 && grid => Some(self.step(Step::Right, cx)),
             k if k == VK_LEFT.0 && grid => Some(self.step(Step::Left, cx)),
             k if k == VK_DOWN.0 => Some(self.step(Step::Down, cx)),
@@ -1328,6 +1365,12 @@ impl Panel for Launcher {
                     *slot = Some(details);
                 }
                 return shown == id;
+            }
+            Reply::Emoji(size, row) => {
+                cx.lanes.emoji.add(*size, row);
+                self.drawing = false;
+                self.draw_emoji(cx);
+                return true;
             }
             Reply::Rates(rates) => {
                 if rates.is_some() {

@@ -22,6 +22,8 @@ pub const FIELD_TEXT: f32 = 20.0;
 pub const ROW: f32 = 40.0;
 /// Emoji in one row at full width.
 pub const EMOJI: usize = 12;
+/// And how large, in design px.
+pub const EMOJI_SIZE: f32 = 26.0;
 /// The most a picture in the pane is decoded to.
 pub const PICTURE: f32 = 380.0;
 const HEIGHT: f32 = 520.0;
@@ -438,7 +440,16 @@ impl Launcher {
                             f.text_in(name.inflate(-f.px(4.0)), &item.name, TextRole::Footnote, f.theme.color.label, Align::Center);
                         }
                         Cells::Themes => draw_theme(f, item, place, chosen),
-                        Cells::Emoji => draw_emoji(f, item, place, 26.0),
+                        Cells::Emoji => match (&self.faces, &item.run) {
+                            (Some(faces), Run::Emoji(emoji)) => {
+                                if let Some(image) = faces.get(emoji) {
+                                    let at = place.place(image.width as f32, image.height as f32, Align::Center, Align::Center);
+                                    let rect = Rect::new(at.left.round(), at.top.round(), at.width(), at.height());
+                                    f.push(Op::Image { rect, image: image.clone(), opacity: 1.0, source: None });
+                                }
+                            }
+                            _ => draw_emoji(f, item, place, EMOJI_SIZE),
+                        },
                     }
                     let said = if item.detail.is_empty() { item.name.clone() } else { format!("{}, {}", item.name, item.detail) };
                     // What is covered cannot be reached, by a screen reader either.

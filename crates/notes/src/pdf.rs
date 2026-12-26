@@ -1,7 +1,6 @@
 //! PDF pages, drawn by Windows' own PDF component. The words on them are read by Windows' text
 //! recognition, a page at a time and only when asked for, so scans can be searched and copied too.
 use crate::app::{App, Message};
-use anyhow::Result;
 use glaze_app::{
     Handle, Pool,
     glaze_ui::{
@@ -370,7 +369,7 @@ mod tests {
     }
     /// Draws and reads a small document made here, with Windows' real components.
     #[test]
-    fn windows_draws_a_page_and_its_words_are_read() -> Result<()> {
+    fn windows_draws_a_page_and_its_words_are_read() -> anyhow::Result<()> {
         let path = std::env::temp_dir().join(format!("glaze-notes-{}.pdf", std::process::id()));
         std::fs::write(&path, sample("Glaze reads this page"))?;
         let loaded = load(&path, None)?.context("no password was set")?;

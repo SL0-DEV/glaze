@@ -739,8 +739,8 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   Win+Print Screen stay Windows'.
 - **One at a time, never overlapping.** One reused popup window (created hidden at start: a new
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
-  Escape clears an active filter, search query, clipboard view or confirmation first, and closes
-  the flyout when already at rest; a click elsewhere (deactivation) and handing over to Windows
+  Escape clears an active filter, search query or confirmation first, and closes the flyout when
+  already at rest (emoji and the clipboard, opened by their own keys, close at once); a click elsewhere (deactivation) and handing over to Windows
   also close it. A click elsewhere while a panel's own menu is up (Wi-Fi actions, launcher `…`,
   notification mute) closes the menu and the flyout, without taking the
   foreground back from what was clicked.

@@ -753,13 +753,14 @@ pub fn same_parent(path: &str, destination: &str) -> bool {
     !parent.is_empty() && normalized_path(parent) == normalized_path(destination)
 }
 
-/// Windows owns progress, elevation, conflict handling, recycle semantics and the undo record.
+/// [`operate_with_dialog`] with Windows' own progress window.
+#[cfg(test)]
 pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
     operate_with_dialog(operation, owner, None)
 }
 
-/// Like [`operate`], optionally supplying an `IOperationsProgressDialog` so copy/move progress
-/// renders inside Files while Windows still owns I/O, conflicts, elevation and undo.
+/// Has Windows do `operation`: it owns the work itself, conflicts, elevation, recycling and the
+/// undo record. With `dialog`, progress is shown inside Files.
 pub fn operate_with_dialog(
     operation: Operation,
     owner: HWND,
