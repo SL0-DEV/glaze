@@ -10,7 +10,7 @@ use glaze_app::{
         el::{self, Align, Axis, El, Justify, Overlay, TextAlign, col, icon, row, text, token},
         icons::Icon,
     },
-    kit::{AlertDialog, Button, ButtonKind, SearchField, Select, Slider},
+    kit::{AlertDialog, Button, ButtonKind, SearchField, Select, Slider, Switch},
     parts,
 };
 use glaze_config::programs::Page;
@@ -258,16 +258,8 @@ impl Row {
     }
 
     pub fn switch(self, app: &App, on: bool, set: impl Fn(&mut App, bool) + 'static) -> V {
-        // Keep the kit's 40 × 24 track inside a larger hit target.
-        let track = el::el().w(40.0).h(24.0).radius(12.0)
-            .fill(if on { token::ACCENT } else { token::FILL })
-            .child(el::el().size(20.0).radius(10.0).fill(token::KNOB).absolute(if on { 18.0 } else { 2.0 }, 2.0));
-        let switch = row().h(30.0).min_w(40.0).align(Align::Center)
-            .key(control(&self.key))
-            .role(Role::Switch).label(self.label.clone()).checked(on)
-            .on_press(move |app: &mut App| set(app, !on))
-            .child(track);
-        self.end(app, switch)
+        let switch = Switch::new(self.label.clone(), on).key(control(&self.key)).on_toggle(move |app: &mut App| set(app, !on));
+        self.end(app, switch.build())
     }
     /// A slider from 0 to 1, with its value in words when there are any.
     pub fn level(self, app: &App, value: f32, step: f32, shown: &str, set: impl Fn(&mut App, f32) + 'static) -> V {
