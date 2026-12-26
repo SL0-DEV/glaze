@@ -8,6 +8,7 @@ mod edit;
 mod editor;
 mod export;
 mod library;
+mod narrow;
 mod viewer;
 
 pub fn main() -> std::process::ExitCode {

@@ -1,5 +1,8 @@
 //! The library: the pictures in one place, newest first, in months.
-use crate::app::{Message, Photos};
+use crate::{
+    app::{Message, Photos},
+    narrow::{self, Rule},
+};
 use glaze_app::{
     Handle, Pool, Window, files,
     glaze_ui::{
@@ -427,6 +430,9 @@ pub struct Library {
     readings: Readings,
     pub source: Arc<Vec<Photo>>,
     pub filter: Filter,
+    /// What narrows that down further, and what else could.
+    pub rules: Vec<Rule>,
+    pub choices: Vec<(Rule, usize)>,
     pub selected: BTreeSet<usize>,
     pub favorites: BTreeSet<PathBuf>,
     pub search: String,
@@ -477,6 +483,8 @@ impl Library {
             left_out: kept(LEFT_OUT),
             source: Arc::default(),
             filter: Filter::Pictures,
+            rules: Vec::new(),
+            choices: Vec::new(),
             selected: BTreeSet::new(),
             search: String::new(),
             days: false,
@@ -649,7 +657,7 @@ impl Library {
             self.search.to_lowercase(),
             self.favorites.clone(),
         );
-        let history = self.history;
+        let (history, rules) = (self.history, self.rules.clone());
         let cache = self.readings.clone();
         handle.spawn("filter-photos", move |h| {
             let mut photos = if filter == Filter::Stars {
@@ -705,13 +713,14 @@ impl Library {
             if filter == Filter::Recent {
                 photos.truncate(200);
             }
+            let choices = narrow::narrow(&mut photos, &rules, SystemTime::now());
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
             if let Some(error) = error {
                 h.send(Message::Say(Icon::Warning, error, None));
             }
-            h.send(Message::Filtered(generation, photos));
+            h.send(Message::Filtered(generation, photos, choices));
         });
     }
     /// Shows these. More of the same behind what is there leaves the place in the grid and what
@@ -997,7 +1006,9 @@ pub fn view(m: &Photos) -> El<Photos> {
             .color(token::SECONDARY)
             .grow(1.),
         )
-        .child(size_switch(library.size))
+        .child(narrow::button(m))
+        // Ctrl and the wheel do the same.
+        .children((m.window.size().0 >= 700.).then(|| size_switch(library.size)))
         .child(parts::chosen(
             parts::tool(Icon::Layers, "Stack bursts", |m: &mut Photos| {
                 m.library.expanded = !m.library.expanded;
@@ -1114,7 +1125,15 @@ fn content(m: &Photos) -> El<Photos> {
             Icon::Search,
             "No matches",
             "Try another name, date, file type or camera.",
-            None,
+            (!library.rules.is_empty()).then(unfiltered),
+        );
+    }
+    if library.photos.is_empty() && !library.loading && !library.rules.is_empty() {
+        return parts::empty(
+            glaze_app::icons::FUNNEL,
+            "Nothing fits the filter",
+            "There are no such pictures here.",
+            Some(unfiltered()),
         );
     }
     if library.photos.is_empty() {
@@ -1173,6 +1192,10 @@ fn content(m: &Photos) -> El<Photos> {
     .w_full()
     .h_full()
     .on_key(keys)
+}
+
+fn unfiltered() -> El<Photos> {
+    Button::new("Take the filter off").key("unfiltered").kind(ButtonKind::Gray).on_press(narrow::clear).build()
 }
 
 /// Where the pictures will be, while they are looked up. Most folders are read before anyone
@@ -1361,12 +1384,15 @@ fn tile(m: &Photos, index: usize) -> El<Photos> {
     }
     if let Some(group) = m.library.bursts.get(&photo.path) {
         tile = tile.child(
-            text(format!("{} shots", group.len()))
+            row()
                 .absolute(8., 8.)
-                .pad(5.)
+                .pad_x(7.)
+                .pad_y(3.)
                 .radius(6.)
                 .fill(token::SURFACE)
-                .color(token::LABEL),
+                .color(token::LABEL)
+                .cascade_ink()
+                .child(text(format!("{} shots", group.len())).font(TextRole::Footnote)),
         );
     }
     if selected || m.library.favorites.contains(&photo.path) {

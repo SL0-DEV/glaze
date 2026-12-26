@@ -4,6 +4,7 @@ use crate::{
     editor::{self, Editor, Mode},
     export::Export,
     library::{self, Library, Photo, Thumbs},
+    narrow,
     viewer::{self, Opened, Viewer},
 };
 use anyhow::{Context, Result};
@@ -42,7 +43,8 @@ pub enum Message {
         crate::edit::Changes,
         Result<Vec<glaze_app::ocr::Detail>>,
     ),
-    Filtered(u64, Vec<Photo>),
+    /// What a filter left, and what else it can be narrowed down by.
+    Filtered(u64, Vec<Photo>, Vec<(narrow::Rule, usize)>),
     Scanned {
         scan: u64,
         /// These begin a new list; others go behind the ones before.
@@ -103,6 +105,8 @@ pub struct Photos {
     pub menu: Option<(PathBuf, (f32, f32))>,
     /// The list of folders to leave out, or to take back.
     pub leaving: Option<library::Leaving>,
+    /// The filter's panel is open.
+    pub narrowing: bool,
     notes: Vec<Note>,
     next_note: u64,
     export_id: u64,
@@ -144,6 +148,7 @@ impl Photos {
             editor: None,
             menu: None,
             leaving: None,
+            narrowing: false,
             notes: Vec::new(),
             next_note: 0,
             export_id: 0,
@@ -942,8 +947,9 @@ impl Model for Photos {
                 self.library.scanned(first, photos, last, &self.handle);
             }
             Message::Scanned { .. } => {}
-            Message::Filtered(generation, photos) => {
+            Message::Filtered(generation, photos, choices) => {
                 if generation == self.library.generation {
+                    self.library.choices = choices;
                     self.library.set_results(photos);
                     self.library.arrange(&self.window, &self.thumbs);
                 }
@@ -1118,7 +1124,8 @@ impl Model for Photos {
 
 /// The keys that work wherever the focus is.
 fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
-    if m.export.is_some() || m.review.is_some() {
+    // Escape is the open filter's before it is the selection's.
+    if m.export.is_some() || m.review.is_some() || m.narrowing && key == KeyCode::ESCAPE {
         return Handled::No;
     }
     if m.editor.is_none() && (key == KeyCode(0x71) || tx.modifiers().ctrl && key == KeyCode::of('P')) {

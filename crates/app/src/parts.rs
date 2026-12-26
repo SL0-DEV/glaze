@@ -1,6 +1,6 @@
 //! The parts Glaze apps are made of, over stillkit's elements and the person's own look. They
 //! match Files: a title band that is also the toolbar, a quiet sidebar, and content on a sheet.
-use crate::{Model, Window, icons};
+use crate::{Model, Window, icons, kit};
 use glaze_ui::{
     Rgba, Role, TextRole,
     el::{self, Align, El, Justify, Paint, TextAlign, col, icon, row, text, token},
@@ -36,6 +36,9 @@ pub const SHEET_GAP: f32 = 8.0;
 pub const HERE: Paint = Paint::Theme(|t| t.color.fill);
 /// The wash of something chosen.
 pub const CHOSEN: Paint = Paint::Theme(|t| t.color.accent_wash);
+/// Words and icons on that wash: the accent, as far from it as reading takes.
+pub const CHOSEN_INK: Paint =
+    Paint::Theme(|t| kit::readable(t.color.accent, kit::surface(t, t.color.accent_wash), 7.0));
 /// The hover wash.
 pub const HOVER: Paint = Paint::Theme(|t| t.color.hover);
 /// Something that went wrong or cannot be undone.
@@ -199,7 +202,7 @@ pub fn tool<M: 'static>(
 /// Marks a tool as the one in use.
 pub fn chosen<M>(tool: El<M>, on: bool) -> El<M> {
     if on {
-        tool.fill(CHOSEN).color(token::ACCENT).selected(true)
+        tool.fill(CHOSEN).color(CHOSEN_INK).selected(true)
     } else {
         tool.selected(false)
     }
