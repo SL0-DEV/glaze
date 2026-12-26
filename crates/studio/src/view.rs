@@ -748,12 +748,7 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
         .active()
         .map_or("No wallpaper", |i| app.library.items[i].name.as_str());
     b.fill(rect, b.px(radius::MEDIUM), if health.attention { p.selected } else { p.panel });
-    let border = match health.state {
-        "Playing" => p.line,
-        "Paused" => crate::panel::tokens::status_warn(p.dark).with_alpha(0.6),
-        _ => crate::panel::tokens::status_err(p.dark).with_alpha(0.7),
-    };
-    b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), border);
+    b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), health.edge(&p));
     let button_rect = Rect::new(
         rect.right - b.px(34.0),
         rect.top + (rect.height() - b.px(28.0)) / 2.0,
@@ -768,12 +763,7 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
             dot_size,
             dot_size,
         );
-        let dot_color = match health.state {
-            "Playing" => crate::panel::tokens::status_ok(p.dark),
-            "Paused" => crate::panel::tokens::status_warn(p.dark),
-            _ => crate::panel::tokens::status_err(p.dark),
-        };
-        b.fill(dot_rect, dot_size / 2.0, dot_color);
+        b.fill(dot_rect, dot_size / 2.0, health.color(&p));
         let strong = b.font(Font::Heading);
         let caption = b.font(Font::Caption);
         let tw = button_rect.left - rect.left - b.px(34.0);

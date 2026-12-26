@@ -1,6 +1,6 @@
 use crate::panel::tokens::radius;
-use glaze_ui::controls::{Align, Behavior, key};
-use glaze_ui::{Rect, Role};
+use glaze_ui::controls::{Align, Behavior, Palette, key};
+use glaze_ui::{Rect, Rgba, Role};
 use serde_json::{Value, json};
 
 use super::controls::{
@@ -538,6 +538,22 @@ pub struct Health {
     pub attention: bool,
 }
 
+impl Health {
+    /// The dot beside the state. Off is a choice like any other: it has no colour.
+    pub fn color(&self, p: &Palette) -> Rgba {
+        match self.state {
+            "Playing" => super::tokens::status_ok(p.dark),
+            "Paused" => super::tokens::status_warn(p.dark),
+            _ if self.attention => super::tokens::status_err(p.dark),
+            _ => p.ink3,
+        }
+    }
+    /// The edge of a card that shows it.
+    pub fn edge(&self, p: &Palette) -> Rgba {
+        if self.attention { self.color(p).with_alpha(0.65) } else { p.line }
+    }
+}
+
 pub fn health(app: &App) -> Health {
     use glaze_desktop::hold::Reason;
     let paused = app.get(DocId::Config, "/paused").and_then(Value::as_bool).unwrap_or(false);
@@ -614,17 +630,7 @@ fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
     let h = height(b, if app.system.running() { 120.0 } else { 102.0 });
     let card = Rect::new(c.x, c.y, c.w, h);
     b.fill(card, b.px(radius::CARD), p.panel);
-    let dot_color = match health.state {
-        "Playing" => super::tokens::status_ok(p.dark),
-        "Paused" => super::tokens::status_warn(p.dark),
-        _ => super::tokens::status_err(p.dark),
-    };
-    let border = if health.attention {
-        dot_color.with_alpha(0.65)
-    } else {
-        p.line
-    };
-    b.stroke(card, b.px(radius::CARD), b.px(1.0), border);
+    b.stroke(card, b.px(radius::CARD), b.px(1.0), health.edge(&p));
 
     let x = card.left + pad;
     let w = (card.width() - pad * 2.0).max(0.0);
@@ -632,7 +638,7 @@ fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
 
     let dot = b.px(8.0);
     let head_h = height(b, 20.0);
-    b.fill(Rect::new(x, y + (head_h - dot) / 2.0, dot, dot), dot / 2.0, dot_color);
+    b.fill(Rect::new(x, y + (head_h - dot) / 2.0, dot, dot), dot / 2.0, health.color(&p));
     text(
         b,
         Rect::new(x + dot + b.px(8.0), y, (w - dot - b.px(8.0)).max(0.0), head_h),

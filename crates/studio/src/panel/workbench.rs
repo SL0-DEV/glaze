@@ -8,7 +8,7 @@ use glaze_ui::{Rect, Rgba, Role};
 
 use super::controls::{button, display_name, display_order, font, height, icon_button, text};
 use super::specimens::{self, MaterialSample};
-use super::tokens::{hex, radius, status_ok, status_warn};
+use super::tokens::{hex, radius, status_ok};
 use super::{Command, Page};
 use crate::actions::{Action, Bar};
 use crate::app::App;
@@ -1100,7 +1100,7 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         b.fill(
             Rect::new(r.left + b.px(10.0), r.top + (r.height() - dot) / 2.0, dot, dot),
             dot / 2.0,
-            if on { status_ok(p.dark) } else { status_warn(p.dark) },
+            if on { status_ok(p.dark) } else { p.ink3 },
         );
         text(
             b,
