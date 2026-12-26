@@ -818,6 +818,8 @@ pub struct Flyouts {
     arranging: arranging::Arranging,
     /// The launcher's, for those that unfold while typing.
     snippets: Vec<glaze_bars::config::Snippet>,
+    /// Since when Win+H is held, if it started the listening.
+    speaking: Option<Instant>,
     /// New notifications, where Windows shows none.
     toasts: toasts::Toasts,
     /// Without Explorer, nobody else shows them.
@@ -934,6 +936,7 @@ impl Flyouts {
             level: level::Level::new(waker),
             arranging: Default::default(),
             snippets: Vec::new(),
+            speaking: None,
             toasts: toasts::Toasts::default(),
             alone: false,
             batteries: batteries::Batteries::new(),
@@ -1383,6 +1386,27 @@ impl Flyouts {
         }
     }
 
+    /// Win+H: it starts listening, and the next one ends it. Held, it listens until it comes up.
+    fn dictate(&mut self, down: bool) {
+        use glaze_desktop::typing::finish_listening;
+        const HELD: Duration = Duration::from_millis(500);
+        if down {
+            let started = !finish_listening()
+                && glaze_bars::system::open_app(glaze_config::programs::Program::Capture, &["--dictate"]);
+            self.speaking = started.then(Instant::now);
+        } else if self.speaking.take().is_some_and(|since| since.elapsed() >= HELD) {
+            // A PC under load may still be starting it.
+            let _ = std::thread::Builder::new().name("dictated".into()).spawn(|| {
+                for _ in 0..100 {
+                    if finish_listening() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
+    }
+
     /// A key that opens no flyout and no app: it moves windows, or has a small panel of its own.
     /// Whether it is one.
     fn windows_key(&mut self, ui: &mut Ui, bars: &mut Bars, target: winkey::Target) -> bool {
@@ -1402,6 +1426,7 @@ impl Flyouts {
             Target::Arrange(step) => self.arranging.step(ui, &self.look, step),
             Target::App(place) => bars.dock_app(place.into()),
             Target::Desk(what) => glaze_bars::system::desk(what),
+            Target::Dictate(down) => self.dictate(down),
             Target::Layout(side) => {
                 // SAFETY: no preconditions.
                 let front = unsafe { GetForegroundWindow() }.0 as isize;
@@ -2775,6 +2800,7 @@ fn wanted_keys(alone: bool) -> Wants {
         .with(Wants::SEARCH, config.replace.search)
         .with(Wants::SWITCHER, config.replace.switcher || alone)
         .with(Wants::SOUND, config.replace.volume || alone)
+        .with(Wants::SPEECH, config.dictation.shortcut && has(Program::Capture))
         .with(Wants::ALONE, alone)
 }
 

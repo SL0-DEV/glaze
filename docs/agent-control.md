@@ -47,7 +47,7 @@ Any other MCP client takes this:
 | Brightness of all screens or of one | `brightness` |
 | What is left of AI plans | `ai_limits` |
 | Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open`, `notes_compare` |
-| Capture | `capture_read` (text and QR codes in a picture file) |
+| Capture | `capture_read` (text and QR codes in a picture file), `speech_write_down` (what is said in a sound or video file, once [dictation](dictation.md) is set up) |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |
 
 Work that takes longer than a few seconds answers with a `job`; the MCP tool `wait` returns the rest.

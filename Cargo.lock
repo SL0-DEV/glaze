@@ -1652,13 +1652,16 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-assist",
+ "glaze-bars",
  "glaze-config",
  "glaze-desktop",
  "glaze-telemetry",
+ "glaze-theme",
  "log",
  "quircs",
  "serde",
  "serde_json",
+ "sha2",
  "windows",
 ]
 

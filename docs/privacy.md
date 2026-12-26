@@ -28,6 +28,8 @@ Reports exclude personal filenames and paths, account and computer names, networ
 
 With or without consent, Glaze asks GitHub for new releases, and for the files of a wallpaper you use for the first time. Those are plain downloads: nothing about you or the PC goes with them.
 
+[Dictation](dictation.md) writes on the PC what you say. The sound and the words go nowhere, are never saved, and never reach a log or a report. Its files are downloaded once, when you press Download, from GitHub, the Python package index and Hugging Face; as with any website, these see your network address.
+
 Studio's **Discover** page asks only while it is open. It sends the words you search for to Wikimedia Commons, or to Wallhaven when you choose that source, loads their preview pictures, and downloads the one you pick. The request names the program and its version. As with any website, the site sees your network address. "Workshop" opens Steam's own page in your browser. An agent's `wallpapers_online` search does the same.
 
 The Windows entries come from the Application log on the PC, and only those about programs in Glaze's own folder since sharing was turned on. Core waits two minutes after startup, normally sends at most every 30 minutes, expedites crashes, backs off after failures and defers while a fullscreen app is foreground. There is no idle upload timer. The local queue and up to 20 recent delivered items share a 256 KiB limit under `%LOCALAPPDATA%\glaze\telemetry`. Old history is discarded first, then the oldest queued items. Turning off a category removes its records. Turning off both or using Delete my data removes the local reports and ID. Deletion cannot recall reports already transmitted. If sharing stays enabled the next report creates a new ID.

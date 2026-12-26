@@ -10,6 +10,7 @@ pub mod apps;
 mod apps_options;
 mod arrange;
 pub mod desktop_menu;
+pub mod dictation;
 mod engine;
 mod rotation;
 mod system;
@@ -38,6 +39,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub use desktop_menu::DesktopMenu;
+pub use dictation::DictationConfig;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -94,6 +96,9 @@ pub struct Config {
     /// Screenshots.
     #[serde(skip_serializing_if = "CaptureConfig::is_default")]
     pub capture: CaptureConfig,
+    /// Writing down what is said.
+    #[serde(skip_serializing_if = "DictationConfig::is_default")]
+    pub dictation: DictationConfig,
     #[serde(skip_serializing_if = "FunConfig::is_default")]
     pub fun: FunConfig,
     /// The opt-in helper in Glaze's apps.
@@ -129,6 +134,7 @@ impl Default for Config {
             time: TimeConfig::default(),
             privacy: PrivacyConfig::default(),
             capture: CaptureConfig::default(),
+            dictation: DictationConfig::default(),
             fun: FunConfig::default(),
             assistant: AssistantConfig::default(),
             agents: AgentsConfig::default(),

@@ -1,4 +1,4 @@
-//! One plain HTTPS download, for [`crate::media`].
+//! One plain HTTPS download.
 
 use anyhow::{Context, Result, bail, ensure};
 use windows::Win32::Networking::WinHttp::*;
@@ -33,8 +33,9 @@ fn said(error: Error) -> anyhow::Error {
     }
 }
 
-/// Hands the body of `https://{host}{path}` to `sink`, piece by piece.
-pub fn get(host: &str, path: &str, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+/// Hands the body of `https://{host}{path}` to `sink`, piece by piece, without its first `from`
+/// bytes.
+pub fn get(host: &str, path: &str, from: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let (host, path) = (HSTRING::from(host), HSTRING::from(path));
     // SAFETY: synchronous requests; the strings, the buffer and the handles outlive the calls.
     unsafe {
@@ -61,7 +62,8 @@ pub fn get(host: &str, path: &str, sink: &mut dyn FnMut(&[u8]) -> Result<()>) ->
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(said)?;
+        let range: Vec<u16> = format!("Range: bytes={from}-").encode_utf16().collect();
+        WinHttpSendRequest(request.0, (from > 0).then_some(&range[..]), None, 0, 0, 0).map_err(said)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(said)?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(
@@ -73,9 +75,12 @@ pub fn get(host: &str, path: &str, sink: &mut dyn FnMut(&[u8]) -> Result<()>) ->
             std::ptr::null_mut(),
         )
         .context("The download failed")?;
-        if status != 200 {
-            bail!("The server answered {status}");
-        }
+        // One that sends all of it again anyway has its beginning left out here.
+        let mut skip = match status {
+            200 => from,
+            206 if from > 0 => 0,
+            _ => bail!("The server answered {status}"),
+        };
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let mut read = 0;
@@ -89,7 +94,11 @@ pub fn get(host: &str, path: &str, sink: &mut dyn FnMut(&[u8]) -> Result<()>) ->
             if read == 0 {
                 return Ok(());
             }
-            sink(&buffer[..read as usize])?;
+            let known = skip.min(read.into());
+            skip -= known;
+            if known < read.into() {
+                sink(&buffer[known as usize..read as usize])?;
+            }
         }
     }
 }

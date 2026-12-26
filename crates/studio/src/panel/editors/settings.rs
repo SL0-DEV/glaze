@@ -1,4 +1,5 @@
 use glaze_config::desktop_menu::{Builtin, Entry, default_items};
+use glaze_config::dictation::{self, DictationConfig};
 use glaze_ui::Rect;
 use glaze_ui::controls::Align;
 use serde_json::Value;
@@ -448,6 +449,49 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
     group(b, c, "Screen recordings", |b, c| {
         rows(app, b, c, &["record_sound", "record_mic", "record_pointer", "record_gif"]);
     });
+    group(b, c, "Dictation", |b, c| {
+        let chosen: DictationConfig = app
+            .get(DocId::Config, "/dictation")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let taken = if app.fixture { 0 } else { dictation::size() };
+        rows(app, b, c, &["dictation_shortcut"]);
+        if chosen.shortcut || taken > 0 {
+            rows(app, b, c, &["dictation_language", "dictation_model"]);
+            if chosen.language.is_some() && chosen.spoken().is_none() {
+                notice(b, c, "This language needs “99 languages”.");
+            }
+            rows(app, b, c, &["dictation_tidy"]);
+        }
+        crate::ui::anchor(app, "dictation_files", c.view, c.y);
+        let label = crate::settings::Setting::get("dictation_files").unwrap().label;
+        let size = glaze_theme::media::size_label;
+        let missing = if app.fixture { chosen.model.bytes() + dictation::ENGINE_BYTES } else { chosen.model.missing() };
+        if missing > 0 {
+            let hint = format!("{}, once. What you say never leaves this PC", size(missing));
+            action_row(b, c, label, &hint, "Download…", true, Action::Panel(Command::Dictation(true)));
+        }
+        if taken > 0 {
+            let label = if missing > 0 { "Other speech files" } else { label };
+            action_row(b, c, label, &format!("{} on this PC", size(taken)), "Remove", true, Action::Panel(Command::Dictation(false)));
+        }
+    });
+}
+
+/// Gets the speech files, in dictation's own small window, or removes them.
+pub fn dictation(app: &mut App, get: bool) {
+    if app.fixture { return; }
+    if get {
+        let started = crate::system::find_exe("glaze-capture.exe").map(|exe| std::process::Command::new(exe).arg("--dictate").spawn());
+        if !matches!(started, Some(Ok(_))) {
+            app.alert("Dictation needs Glaze Capture, which isn’t installed");
+        }
+        return;
+    }
+    match dictation::folder().and_then(|dir| Ok(std::fs::remove_dir_all(dir)?)) {
+        Ok(()) => app.toast("Speech files removed", None),
+        Err(_) => app.alert("The speech files are in use. Try again in a moment"),
+    }
 }
 
 pub fn privacy(app: &App, b: &mut B, c: &mut Col) {

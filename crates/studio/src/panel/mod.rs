@@ -283,6 +283,8 @@ pub enum Command {
     Agents(agents::Command),
     Describe(crate::describe::Command),
     CaptureFolder,
+    /// Gets the speech files, or removes them.
+    Dictation(bool),
     ClearHistory,
     RetryHistory,
     Disconnect(String),
@@ -651,6 +653,7 @@ pub fn run(app: &mut App, command: Command) {
                 app.set(&crate::actions::Edit::new(s.doc, s.path, s.label), serde_json::json!(folder));
             }
         }
+        Command::Dictation(get) => editors::dictation(app, get),
         Command::ClearHistory => history::clear(app),
         Command::RetryHistory => history::retry(app),
         Command::Side(left) => {

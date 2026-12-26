@@ -311,6 +311,19 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ```
 
+## Speech files, downloaded by the person
+
+Not part of Glaze's packages. Dictation gets them from where their makers publish them, once somebody
+presses Download, each in a fixed version (`crates/capture/src/speech.rs`):
+
+- [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) 0.6.0 with
+  [ggml](https://github.com/ggml-org/ggml), both MIT. Their licence texts are kept beside them.
+- [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs) and its nano size, © Cohere, Apache-2.0,
+  as converted by [handy-computer](https://huggingface.co/handy-computer).
+- [Whisper small](https://huggingface.co/openai/whisper-small), © OpenAI, Apache-2.0, converted by the same.
+- Microsoft's Visual C++ runtime, unmodified, from the package
+  [msvc-runtime](https://pypi.org/project/msvc-runtime/), under the terms below.
+
 ## Microsoft Visual C++ runtime
 
 Release packages may include Microsoft Visual C++ runtime DLLs (`vcruntime140.dll`,

@@ -917,6 +917,18 @@ pub static TOOLS: &[Tool] = &[
         input: || object(&["path"], json!({"path": text("Full path to a picture")})),
     },
     Tool {
+        name: "speech_write_down",
+        title: "Write down a recording",
+        about: "Writes down what is said in a sound or video file, on this PC alone. Returns the text in parts, each with the second it starts `at`.",
+        program: Program::Capture,
+        effect: Reads,
+        first: "path",
+        input: || object(&["path"], json!({
+            "path": text("Full path"),
+            "language": text("Two-letter code, when it is known"),
+        })),
+    },
+    Tool {
         name: "photo_edit",
         title: "Edit photos",
         about: "Edits pictures and saves each as a new copy beside the original, which is never changed. Returns the new files and a picture of the first.",

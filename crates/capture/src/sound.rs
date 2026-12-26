@@ -117,21 +117,23 @@ fn default_device(pc: bool) -> Result<(IMMDevice, String)> {
 /// One open device. Asks the shared-mode engine for the same PCM format from both kinds.
 struct Input {
     device: String,
+    channels: usize,
     client: IAudioClient,
     reader: IAudioCaptureClient,
 }
 impl Input {
-    fn open(pc: bool) -> Result<Self> {
+    /// `rate` frames a second, of `channels` samples each.
+    fn open(pc: bool, rate: u32, channels: u16) -> Result<Self> {
         let (device, id) = default_device(pc)?;
-        // SAFETY: both interfaces remain on this COM worker. PCM stereo uses four bytes per frame.
+        // SAFETY: both interfaces remain on this COM worker. A sample has two bytes.
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 2,
-                nSamplesPerSec: RATE,
-                nAvgBytesPerSec: RATE * 4,
-                nBlockAlign: 4,
+                nChannels: channels,
+                nSamplesPerSec: rate,
+                nAvgBytesPerSec: rate * u32::from(channels) * 2,
+                nBlockAlign: channels * 2,
                 wBitsPerSample: 16,
                 cbSize: 0,
             };
@@ -143,14 +145,15 @@ impl Input {
             client.Start()?;
             Ok(Self {
                 device: id,
+                channels: channels.into(),
                 client,
                 reader,
             })
         }
     }
-    /// Takes every packet there is, for a recording that began at `start`. Returns the loudest sample.
-    fn drain(&mut self, track: &mut Track, start: i64) -> Result<u16> {
-        let frame = |at: i64| (at - start) * FRAMES / 10_000_000;
+    /// Takes every packet there is, with when it began. Silent ones are left out. Returns the
+    /// loudest sample.
+    fn drain(&mut self, mut take: impl FnMut(i64, &[i16])) -> Result<u16> {
         let mut peak = 0;
         // SAFETY: the engine owns this packet until ReleaseBuffer. Silent packets can be null.
         unsafe {
@@ -159,9 +162,9 @@ impl Input {
                 self.reader.GetBuffer(&mut ptr, &mut count, &mut flags, None, Some(&mut at))?;
                 let silent = ptr.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 if !silent {
-                    let packet = std::slice::from_raw_parts(ptr.cast::<i16>(), count as usize * 2);
+                    let packet = std::slice::from_raw_parts(ptr.cast::<i16>(), count as usize * self.channels);
                     peak = packet.iter().fold(peak, |most, s| most.max(s.unsigned_abs()));
-                    track.put(frame(at as i64), frame(clock()), packet);
+                    take(at as i64, packet);
                 }
                 self.reader.ReleaseBuffer(count)?;
             }
@@ -175,6 +178,32 @@ impl Drop for Input {
         unsafe {
             let _ = self.client.Stop();
         }
+    }
+}
+
+/// Why the microphone can't be heard.
+fn deaf(error: &anyhow::Error) -> &'static str {
+    let blocked = error.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == E_ACCESSDENIED);
+    if blocked { "Microphone is blocked" } else { "No microphone" }
+}
+
+/// The microphone alone, for speech: one channel, and no silence between what it hands over.
+pub struct Microphone(Input);
+impl Microphone {
+    /// On a thread with COM, which keeps it.
+    pub fn open(rate: u32) -> Result<Self, &'static str> {
+        Input::open(false, rate, 1).map(Self).map_err(|error| {
+            log::warn!("the microphone: {error:#}");
+            deaf(&error)
+        })
+    }
+    /// Adds what was heard since the last time, and says how loud it was (0 to 100).
+    pub fn read(&mut self, to: &mut Vec<f32>) -> Result<u8, &'static str> {
+        let peak = self.0.drain(|_, packet| to.extend(packet.iter().map(|s| f32::from(*s) / 32768.)));
+        peak.map(loudness).map_err(|error| {
+            log::warn!("the microphone went away: {error:#}");
+            "The microphone went away"
+        })
     }
 }
 
@@ -207,18 +236,13 @@ impl Lane<'_> {
         if now >= self.look {
             let moved = |input: &Input| default_device(self.pc).is_ok_and(|(_, id)| id != input.device);
             if self.input.as_ref().is_none_or(moved) {
-                self.input = match Input::open(self.pc) {
+                self.input = match Input::open(self.pc, RATE, 2) {
                     Ok(input) => Some(input),
                     Err(error) => {
                         if self.heard.trouble().is_none() {
                             log::warn!("recording {}: {error:#}", if self.pc { "PC sound" } else { "the microphone" });
                         }
-                        let blocked = error.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == E_ACCESSDENIED);
-                        self.heard.set(0, Some(match (self.pc, blocked) {
-                            (true, _) => "No PC sound",
-                            (_, true) => "Microphone is blocked",
-                            _ => "No microphone",
-                        }));
+                        self.heard.set(0, Some(if self.pc { "No PC sound" } else { deaf(&error) }));
                         None
                     }
                 };
@@ -226,7 +250,8 @@ impl Lane<'_> {
             self.look = now + Duration::from_secs(1);
         }
         let Some(input) = &mut self.input else { return };
-        match input.drain(&mut self.track, start) {
+        let frame = |at: i64| (at - start) * FRAMES / 10_000_000;
+        match input.drain(|at, packet| self.track.put(frame(at), frame(clock()), packet)) {
             // Falls slowly, so a word can be seen between two looks.
             Ok(peak) => self.heard.set(loudness(peak).max(self.heard.level().saturating_sub(6)), None),
             // Unplugged. Windows has settled on another device in a moment.

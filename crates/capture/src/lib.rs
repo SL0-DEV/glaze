@@ -1,6 +1,7 @@
 //! Glaze Capture. `glaze-capture` freezes the screen to pick an area, a window or a display;
 //! `--display` takes the display the pointer is on at once, `--delay <seconds>` waits first.
 //! `--scroll` starts the picker in scrolling mode.
+//! `--dictate` writes down what is said, `--write-down <file>` what a sound or video file says.
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
@@ -9,6 +10,7 @@
 mod agent;
 mod card;
 mod codes;
+mod dictate;
 mod encode;
 mod join;
 mod picker;
@@ -20,6 +22,8 @@ mod scroll;
 mod session;
 mod sketch;
 mod sound;
+mod speech;
+mod transcript;
 
 use glaze_app::{Options, Process, picture};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
@@ -94,6 +98,9 @@ pub fn main() -> ExitCode {
             p.hear();
             Ok(p)
         }),
+        Some("dictate") => glaze_app::main(Process::Capture, options(dictate::Pill::SIZE), |args, _| {
+            Ok(dictate::Pill::fixture(args.last().map_or("", String::as_str)))
+        }),
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),
@@ -124,6 +131,11 @@ pub fn main() -> ExitCode {
         _ if std::env::args().any(|s| matches!(s.as_str(), "--fixture" | "--snap" | "--script" | "--tree")) => {
             ExitCode::FAILURE
         }
+        _ if std::env::args().any(|s| s == "--dictate") => dictate::main(),
+        _ if std::env::args().nth(1).is_some_and(|s| s == "--write-down") => match std::env::args_os().nth(2) {
+            Some(file) => dictate::write_down(file.into()),
+            None => ExitCode::FAILURE,
+        },
         _ => session::main(),
     }
 }

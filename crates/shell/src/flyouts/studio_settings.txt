@@ -44,6 +44,11 @@ record_sound	Record PC sound	Capture	screen recording video system audio record
 record_mic	Record the microphone	Capture	screen recording video audio voice mic record
 record_pointer	Record the pointer	Capture	screen recording video mouse cursor record
 record_gif	Also save a GIF	Capture	screen recording video animation record
+dictation_shortcut	Dictate with Win+H	Capture	speech voice typing speak text microphone write words whisper talk
+dictation_language	Spoken language	Capture	dictation speech voice
+dictation_model	Understanding	Capture	dictation speech voice model quality whisper
+dictation_tidy	Leave out “um” and repeats	Capture	dictation speech voice filler words tidy clean
+dictation_files	Speech files	Capture	dictation speech voice download remove space
 usage	Share usage reports	Privacy	tracking analytics telemetry statistics data
 errors	Share error reports	Privacy	tracking diagnostics telemetry data
 agents_ask	Ask before agents clear files or end programs	AI & agents	claude code codex opencode gemini cursor mcp cli agent permission confirm

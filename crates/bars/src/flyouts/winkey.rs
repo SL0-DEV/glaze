@@ -13,7 +13,8 @@
 //! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
 //! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
 //! Win+X, Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
-//! and an arrow unless `arrange.keys` is on. With `arrange.drag` the mouse is followed for as long
+//! and an arrow unless `arrange.keys` is on. Win+H
+//! writes what is said once that is set up (`dictation.shortcut`). With `arrange.drag` the mouse is followed for as long
 //! as the Windows key is held ([`crate::drag`]). Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
@@ -112,6 +113,8 @@ pub enum Target {
     Power,
     /// Win+Pause.
     About,
+    /// Win+H went down, and came up again: write what is said.
+    Dictate(bool),
 }
 
 /// What a key means to the window switcher. The first of `Next`, `Back`, `Same`, `SameBack` and
@@ -191,6 +194,8 @@ impl Wants {
     pub const DRAG: Self = Self(1 << 11);
     /// What is typed: a snippet unfolds from it ([`unfold`]).
     pub const TYPING: Self = Self(1 << 12);
+    /// Win+H.
+    pub const SPEECH: Self = Self(1 << 13);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -261,6 +266,9 @@ impl Target {
             && let Some(step) = Step::of(VIRTUAL_KEY(vk), mods.shift)
         {
             return Some(Self::Arrange(step));
+        }
+        if vk == u16::from(b'H') && !mods.shift && wants.has(Wants::SPEECH) {
+            return Some(Self::Dictate(true));
         }
         if !wants.has(Wants::ALONE) {
             return None;
@@ -356,6 +364,8 @@ pub struct Machine {
     combo: bool,
     /// The letter of Win+N / Win+A being swallowed, until its release.
     swallowing: Option<u16>,
+    /// That letter is the H of Win+H: its release says something too.
+    speaking: bool,
     /// The flyout that letter asked for, opened when Win comes up.
     panel: Option<Target>,
     /// The window switcher is open: every key is its own, until Alt comes up or it is left.
@@ -417,6 +427,9 @@ impl Machine {
         if self.swallowing == Some(vk) {
             if !down {
                 self.swallowing = None;
+                if std::mem::take(&mut self.speaking) {
+                    return Action::Now(Target::Dictate(false));
+                }
             }
             return Action::Swallow;
         }
@@ -469,6 +482,7 @@ impl Machine {
                     if matches!(target, Target::Arrange(_)) {
                         self.panel = PUT;
                     }
+                    self.speaking = matches!(target, Target::Dictate(_));
                     return Action::Now(target);
                 }
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
@@ -545,6 +559,7 @@ impl Machine {
     /// goes through to Explorer after all, with its repeats and release.
     pub fn cancel_swallow(&mut self) {
         self.swallowing = None;
+        self.speaking = false;
         self.panel = None;
         self.switching = None;
     }
@@ -949,6 +964,25 @@ mod tests {
         assert_eq!(machine.on_key(LWIN, false, false, alone, NONE), Action::Pass, "no launcher after it");
         machine.on_key(LWIN, true, false, PANELS, NONE);
         assert_eq!(machine.on_key(D, true, false, PANELS, NONE), Action::Pass, "Explorer's own");
+    }
+
+    #[test]
+    fn dictation_hears_the_press_and_the_release() {
+        const H: u16 = b'H' as u16;
+        let speech = PANELS.with(Wants::SPEECH, true);
+        for windows_key_first in [true, false] {
+            let mut machine = Machine::default();
+            machine.on_key(LWIN, true, false, speech, NONE);
+            assert_eq!(machine.on_key(H, true, false, speech, NONE), Action::Now(Target::Dictate(true)));
+            assert_eq!(machine.on_key(H, true, false, speech, NONE), Action::Swallow, "held");
+            if windows_key_first {
+                assert_eq!(machine.on_key(LWIN, false, false, speech, NONE), Action::Pass, "no launcher after it");
+            }
+            assert_eq!(machine.on_key(H, false, false, speech, NONE), Action::Now(Target::Dictate(false)));
+        }
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(H, true, false, PANELS, NONE), Action::Pass, "Windows' own voice typing");
     }
 
     #[test]

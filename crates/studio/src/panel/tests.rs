@@ -129,6 +129,7 @@ fn render_panel_pages() {
             (Page::BarPanel, "calendar-panel"),
             (Page::BarPanel, "tray-panel"),
             (Page::BarPanel, "notifications-panel"),
+            (Page::Capture, "capture"),
         ] {
             if std::env::var("GLAZE_STUDIO_PANEL_SHOT_FILTER").ok()
                 .is_some_and(|filter| !filter.split(',').any(|wanted| wanted == name)) {
@@ -141,6 +142,11 @@ fn render_panel_pages() {
                     app.nav.display = 1;
                     for (path, value) in [("/top/height", json!(44)), ("/top/design", json!("fluent")), ("/dock/enabled", json!(false))] {
                         app.run(Action::Set(crate::actions::Edit::new(DocId::Bars, format!("/overrides/DISPLAY2{path}"), "This display"), value));
+                    }
+                }
+                "capture" => {
+                    for (path, value) in [("/dictation/shortcut", json!(true)), ("/dictation/language", json!("tr"))] {
+                        app.run(Action::Set(crate::actions::Edit::new(DocId::Config, path, "Dictation"), value));
                     }
                 }
                 "performance-custom" => {

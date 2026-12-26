@@ -17,7 +17,7 @@ pub(crate) mod snippets;
 pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
-pub use settings::{forget, frame_cap, replace_all, replace_from_the_start, replace_switch, replaces_all, windows_apps_row};
+pub use settings::{dictation, forget, frame_cap, replace_all, replace_from_the_start, replace_switch, replaces_all, windows_apps_row};
 pub(crate) mod wallpapers;
 pub(crate) mod widgets;
 pub use widgets::{can_add_widget, pick_asset};

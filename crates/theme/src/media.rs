@@ -220,6 +220,7 @@ pub fn get(dir: &Path, mut wanted: impl FnMut() -> bool) -> Result<()> {
             crate::http::get(
                 "raw.githubusercontent.com",
                 &format!("/Snowy7/glaze/{RELEASE}/themes/{path}"),
+                0,
                 sink,
             )
         },
@@ -464,6 +465,7 @@ mod tests {
         crate::http::get(
             "raw.githubusercontent.com",
             &format!("/Snowy7/glaze/{RELEASE}/themes/milky-way/preview.jpg"),
+            0,
             &mut |piece| {
                 bytes += piece.len();
                 Ok(())
@@ -476,6 +478,7 @@ mod tests {
             crate::http::get(
                 "raw.githubusercontent.com",
                 "/Snowy7/glaze/nowhere",
+                0,
                 &mut |_| Ok(())
             )
             .is_err()

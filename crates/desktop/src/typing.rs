@@ -3,19 +3,27 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber,
     OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, WaitForSingleObject,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU,
     VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetGUIThreadInfo, GetWindowLongPtrW,
+    ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
+    GetWindowThreadProcessId,
 };
 use windows::core::{PCWSTR, w};
 
@@ -31,10 +39,10 @@ const READ: Duration = Duration::from_millis(700);
 
 /// Takes `erase` characters before the cursor back, writes `text` there, and puts the cursor `back`
 /// characters before its end. Waits for held keys and for the paste: not on a thread that draws.
-/// Whether it was written: not into a password field, and not while Ctrl, Alt, Shift or the
-/// Windows key stay down.
+/// Whether it was written: not into a password field, an administrator's window or the bare desktop,
+/// and not while Ctrl, Alt, Shift or the Windows key stay down.
 pub fn insert(text: &str, erase: usize, back: usize) -> bool {
-    if !let_go() || in_password() {
+    if !let_go() || on_desktop() || in_password() || in_administrator() {
         return false;
     }
     let text = text.replace("\r\n", "\n");
@@ -84,6 +92,21 @@ fn let_go() -> bool {
     false
 }
 
+/// The name of the window's class; empty for one that is gone.
+fn class(window: HWND) -> String {
+    let mut name = [0_u16; 64];
+    // SAFETY: a buffer of the length passed.
+    let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
+    String::from_utf16_lossy(&name[..length])
+}
+
+/// Whether no program is in front, only the desktop or the taskbar, where typed text gets lost.
+fn on_desktop() -> bool {
+    // SAFETY: a read-only query.
+    let front = unsafe { GetForegroundWindow() };
+    matches!(class(front).as_str(), "" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
 /// Whether the cursor is in one of Windows' own password fields. Browsers don't say without
 /// switching their accessibility on, which slows them down.
 fn in_password() -> bool {
@@ -93,10 +116,35 @@ fn in_password() -> bool {
         if GetGUIThreadInfo(0, &mut about).is_err() || about.hwndFocus.is_invalid() {
             return false;
         }
-        let mut class = [0_u16; 64];
-        let length = GetClassNameW(about.hwndFocus, &mut class).max(0) as usize;
-        let edit = String::from_utf16_lossy(&class[..length]).to_ascii_lowercase().contains("edit");
-        edit && GetWindowLongPtrW(about.hwndFocus, GWL_STYLE) & ES_PASSWORD as isize != 0
+        class(about.hwndFocus).to_ascii_lowercase().contains("edit") && GetWindowLongPtrW(about.hwndFocus, GWL_STYLE) & ES_PASSWORD as isize != 0
+    }
+}
+
+/// Whether the window in front belongs to an administrator's program, which hears nothing of keys
+/// pressed by an ordinary one.
+fn in_administrator() -> bool {
+    // SAFETY: query handles that are closed here. A program that doesn't even say is above us.
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { return id != 0 };
+        let elevated = |process: HANDLE| {
+            let mut token = HANDLE::default();
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let (mut about, mut size) = (TOKEN_ELEVATION::default(), 0);
+            let asked = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some((&raw mut about).cast()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            );
+            let _ = CloseHandle(token);
+            asked.ok().map(|()| about.TokenIsElevated != 0)
+        };
+        let theirs = elevated(process).unwrap_or(true);
+        let _ = CloseHandle(process);
+        theirs && elevated(GetCurrentProcess()) != Some(true)
     }
 }
 
@@ -218,4 +266,47 @@ fn with_clipboard<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
         std::thread::sleep(Duration::from_millis(5));
     }
     None
+}
+
+/// The program that writes down speech (docs/dictation.md) listens while this event is there, and
+/// writes once it is set.
+const LISTENING: PCWSTR = w!("Local\\glaze-dictation");
+
+/// This process is the one that listens, until it ends.
+pub struct Listening(isize);
+
+impl Listening {
+    /// `None`: another one does already.
+    pub fn begin() -> Option<Self> {
+        // SAFETY: a named event of this session; the handle stays with the process, or is closed.
+        unsafe {
+            let event = CreateEventW(None, false, false, LISTENING).ok()?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(event);
+                return None;
+            }
+            Some(Self(event.0 as isize))
+        }
+    }
+
+    /// Calls `then` each time the key is pressed again, or let go after it was held.
+    pub fn on_finish(self, mut then: impl FnMut() + Send + 'static) {
+        let _ = std::thread::Builder::new().name("dictation-key".into()).spawn(move || {
+            // SAFETY: the event outlives the thread: nothing closes it.
+            while unsafe { WaitForSingleObject(HANDLE(self.0 as _), INFINITE) } == WAIT_OBJECT_0 {
+                then();
+            }
+        });
+    }
+}
+
+/// Has the program that listens write what it heard. `false`: none listens.
+pub fn finish_listening() -> bool {
+    // SAFETY: opened and closed here.
+    unsafe {
+        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, LISTENING) else { return false };
+        let set = SetEvent(event).is_ok();
+        let _ = CloseHandle(event);
+        set
+    }
 }

@@ -517,6 +517,21 @@ pub static SETTINGS: &[Setting] = &[
         .words("screen recording video mouse cursor record"),
     sw("record_gif", "Also save a GIF", "The first 15 seconds, without sound", C, "/capture/recording/gif", false, CAPTURE)
         .words("screen recording video animation record"),
+    sw("dictation_shortcut", "Dictate with Win+H", "Speak, and the words appear where you type. Hold it, or press it again to end", C, "/dictation/shortcut", false, CAPTURE)
+        .words("speech voice typing speak text microphone write words whisper talk"),
+    sel("dictation_language", "Spoken language", "", C, "/dictation/language",
+        &[("null", "Heard each time"), (r#""en""#, "English"), (r#""ar""#, "Arabic"), (r#""zh""#, "Chinese"), (r#""cs""#, "Czech"),
+            (r#""nl""#, "Dutch"), (r#""fr""#, "French"), (r#""de""#, "German"), (r#""el""#, "Greek"), (r#""he""#, "Hebrew"),
+            (r#""hi""#, "Hindi"), (r#""id""#, "Indonesian"), (r#""it""#, "Italian"), (r#""ja""#, "Japanese"), (r#""ko""#, "Korean"),
+            (r#""fa""#, "Persian"), (r#""pl""#, "Polish"), (r#""pt""#, "Portuguese"), (r#""ro""#, "Romanian"), (r#""ru""#, "Russian"),
+            (r#""es""#, "Spanish"), (r#""sv""#, "Swedish"), (r#""tr""#, "Turkish"), (r#""uk""#, "Ukrainian"), (r#""ur""#, "Urdu"),
+            (r#""vi""#, "Vietnamese")], "null", CAPTURE).words("dictation speech voice"),
+    sel("dictation_model", "Understanding", "", C, "/dictation/model",
+        &[(r#""quick""#, "Quick (335 MB)"), (r#""accurate""#, "Fewer mistakes (1.4 GB)"), (r#""languages""#, "99 languages (172 MB)")],
+        r#""quick""#, CAPTURE).words("dictation speech voice model quality whisper"),
+    sw("dictation_tidy", "Leave out “um” and repeats", "", C, "/dictation/tidy", true, CAPTURE)
+        .words("dictation speech voice filler words tidy clean"),
+    custom("dictation_files", "Speech files", "", CAPTURE).words("dictation speech voice download remove space"),
     // Privacy
     sw("usage", "Share usage reports", "Features used and display layout", C, "/privacy/usage", false, PRIVACY)
         .words("tracking analytics telemetry statistics data"),

@@ -80,6 +80,7 @@ pub enum Command {
     Viewer,
     Compress,
     Extract,
+    WriteDown,
     DuplicateTab(usize),
     SelectTab(usize),
     CloseTab(usize),
@@ -1509,6 +1510,19 @@ impl App {
         viewer.is_file().then_some((viewer, &entry.path, label))
     }
 
+    /// The selected sound or video file and who writes it down, once the person has the speech files
+    /// (docs/dictation.md).
+    fn spoken(&self) -> Option<(std::path::PathBuf, &str)> {
+        let entry = self.single_item().filter(|e| !e.directory && !self.in_archive() && !self.in_bin())?;
+        let file = Path::new(&entry.path);
+        if !file.is_absolute() || !glaze_app::media::is_media(file) {
+            return None;
+        }
+        glaze_config::Config::load().ok().filter(|config| config.dictation.model.is_here())?;
+        let capture = std::env::current_exe().ok()?.with_file_name("glaze-capture.exe");
+        capture.is_file().then_some((capture, &entry.path))
+    }
+
     pub fn command(&mut self, command: Command) -> Result<()> {
         if self.in_archive() && matches!(command, Command::Copy | Command::CopyOther | Command::Viewer) {
             self.status = "Extract the archive first".into();
@@ -1568,6 +1582,11 @@ impl App {
             Command::Viewer => {
                 if let Some((exe, path, _)) = self.viewer() {
                     std::process::Command::new(exe).arg(path).spawn()?;
+                }
+            }
+            Command::WriteDown => {
+                if let Some((exe, path)) = self.spoken() {
+                    std::process::Command::new(exe).arg("--write-down").arg(path).spawn()?;
                 }
             }
             Command::OpenTab => {
@@ -2162,6 +2181,9 @@ impl App {
             }
             if let Some((_, _, label)) = self.viewer() {
                 items.push(action(label, Command::Viewer, '\u{EB9F}', true));
+            }
+            if self.spoken().is_some() {
+                items.push(action("Write down what is said", Command::WriteDown, Icon::Mic.glyph(), true));
             }
             if folder {
                 items.push(action(
