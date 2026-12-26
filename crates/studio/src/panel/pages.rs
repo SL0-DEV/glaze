@@ -548,9 +548,11 @@ impl Health {
             _ => p.ink3,
         }
     }
-    /// The edge of a card that shows it.
-    pub fn edge(&self, p: &Palette) -> Rgba {
-        if self.attention { self.color(p).with_alpha(0.65) } else { p.line }
+    /// The frame of a card that shows it, where something needs attention.
+    pub fn edge(&self, b: &mut B, card: Rect, radius: f32) {
+        if self.attention {
+            b.stroke(card, b.px(radius), b.px(1.0), self.color(b.p).with_alpha(0.65));
+        }
     }
 }
 
@@ -630,7 +632,7 @@ fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
     let h = height(b, if app.system.running() { 120.0 } else { 102.0 });
     let card = Rect::new(c.x, c.y, c.w, h);
     b.fill(card, b.px(radius::CARD), p.panel);
-    b.stroke(card, b.px(radius::CARD), b.px(1.0), health.edge(&p));
+    health.edge(b, card, radius::CARD);
 
     let x = card.left + pad;
     let w = (card.width() - pad * 2.0).max(0.0);
@@ -928,7 +930,6 @@ fn desktop_rows(app: &App, b: &mut B, c: &mut Col, windowed: bool) {
                 b.focus_ring(k, r, b.px(radius::SMALL));
             }
             c.y += b.px(58.0);
-            b.hline(c.x, c.right(), c.y - 1.0, b.p.line);
         }
         let look = crate::editing::look::summary(app)
             .split(" · ")

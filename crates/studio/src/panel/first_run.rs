@@ -587,7 +587,6 @@ fn summary(app: &App, b: &mut B, c: &mut Col, starter: Option<usize>, taskbar: u
             }
             let r = Rect::new(x, c.y + b.px(4.0), width, b.px(26.0));
             b.fill(r, b.px(radius::SMALL), b.p.fill);
-            b.stroke(r, b.px(radius::SMALL), b.px(1.0), b.p.edge);
             text(b, r, label, 12.0, 500, b.p.ink1, Align::Center);
             x += width + b.px(6.0);
         }
@@ -710,7 +709,6 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
         let mut c = Col { x: pane.left + b.px(6.0), y: y + b.px(6.0), w: pane.width() - b.px(16.0), view, mark: 0.0 };
         super::controls::save_banner(app, b, &mut c, super::Page::FirstRun);
         choices(app, b, &mut c);
-        super::controls::boundaries(b);
         c.y + b.px(24.0)
     });
     let h = b.px(42.0);

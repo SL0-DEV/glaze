@@ -40,15 +40,17 @@ pub fn palette(dark: bool) -> Palette {
         Palette::light()
     };
     let choose = |d, l| hex(if dark { d } else { l });
-    // Three distinct planes: chrome (sidebar/frame), bg (canvas/inspector), panel (grouped cards).
+    // Three planes, told apart by their tone and not by lines: chrome (sidebar and frame), bg (the
+    // sheets) and panel (cards). What is pressed stands out from a card as a card does from its
+    // sheet; what is typed into or slides along (well) lies deeper than both.
     p.chrome = choose(0x0c0d10, 0xeceef2);
-    p.bg = choose(0x111318, 0xf4f6f9);
-    p.panel = choose(0x181a20, 0xffffff);
-    p.fill = choose(0x22252e, 0xe7eaf0);
-    p.well = choose(0x15171d, 0xeef0f4);
-    p.hover = choose(0x2a2e39, 0xdfe3eb);
-    p.selected = choose(0x313746, 0xd5dce8);
-    p.line = choose(0x252934, 0xdde1ea);
+    p.bg = choose(0x111318, 0xf3f5f8);
+    p.panel = choose(0x1d2028, 0xffffff);
+    p.fill = choose(0x2a2e39, 0xdce1e9);
+    p.well = choose(0x0b0c0f, 0xe8ebf0);
+    p.hover = choose(0x333845, 0xd2d8e2);
+    p.selected = choose(0x363d4e, 0xcbd5e6);
+    p.line = choose(0x2c313d, 0xdde1ea);
     p.edge = choose(0x3c4252, 0xbac2d0);
     p.ink1 = choose(0xf3f5f8, 0x111318);
     p.ink2 = choose(0xc2c7d4, 0x3e4454);
@@ -73,17 +75,19 @@ pub fn themed(theme: &glaze_ui::Theme) -> Palette {
     let mut p = palette(dark);
     p.chrome = glaze_app::parts::ground(dark, window);
     p.bg = surface;
-    p.panel = over(white.with_alpha(pick(0.06, 0.80)), surface);
-    p.well = wash(pick(0.04, 0.035));
-    p.fill = wash(pick(0.10, 0.06));
-    p.hover = wash(pick(0.14, 0.09));
+    p.panel = over(white.with_alpha(pick(0.09, 0.80)), surface);
+    p.well = over(hex(0x000000).with_alpha(pick(0.35, 0.06)), surface);
+    // In a light theme the frame is the darkest plane: what stands on it must be darker still.
+    let low = if dark { surface } else { p.chrome };
+    p.fill = over(ink.with_alpha(pick(0.15, 0.06)), low);
+    p.hover = over(ink.with_alpha(pick(0.20, 0.10)), low);
     p.line = wash(0.10);
     p.edge = wash(0.22);
     p.control = wash(0.55);
     p.solid = legible(theme.color.accent.with_alpha(1.0), ink, p.fill, 3.0);
     p.on_solid = if contrast(white, p.solid) >= 3.0 { white } else { hex(0x111113) };
     p.solid_hover = over(ink.with_alpha(0.12), p.solid);
-    p.selected = over(p.solid.with_alpha(pick(0.24, 0.16)), surface);
+    p.selected = over(p.solid.with_alpha(pick(0.24, 0.16)), low);
     p.ink1 = legible(wash(0.96), ink, p.selected, 7.0);
     p.ink2 = legible(wash(0.80), ink, p.selected, 4.5);
     // Of the planes it stands on, the one nearest the ink.

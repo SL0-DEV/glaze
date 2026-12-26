@@ -648,7 +648,6 @@ fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Pag
         let on = *page == open;
         if on {
             b.fill(r, rad, b.p.selected);
-            b.stroke(r, rad, b.px(1.0), b.p.edge);
         } else {
             b.wash(k, r, rad);
         }
@@ -735,7 +734,6 @@ fn sidebar_tooltip(app: &App, b: &mut B, r: Regions) {
     let width = b.measure(&label, &font).0 + b.px(20.0);
     let rect = Rect::new(r.sidebar.right + b.px(8.0), top, width, b.px(30.0));
     b.fill(rect, b.px(radius::CONTROL), b.p.fill);
-    b.stroke(rect, b.px(radius::CONTROL), b.px(1.0), b.p.line);
     b.text_in(rect, &label, &font, b.p.ink1, Align::Center);
 }
 
@@ -748,7 +746,7 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
         .active()
         .map_or("No wallpaper", |i| app.library.items[i].name.as_str());
     b.fill(rect, b.px(radius::MEDIUM), if health.attention { p.selected } else { p.panel });
-    b.stroke(rect, b.px(radius::MEDIUM), b.px(1.0), health.edge(&p));
+    health.edge(b, rect, radius::MEDIUM);
     let button_rect = Rect::new(
         rect.right - b.px(34.0),
         rect.top + (rect.height() - b.px(28.0)) / 2.0,

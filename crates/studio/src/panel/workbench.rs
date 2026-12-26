@@ -56,12 +56,10 @@ fn stage_chip(
     let rad = b.px(radius::CONTROL);
     if active {
         b.fill(r, rad, p.selected);
-        b.stroke(r, rad, b.px(1.0), p.edge);
     } else if hot {
         b.fill(r, rad, p.hover);
     } else {
         b.fill(r, rad, p.panel);
-        b.stroke(r, rad, b.px(1.0), p.line);
     }
     let mut tx = r.left + b.px(10.0);
     if let Some(color) = dot {
@@ -162,7 +160,7 @@ fn display_chips(app: &App, b: &mut B, area: Rect, show_counts: bool) -> f32 {
     cx
 }
 
-/// Draw the wallpaper backdrop inside a rounded viewport frame with a crisp border.
+/// Draw the wallpaper backdrop inside a rounded viewport frame.
 fn wallpaper_frame(app: &App, b: &mut B, frame: Rect, rad: f32) {
     b.fill(frame, rad, b.p.well);
     if let Some(image) = specimens::wallpaper(app) {
@@ -170,7 +168,6 @@ fn wallpaper_frame(app: &App, b: &mut B, frame: Rect, rad: f32) {
     } else {
         b.icon(frame, glyph::WALLPAPERS, 28.0, b.p.ink3);
     }
-    b.stroke(frame, rad, b.px(1.0), b.p.line);
 }
 
 /// The chosen display's desktop, drawn with the shell's own code: wallpaper, bars and widgets.
@@ -312,7 +309,6 @@ fn home_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
         radius: rad,
         ops: ops.into(),
     });
-    b.stroke(frame, rad, b.px(1.0), p.line);
 
     // Clickable bar hit overlays on top bar and dock.
     if let Some(tr) = top_rect {
@@ -476,7 +472,6 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             true,
             |i| Action::Panel(Command::Scope(i == 1)),
         );
-        b.stroke(r, b.control_radius(r), b.px(1.0), p.line);
     } else {
         text(
             b,
@@ -697,7 +692,6 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
         radius: rad,
         ops: ops.into(),
     });
-    b.stroke(board, rad, b.px(1.0), p.line);
 
     // Footer status summary below the specimen board.
     let summary = format!(
@@ -724,7 +718,7 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     viewport.bottom
 }
 
-/// Windows look preview stage (wraps existing `specimens::window_stage` in a clean bordered mat).
+/// Windows look preview stage (wraps existing `specimens::window_stage` in a rounded mat).
 fn windows_stage(app: &App, b: &mut B, viewport: Rect) {
     let rad = b.px(radius::CARD);
     let start = b.list.ops.len();
@@ -735,7 +729,6 @@ fn windows_stage(app: &App, b: &mut B, viewport: Rect) {
         radius: rad,
         ops: ops.into(),
     });
-    b.stroke(viewport, rad, b.px(1.0), b.p.line);
     b.hit(
         key("window-look-preview"),
         viewport,
@@ -902,7 +895,6 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             height(b, 32.0),
         );
         b.fill(pill, b.px(radius::CONTROL), p.panel.with_alpha(0.9));
-        b.stroke(pill, b.px(radius::CONTROL), b.px(1.0), p.line);
         text(b, pill, "No widgets on this display", 12.0, 500, p.ink2, Align::Center);
     }
 
@@ -912,7 +904,6 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
         radius: rad,
         ops: ops.into(),
     });
-    b.stroke(frame, rad, b.px(1.0), p.line);
 
     // Bottom quick-action bar: nudge/duplicate/remove when a widget is selected.
     let footer = Rect::new(viewport.left, viewport.bottom - footer_h, viewport.width(), footer_h);
@@ -929,7 +920,6 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             instance.size[1]
         );
         b.fill(footer, b.px(radius::CONTROL), p.panel);
-        b.stroke(footer, b.px(radius::CONTROL), b.px(1.0), p.line);
         let btn_s = b.px(26.0);
         let by = footer.top + (footer.height() - btn_s) / 2.0;
         let mut rx = footer.right - b.px(8.0);
@@ -1095,7 +1085,9 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         let active = active_tab == target_page;
         let hot = active || b.hovered(k);
         b.fill(r, b.px(radius::CONTROL), p.panel.with_alpha(if hot { 0.96 } else { 0.82 }));
-        b.stroke(r, b.px(radius::CONTROL), b.px(1.0), if hot { p.ink1 } else { p.line });
+        if hot {
+            b.stroke(r, b.px(radius::CONTROL), b.px(1.0), p.ink1);
+        }
         let dot = b.px(6.0);
         b.fill(
             Rect::new(r.left + b.px(10.0), r.top + (r.height() - dot) / 2.0, dot, dot),
@@ -1174,7 +1166,6 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         radius: rad,
         ops: ops.into(),
     });
-    b.stroke(fold, rad, b.px(1.0), p.line);
 
     let mut y = fold.bottom + b.px(14.0);
     if !show_presets {

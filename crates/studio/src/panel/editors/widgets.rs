@@ -330,7 +330,6 @@ fn size_controls(b: &mut B, c: &mut Col, instance: &Instance) {
         text(b, Rect::new(r.left, r.top, r.width() - b.px(136.0), h), label, 13.0, 500, b.p.ink1, Align::Start);
         let box_rect = Rect::new(r.right - button * 2.0 - value_w, r.top + (h - button) / 2.0, button * 2.0 + value_w, button);
         b.fill(box_rect, rad, b.p.fill);
-        b.stroke(box_rect, rad, b.px(1.0), b.p.line);
         let cells = instance.size[axis];
         text(b, Rect::new(box_rect.left + button, box_rect.top, value_w, button), &format!("{cells} {}", if cells == 1 { "cell" } else { "cells" }), 12.5, 500, b.p.ink1, Align::Center);
         for (i, delta) in [-1, 1].into_iter().enumerate() {
@@ -769,11 +768,6 @@ fn manifest_control<'a>(
                 edit,
                 options,
             );
-        }
-        Setting::Place { .. } => {
-            let mode = Rect::new(c.x, c.y, c.w, b.px(32.0));
-            legacy::widget_setting(app, b, c, base, resolved, setting, instance, manifest);
-            b.stroke(mode, b.px(radius::CONTROL), b.px(1.0), b.p.edge);
         }
         _ => legacy::widget_setting(app, b, c, base, resolved, setting, instance, manifest),
     }
@@ -1591,7 +1585,6 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
     let filter_w = b.px(170.0).min(c.w * 0.4);
     let search = Rect::new(c.x, c.y + b.px(4.0), c.w - filter_w - b.px(8.0), height(b, 32.0));
     crate::ui::text_field(app, b, search, FieldId::WidgetSearch, Some(glyph::SEARCH), "Search widgets", "", "Search widgets");
-    b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
     c.y = search.bottom + b.px(16.0);
     let query = app.text(&FieldId::WidgetSearch).trim().to_lowercase();
     let selected = &app.panel.as_ref().unwrap().add_widget;

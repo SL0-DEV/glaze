@@ -500,7 +500,6 @@ fn layers(app: &App, b: &mut B, c: &mut Col, value: &Value) {
     let rows = Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, h * (list.len() + 1) as f32);
     let card = Rect::new(c.x, c.y, c.w, rows.height() + 2.0 * pad);
     b.fill(card, b.px(b.kit.radius.card), b.p.panel);
-    b.stroke(card, b.px(b.kit.radius.card), b.px(1.0), b.p.line);
     editor.rows.set(Some((rows.top, h)));
     // The dragged row follows the pointer; the others already stand where they will be.
     let dragged = editor.drag.as_ref().filter(|d| d.moved).zip(app.input.pointer);
@@ -672,7 +671,6 @@ fn gallery(app: &App, b: &mut B, c: &mut Col) {
     c.y = own.bottom + b.px(10.0);
     let search = Rect::new(c.x, c.y, c.w, b.px(32.0));
     crate::ui::text_field(app, b, search, FieldId::EffectSearch, Some(glyph::SEARCH), "Search effects", "", "Search effects");
-    b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
     c.y = search.bottom + b.px(10.0);
     let mut chips = vec![("All".to_owned(), editor.category.is_none(), action(Command::Category(None)))];
     chips.extend(CATEGORIES.iter().map(|(id, label)| {

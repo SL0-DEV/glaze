@@ -988,7 +988,6 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
             controls::notice(b, &mut c, "Changes apply when Glaze starts.");
         }
         pages::view(app, b, &mut c, page);
-        controls::boundaries(b);
         c.y + b.px(16.0)
     });
     lists::drop_overlay(app, b);
@@ -1004,12 +1003,10 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
 /// details beside the grid. Banners and the footer belong to the main page beside it.
 pub(crate) fn pane(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) {
     b.fill(area, b.px(tokens::radius::CARD), b.p.panel);
-    b.stroke(area, b.px(tokens::radius::CARD), b.px(1.0), b.p.line);
     let view = key(("studio-pane", page));
     b.scroll(view, area, app.nav.scroll(view), Action::None, |b, top| {
         let mut c = crate::ui::Col { x: area.left + b.px(16.0), y: top + b.px(16.0), w: area.width() - b.px(32.0), view, mark: 0.0 };
         pages::view(app, b, &mut c, page);
-        controls::boundaries(b);
         c.y + b.px(16.0)
     });
 }

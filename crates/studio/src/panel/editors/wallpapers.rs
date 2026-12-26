@@ -225,7 +225,6 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     };
     crate::ui::text_field(app, b, search, FieldId::WallpaperSearch, Some(glyph::SEARCH),
         if app.nav.discover { "Search wallpapers online" } else { "Search" }, "", "Search wallpapers");
-    b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
     if let Some(name) = crate::builder::parked(app) {
         unfinished(b, c, &name);
     }
@@ -393,7 +392,9 @@ fn show_on(app: &App, b: &mut B, c: &mut Col) {
             if !chosen {
                 b.wash(k, r, b.px(radius::CONTROL));
             }
-            b.stroke(r, b.px(radius::CONTROL), b.px(if chosen { 1.5 } else { 1.0 }), if chosen { b.p.ink1 } else { b.p.line });
+            if chosen {
+                b.stroke(r, b.px(radius::CONTROL), b.px(1.5), b.p.ink1);
+            }
             let inset = b.px(6.0);
             let tall = b.px(44.0);
             let picture = Rect::new(r.left + inset, r.top + (h - tall) / 2.0, tall * 1.6, tall);
@@ -421,7 +422,6 @@ fn show_on(app: &App, b: &mut B, c: &mut Col) {
 fn unfinished(b: &mut B, c: &mut Col, name: &str) {
     let r = Rect::new(c.x, c.y, c.w, height(b, 48.0));
     b.fill(r, b.px(radius::CARD), b.p.panel);
-    b.stroke(r, b.px(radius::CARD), b.px(1.0), b.p.line);
     let (h, y) = (height(b, 30.0), r.top + height(b, 9.0));
     let go = Rect::new(r.right - b.px(116.0), y, b.px(104.0), h);
     let drop = Rect::new(go.left - b.px(96.0), y, b.px(88.0), h);

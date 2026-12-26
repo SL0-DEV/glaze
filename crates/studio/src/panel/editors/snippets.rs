@@ -111,7 +111,6 @@ pub fn text_area(app: &App, b: &mut B, c: &mut Col, id: FieldId, label: &str, pl
     let live = app.field.as_ref().filter(|f| f.id == id);
     let k = crate::app::field_key(&id);
     b.field(k, r, None, "", value.is_empty() && live.is_none(), live.is_some(), label, Action::Field(id));
-    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.edge);
     let shown = live.and_then(|f| f.field.text().ok()).unwrap_or_else(|| value.to_owned());
     b.semantics(k, glaze_ui::Semantics::Text(shown.into()));
     let inner = Rect::new(r.left + b.px(12.0), r.top + b.px(7.0), r.width() - b.px(20.0), r.height() - b.px(14.0));

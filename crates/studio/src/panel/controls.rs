@@ -173,7 +173,6 @@ pub fn displays(app: &App, b: &mut B, c: &mut Col) {
         true,
         |i| Action::Panel(super::Command::Display(order[i])),
     );
-    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
     c.y = r.bottom + b.px(4.0);
 }
 
@@ -567,22 +566,13 @@ fn group_heading(b: &mut B, c: &mut Col, heading: &str, icon: Option<Glyph>, con
         content(b, &mut inner)
     });
     let card = Rect::new(c.x, start, c.w, inner.y - start + pad_y);
-    // The plate and subtle hairline border sit under its contents after height is known.
+    // The plate goes under its contents, once their height is known.
     b.list.ops.insert(
         at,
         glaze_ui::Op::Fill {
             rect: card,
             radius: b.px(b.kit.radius.card),
             color: b.p.panel,
-        },
-    );
-    b.list.ops.insert(
-        at + 1,
-        glaze_ui::Op::Stroke {
-            rect: card,
-            radius: b.px(b.kit.radius.card),
-            width: b.px(1.0),
-            color: b.p.line,
         },
     );
     b.fill(
@@ -619,9 +609,6 @@ pub fn button(
             b.p.fill
         },
     );
-    if !primary {
-        b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
-    }
     let ink = if primary {
         b.p.on_solid
     } else if !enabled {
@@ -1112,7 +1099,6 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
                 value.as_str().unwrap_or(""),
                 label,
             );
-            b.stroke(control, b.control_radius(control), b.px(1.0), b.p.edge);
             c.y = control.bottom + b.px(8.0);
         }
         // Only bars have colors of this kind, and their page draws them.
@@ -1126,7 +1112,6 @@ pub fn search(app: &App, b: &mut B, c: &mut Col) {
     let k = field_key(&id);
     let r = Rect::new(c.x, c.y, c.w, height(b, 32.0));
     b.fill(r, b.control_radius(r), b.p.fill);
-    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
     b.icon(
         Rect::new(r.left + b.px(10.0), r.top, b.px(16.0), r.height()),
         glyph::SEARCH,
@@ -1194,46 +1179,4 @@ pub fn search(app: &App, b: &mut B, c: &mut Col) {
 pub fn notice(b: &mut B, c: &mut Col, message: &str) {
     let style = font(b, 12.0, 400);
     c.y += b.paragraph(c.x, c.y, c.w, message, &style, height(b, 18.0), b.p.ink3) + b.px(12.0);
-}
-
-/// Give fields and toggles the panel's visible boundary; sliders and segments own their fills.
-/// Run inside the body's scroll clip, after its controls have registered their geometry.
-pub fn boundaries(b: &mut B) {
-    // Surfaces drawn over the page (a chooser's popover) hide the controls registered before
-    // them, so those get no outline on top of the popover.
-    let over: Vec<(usize, Rect)> = b
-        .list
-        .hits
-        .iter()
-        .filter(|hit| hit.role == Role::Dialog && (hit.id as usize) <= b.targets.len())
-        .map(|hit| (hit.id as usize - 1, hit.rect))
-        .collect();
-    for (index, target) in b.targets.clone().into_iter().enumerate() {
-        if over.iter().any(|(at, rect)| *at > index && rect.intersects(&target.rect)) {
-            continue;
-        }
-        match target.behavior {
-            Behavior::Toggle => b.stroke(
-                target.rect.inflate(-b.px(4.0)),
-                b.px(radius::MEDIUM),
-                b.px(1.0),
-                b.p.edge.with_alpha(0.65),
-            ),
-            Behavior::Field => b.stroke(
-                target.rect,
-                b.control_radius(target.rect),
-                b.px(1.0),
-                b.p.edge.with_alpha(0.85),
-            ),
-            _ => match target.action {
-                Action::Choose(_) if target.rect.height() < b.px(36.0) => b.stroke(
-                    target.rect,
-                    b.control_radius(target.rect),
-                    b.px(1.0),
-                    b.p.edge.with_alpha(0.85),
-                ),
-                _ => {}
-            },
-        }
-    }
 }

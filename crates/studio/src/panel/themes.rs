@@ -230,7 +230,6 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     b.segmented(key("themes-wallpaper"), r, &labels, Some(usize::from(panel.themes.keep)), "Wallpaper", true, |i| {
         Action::Panel(super::Command::Themes(Command::Keep(i == 1)))
     });
-    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
     if !beside {
         c.y = r.bottom + b.px(10.0);
     }
