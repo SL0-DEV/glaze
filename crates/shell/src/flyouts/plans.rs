@@ -21,7 +21,7 @@ pub struct Plan {
     pub time: String,
     /// Without one, the accent.
     pub color: Option<Rgba>,
-    /// The page it takes place on; empty without one.
+    /// The page it takes place on; empty without one, and when it was a call that is over.
     pub link: String,
 }
 
@@ -96,6 +96,12 @@ impl Plans {
                 }))
                 .collect()
         });
+        let now = time::epoch_ms();
+        for plan in &mut plans {
+            if agenda::hung_up(date, &plan.time, &plan.link, now) {
+                plan.link.clear();
+            }
+        }
         plans.sort_by(|a, b| a.time.cmp(&b.time));
         plans
     }

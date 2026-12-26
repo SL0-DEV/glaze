@@ -664,6 +664,10 @@ impl Launcher {
         if !self.config.files || query.is_empty() || !matches!(scope, Scope::All | Scope::Files) {
             return false;
         }
+        // One letter is in half the drive's names. Beside programs, only the latest files count then.
+        if scope == Scope::All && query.len() == 1 {
+            return false;
+        }
         let (query, latest) = (query.to_owned(), self.generation.clone());
         super::Lanes::run(&mut self.file_lane, "launcher-files", || (), &cx.lanes.replies, &cx.lanes.waker, move |_| {
             if latest.load(Ordering::Relaxed) != generation {

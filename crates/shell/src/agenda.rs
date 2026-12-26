@@ -21,6 +21,8 @@ use crate::widgets::time::{epoch_ms, local_epoch};
 const AHEAD: i64 = 10 * 60_000;
 const AFTER: i64 = 60_000;
 const LATE: i64 = 10 * 60_000;
+/// How long a call can still be joined from the day's list.
+const CALL: i64 = 4 * 60 * 60_000;
 
 thread_local! {
     static KEPT: Kept<Agenda> = const { Kept::new("agenda", Agenda::load) };
@@ -125,10 +127,20 @@ pub fn change<T>(change: impl FnOnce(&mut Agenda) -> anyhow::Result<T>) -> Resul
     KEPT.with(|kept| kept.change(change, |change| Agenda::change(change)))
 }
 
-/// When `event` starts, in milliseconds since 1970. All day long is no start.
+/// When a plan of `date` at `time` (`13:00`) starts, in milliseconds since 1970. All day long is no
+/// start.
+fn starts(date: Date, time: &str) -> Option<i64> {
+    let (hour, minute) = time.split_once(':')?;
+    local_epoch(date, hour.parse().ok()?, minute.parse().ok()?)
+}
+
 fn start(event: &Event) -> Option<i64> {
-    let (hour, minute) = event.time.split_once(':')?;
-    local_epoch(Date::parse(&event.date)?, hour.parse().ok()?, minute.parse().ok()?)
+    starts(Date::parse(&event.date)?, &event.time)
+}
+
+/// Whether the call a plan is about was over long ago: there is nothing to join any more.
+pub fn hung_up(date: Date, time: &str, link: &str, now: i64) -> bool {
+    calls::service(link).is_some() && starts(date, time).is_some_and(|at| at + CALL < now)
 }
 
 /// The next plan that is near at `now`, and the minutes until it starts.
@@ -243,5 +255,9 @@ mod tests {
         assert_eq!(title(7), Some(("Review".into(), 5)));
         assert_eq!(next_change_in(&agenda, at + 5 * 60_000), Some(at + 6 * 60_000));
         assert_eq!((way("https://meet.google.com/abc"), way("https://example.com"), way("")), (Some("Join"), Some("Open"), None));
+        // Hours later there is nobody left in it; a page stays a page.
+        let day = Date::parse("2026-12-25").unwrap();
+        let over = |link: &str, hours: i64| hung_up(day, "09:30", link, at + hours * 3_600_000);
+        assert_eq!([over("https://meet.google.com/abc", 3), over("https://meet.google.com/abc", 5), over("https://example.com", 5)], [false, true, false]);
     }
 }
