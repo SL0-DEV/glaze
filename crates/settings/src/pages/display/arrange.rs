@@ -262,9 +262,9 @@ pub fn board(app: &App, screens: &[Screen]) -> [ui::V; 2] {
 
 fn apply(app: &mut App) {
     let state = &app.state.display;
-    let (Some(screens), Some(placed)) = (&state.screens, &state.placed) else { return };
-    let new: Vec<_> = screens.iter().map(|screen| screen.path).zip(placed.iter().copied()).collect();
-    attempt(app, move |now| now.clone().with_places(&new).set(SDC_APPLY));
+    if state.placed.is_some() {
+        attempt(app, |now| now.set(SDC_APPLY));
+    }
 }
 
 /// A number, large, on the screen it belongs to.

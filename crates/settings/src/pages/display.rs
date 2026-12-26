@@ -483,7 +483,8 @@ fn brightness<T>(work: impl FnOnce(&mut QuickLane) -> T) -> T {
 }
 
 /// Shows a change, and puts everything back unless the person keeps it in time. The waiting is
-/// on a thread of its own, so it goes back even when the window can't be seen.
+/// on a thread of its own, so it goes back even when the window can't be seen. Where the person
+/// put the screens on the board counts too, and stays there when they go back.
 fn attempt(app: &mut App, apply: impl FnOnce(&Layout) -> Result<()> + Send + 'static) {
     if app.state.display.trial.is_some() {
         return;
@@ -491,11 +492,14 @@ fn attempt(app: &mut App, apply: impl FnOnce(&Layout) -> Result<()> + Send + 'st
     app.notice = None;
     let (keep, kept) = mpsc::channel();
     let shown = app.handle.clone();
+    let state = &app.state.display;
+    let placed: Vec<_> =
+        state.screens.iter().flatten().map(|screen| screen.path).zip(state.placed.iter().flatten().copied()).collect();
     app.slow(
         "display-try",
-        move || -> Result<()> {
+        move || -> Result<bool> {
             let before = Layout::read()?;
-            if let Err(error) = apply(&before) {
+            if let Err(error) = apply(&before.clone().with_places(&placed)) {
                 // Half a change is worse than none.
                 let _ = before.set(SDC_APPLY);
                 return Err(error);
@@ -511,15 +515,16 @@ fn attempt(app: &mut App, apply: impl FnOnce(&Layout) -> Result<()> + Send + 'st
                     Err(_) => break false,
                 }
             };
-            if keep {
-                Layout::read()?.set(SDC_APPLY | SDC_SAVE_TO_DATABASE)
-            } else {
-                before.set(SDC_APPLY | SDC_SAVE_TO_DATABASE)
-            }
+            let now = if keep { Layout::read()? } else { before };
+            now.set(SDC_APPLY | SDC_SAVE_TO_DATABASE)?;
+            Ok(keep)
         },
         |app, done| {
-            app.state.display.trial = None;
-            app.state.display.placed = None;
+            let state = &mut app.state.display;
+            state.trial = None;
+            if matches!(done, Ok(true)) {
+                state.placed = None;
+            }
             if let Err(error) = done {
                 app.fail(&error);
             }
@@ -721,7 +726,10 @@ mod tests {
         };
         assert_eq!(across(layout.clone().with_turn(1, 1)), [(0, 1920), (-1440, 1440), (-3360, 1920), (1920, 1920)]);
         assert_eq!(across(layout.clone().with_turn(0, 3)), [(0, 1080), (-2560, 2560), (-4480, 1920), (1080, 1920)]);
-        assert_eq!(across(layout.with_turn(1, 2)), [(0, 1920), (-2560, 2560), (-4480, 1920), (1920, 1920)]);
+        assert_eq!(across(layout.clone().with_turn(1, 2)), [(0, 1920), (-2560, 2560), (-4480, 1920), (1920, 1920)]);
+        // Dragged to the other side first and not applied yet: both count.
+        let dragged = layout.with_places(&[(1, (3840, 0)), (2, (-1920, 0))]);
+        assert_eq!(across(dragged.with_turn(3, 1)), [(0, 1920), (3000, 2560), (-1920, 1920), (1920, 1080)]);
     }
 
     /// Asks Windows whether it would take these, and changes nothing.
