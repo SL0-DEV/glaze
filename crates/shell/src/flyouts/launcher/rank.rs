@@ -14,6 +14,8 @@ const WHOLE_SHORT: u32 = 1400;
 const ALIAS: u32 = 3000;
 /// From here on a result begins like what was typed, or was chosen for it before.
 pub const GOOD: u32 = 700;
+/// Under this a name only looks like what was typed: a typo, or its letters somewhere in the name.
+pub const SURE: u32 = 480;
 /// Lift for a result chosen before for exactly this, and for something starting the same.
 const LEARNED: u32 = 1500;
 const LEARNED_NEAR: u32 = 900;

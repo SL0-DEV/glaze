@@ -9,7 +9,7 @@ Results come from apps, open windows, Windows' and Glaze's settings, commands, t
 and snippets, and files. A name matches whole, by its beginning, by a word's beginning, by initials
 (`vsc`), by the beginnings of several words (`vi co`), inside, by a search word, and with typos.
 Accents and capitals never matter, and text typed on the wrong keyboard layout (Arabic for Latin)
-is understood.
+is understood. A file with the typed name goes before an app whose name is only a typo away.
 
 - **Words inside** pictures and PDFs count too, from three letters on, with the words around them:
   screenshots as Glaze Capture saves them, and whatever Files or Photos looked through before.

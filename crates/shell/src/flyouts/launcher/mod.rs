@@ -445,6 +445,14 @@ impl Launcher {
         found.into_iter().map(|(_, item)| item.clone()).collect()
     }
 
+    /// Whether `item` only looks like what was typed, and was never chosen for it.
+    fn is_guess(&self, item: &Item, query: &str) -> bool {
+        let query = rank::fold(query);
+        let fit = rank::fit(&query, &item.key).or_else(|| rank::fit(&rank::other_layout(&query)?, &item.key));
+        let score = Memory::new(&self.history, &query, index::epoch_ms()).score(&item.id, fit);
+        fit < Some(rank::SURE) && score < Some(rank::GOOD)
+    }
+
     /// The results that lead to `scope`'s kind of thing among our own.
     fn own(&self, of: impl Fn(&Run) -> bool) -> impl Iterator<Item = &Rc<Item>> {
         let window = self.before;
@@ -580,7 +588,12 @@ impl Launcher {
             .or_else(|| item::typed(query, &links))
             .or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
         let everywhere = self.apps.iter().chain(self.own(|_| true)).chain(&self.windows);
-        let found = self.ranked(everywhere, query).into_iter().take(RESULTS);
+        let mut found = self.ranked(everywhere, query);
+        found.truncate(RESULTS);
+        // A file with that name is what was meant, not an app whose name is a typo away.
+        let guessed = found.first().is_some_and(|best| self.is_guess(best, query))
+            && self.files.iter().flatten().any(|file| !self.is_guess(file, query));
+        let similar = if guessed { std::mem::take(&mut found) } else { Vec::new() };
         list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found).chain(maybe.map(Rc::new)));
         match &self.files {
             Some(files) => {
@@ -590,6 +603,7 @@ impl Launcher {
             }
             None => list.add("Files", Cells::Rows, self.ranked(&self.recent_files, query).into_iter().take(FILES)),
         }
+        list.add("Similar names", Cells::Rows, similar);
         if self.searched && !self.probing {
             list.add("Look elsewhere", Cells::Rows, item::elsewhere(self.config.web, query, &links).into_iter().map(Rc::new));
         }
@@ -600,10 +614,13 @@ impl Launcher {
         self.inside.iter().filter(|item| !listed.iter().any(|file| file.id == item.id)).cloned()
     }
 
-    /// Lists again after new data, with the chosen result still chosen.
+    /// Lists again after new data, with the chosen result still chosen, or the first one still first.
     fn relist(&mut self, cx: &mut Cx) {
         let id = self.list.items.get(self.chosen).map(|item| item.id.clone());
         self.list = self.listed();
+        if self.chosen == 0 {
+            return self.load_icons(cx);
+        }
         // A web search is chosen only while there is nothing better.
         let again = id.and_then(|id| self.list.items.iter().position(|item| item.id == id && item.group() != Group::Elsewhere));
         match again {

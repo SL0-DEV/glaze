@@ -149,6 +149,18 @@ fn a_choice_is_learned_for_its_text_and_never_beats_a_name_typed_in_full() {
 }
 
 #[test]
+fn a_file_with_that_name_goes_before_an_app_a_typo_away() {
+    let mut launcher = Launcher::with(apps(&["Snipping Tool", "Discord"]), "shopping");
+    assert_eq!(launcher.names()[0], "Snipping Tool", "before the files were searched");
+    launcher.files = Some(vec![Rc::new(item::file("C:\\Shopping list.txt", "Shopping list.txt", false))]);
+    launcher.list = launcher.listed();
+    assert_eq!(launcher.names()[..2], ["Shopping list.txt", "Snipping Tool"]);
+    launcher.history.learn("shopping", &launcher.apps[0].id.clone(), 1);
+    launcher.list = launcher.listed();
+    assert_eq!(launcher.names()[0], "Snipping Tool", "chosen for it before");
+}
+
+#[test]
 fn everything_is_found_from_one_field() {
     let launcher = |query: &str| Launcher::with(apps(&["Maps", "Notepad"]), query).windows(&[("Budget 2026 - Excel", "Excel")]);
     for (query, first) in [
