@@ -1061,6 +1061,8 @@ pub enum BuiltinAction {
     WorkspacePrevious,
     Lock,
     Explorer,
+    /// Toggle live Transparency Board (`glaze-capture --board --toggle`).
+    TransparencyBoard,
 }
 
 impl<'de> Deserialize<'de> for Action {
@@ -2233,6 +2235,16 @@ mod tests {
         assert_eq!(
             click(Module::Notifications).get(Trigger::Left),
             Some(&Action::Builtin(BuiltinAction::NativeNotifications))
+        );
+        let board = BarsConfig::parse(
+            r#"{ "modules": { "desktop": { "click": { "right": "transparency-board" } } } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            board.modules[&ModuleRef::Builtin(Module::Desktop)]
+                .click
+                .get(Trigger::Right),
+            Some(&Action::Builtin(BuiltinAction::TransparencyBoard))
         );
     }
 }

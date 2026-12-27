@@ -1,13 +1,17 @@
 //! Glaze Capture. `glaze-capture` freezes the screen to pick an area, a window or a display;
 //! `--display` takes the display the pointer is on at once, `--delay <seconds>` waits first.
 //! `--scroll` starts the picker in scrolling mode.
+//! `--board` opens the live Transparency Board (`--board --toggle` toggles it,
+//! `--clear-board-session` wipes temporary per-boot board data).
 //! `--dictate` writes down what is said, `--write-down <file>` what a sound or video file says.
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
-//! `--fixture picker|markup|record|card <picture>` draws one of its views from a picture instead of the
-//! screen, with the shared headless flags (see `glaze_app`).
+//! `--fixture picker|markup|record|card|board|board-convert|board-pinned <picture>` draws one of
+//! its views from a picture instead of the screen, with the shared headless flags (see `glaze_app`).
 mod agent;
+mod board;
+mod board_store;
 mod card;
 mod codes;
 mod dictate;
@@ -42,7 +46,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "record" | "words" | "color" | "scroll" | "markup")) => {
+        Some(view @ ("picker" | "record" | "words" | "color" | "scroll" | "markup" | "sketch")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -77,17 +81,28 @@ pub fn main() -> ExitCode {
                     let image = display.image.clone();
                     std::thread::spawn(move || glaze_app::ocr::recognize(&image)).join().unwrap().unwrap_or_default()
                 })],
-                markup: view == "markup",
+                markup: matches!(view, "markup" | "sketch"),
                 color,
                 ..Default::default()
             };
             let at = (color || view == "words").then_some(((w * 0.4) as i32, (h * 0.4) as i32));
-            Ok(picker::Picker::new(
+            let mut picker = picker::Picker::new(
                 Rc::new(RefCell::new(session)),
                 0,
                 Rc::new(display),
                 at,
-            ))
+            );
+            if view == "sketch" {
+                let region = glaze_app::glaze_ui::Rect::new(
+                    (w * 0.12).round(),
+                    (h * 0.14).round(),
+                    (w * 0.76).round(),
+                    (h * 0.68).round(),
+                );
+                picker.choose(picker::Choice::Area(0, region));
+                picker.sketching(sketch::Sketch::seed_fixture);
+            }
+            Ok(picker)
         })
         }
         Some("progress" | "manual" | "denied") => glaze_app::main(Process::Capture, options(scroll::Strip::SIZE), |args, _| {
@@ -114,6 +129,15 @@ pub fn main() -> ExitCode {
         Some("dictate") => glaze_app::main(Process::Capture, options(dictate::Pill::SIZE), |args, _| {
             Ok(dictate::Pill::fixture(args.last().map_or("", String::as_str)))
         }),
+        Some(view @ ("board" | "board-convert" | "board-pinned")) => {
+            glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
+                let bg = args
+                    .last()
+                    .filter(|s| !s.starts_with("--") && *s != view)
+                    .and_then(|p| open(p).ok());
+                Ok(board::BoardFixture::new(view, bg))
+            })
+        }
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),

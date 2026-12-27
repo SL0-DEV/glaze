@@ -1,5 +1,6 @@
 //! One capture from start to finish: freeze, pick, keep, and the card that says so.
 use crate::{
+    board::{BoardAction, BoardHost},
     card::{self, Act, Card, Countdown},
     frame::Frame,
     live::Piece,
@@ -67,6 +68,7 @@ enum Stage {
     Scrolling(Overlay<Strip>, (i32, i32)),
     Recording(Overlay<Pill>, Instant, Option<Target>, Option<Frame>),
     Picking(Vec<Overlay<Picker>>, Rc<RefCell<Session>>, Vec<Rc<Display>>),
+    Board(Box<BoardHost>),
     Over,
 }
 
@@ -94,6 +96,7 @@ enum Reply {
     Pinned(usize, Result<String>),
     Saved(Kept, bool),
     Action(usize, Result<Option<String>>),
+    BoardExported(Result<Option<String>>),
 }
 
 struct Capture {
@@ -118,6 +121,7 @@ struct Capture {
     /// Captures taken, and those a worker is still keeping: the process outlives its card by them.
     taken: usize,
     keeping: usize,
+    board_exporting: bool,
 }
 
 pub fn main() -> ExitCode {
@@ -164,6 +168,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         stage: Stage::Over,
         taken: 0,
         keeping: 0,
+        board_exporting: false,
     };
     capture.start(args)?;
     glaze_telemetry::used(glaze_telemetry::Feature::Capture);
@@ -175,6 +180,29 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
             capture.reply(kept);
         }
         while let Some(args) = instance.next_args() {
+            if args.iter().any(|a| a == "--clear-board-session") {
+                crate::board_store::clear_all();
+                if let Stage::Board(board) = &mut capture.stage {
+                    board.reset_session();
+                }
+                continue;
+            }
+            if args.iter().any(|a| a == "--board") {
+                let toggle = args.iter().any(|a| a == "--toggle");
+                if let Stage::Board(board) = &mut capture.stage {
+                    if toggle {
+                        board.flush_save();
+                        capture.stage = Stage::Over;
+                    } else {
+                        board.visible(true);
+                    }
+                    continue;
+                }
+                if !matches!(capture.stage, Stage::Recording(..) | Stage::Scrolling(..)) {
+                    capture.start(&args)?;
+                }
+                continue;
+            }
             // Pressed again over the frozen screen: it is frozen already.
             let floats = args.len() == 2 && (args[0] == "--pin" || args[0] == "--live");
             if floats && !matches!(capture.stage, Stage::Over) {
@@ -208,10 +236,28 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
 
 impl Capture {
     fn done(&self) -> bool {
-        matches!(self.stage, Stage::Over) && self.keeping == 0 && self.cards.is_empty() && self.pins.is_empty()
+        matches!(self.stage, Stage::Over)
+            && self.keeping == 0
+            && !self.board_exporting
+            && self.cards.is_empty()
+            && self.pins.is_empty()
     }
 
     fn start(&mut self, args: &[OsString]) -> Result<()> {
+        if args.iter().any(|a| a == "--clear-board-session") {
+            crate::board_store::clear_all();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == "--board") {
+            for pin in &self.pins {
+                pin.visible(false);
+            }
+            for shot in &self.cards {
+                shot.card.visible(false);
+            }
+            self.clear();
+            return self.open_board(None);
+        }
         if let [flag, path] = args
             && flag == "--pin"
         {
@@ -389,6 +435,9 @@ impl Capture {
                 if let Some(pane) = panes.iter_mut().find(|p| p.id() == id) {
                     pane.handle(event);
                 }
+            }
+            Stage::Board(board) => {
+                board.input(id, event);
             }
             Stage::Over => {
                 for pin in &mut self.pins {
@@ -664,6 +713,10 @@ impl Capture {
                         self.clear();
                         self.pick()?;
                     }
+                    Choice::Board(display_index) => {
+                        self.clear();
+                        self.open_board(Some(display_index))?;
+                    }
                     Choice::Everything => {
                         let all = displays.iter().map(Rc::as_ref);
                         let image = Arc::new(screen::together(all));
@@ -712,8 +765,87 @@ impl Capture {
                 }
                 self.step()
             }
+            Stage::Board(board) => {
+                let (wake, action) = board.step()?;
+                match action {
+                    Some(BoardAction::Close) => {
+                        self.stage = Stage::Over;
+                        self.cards()
+                    }
+                    Some(BoardAction::Share) => {
+                        self.export_board(true)?;
+                        Ok(Some(Instant::now()))
+                    }
+                    Some(BoardAction::Copy) => {
+                        self.export_board(false)?;
+                        Ok(Some(Instant::now()))
+                    }
+                    None => Ok(wake),
+                }
+            }
             Stage::Over => self.cards(),
         }
+    }
+
+    fn open_board(&mut self, preferred_monitor: Option<usize>) -> Result<()> {
+        let host = BoardHost::open(preferred_monitor)?;
+        self.stage = Stage::Board(Box::new(host));
+        Ok(())
+    }
+
+    fn export_board(&mut self, save_as: bool) -> Result<()> {
+        if self.board_exporting {
+            return Ok(());
+        }
+        let Stage::Board(board) = &mut self.stage else {
+            return Ok(());
+        };
+        let snapshot = board.export_snapshot();
+        board.visible(false);
+        // SAFETY: wait two DWM compositor frames so the board overlays disappear cleanly before
+        // capturing the live desktop underneath.
+        unsafe {
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
+        let captured = screen::capture_monitor(&snapshot.monitor);
+        if !save_as {
+            board.visible(true);
+        }
+        let owner = snapshot.owner.0 as isize;
+        let size = (
+            snapshot.monitor.rect.width as f32,
+            snapshot.monitor.rect.height as f32,
+        );
+        self.board_exporting = true;
+        self.handle.spawn("export-board", move |h| {
+            let result = (|| -> Result<Option<String>> {
+                let screen = captured?;
+                let composited = glaze_app::marks::drawn_over(
+                    Arc::new(screen),
+                    size,
+                    snapshot.backdrop,
+                    &snapshot.marks,
+                )?;
+                if !save_as {
+                    picture::copy(HWND(owner as _), &composited)?;
+                    return Ok(Some("Copied screen + board".into()));
+                }
+                let default_name = board_export_name(&snapshot.board_name, SystemTime::now());
+                let Some(path) = pick_board_save_path(&default_name) else {
+                    return Ok(None);
+                };
+                let png = picture::encode(&composited, Format::Png)?;
+                picture::write(&png, &path)?;
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                Ok(Some(format!("Saved {file_name}")))
+            })();
+            h.send(Reply::BoardExported(result));
+        });
+        Ok(())
     }
 
     /// A card that only says something, about a point of the screen (`pixel`) or nothing. Which it
@@ -1109,6 +1241,18 @@ impl Capture {
                 }
                 return;
             }
+            Reply::BoardExported(result) => {
+                self.board_exporting = false;
+                if let Stage::Board(board) = &mut self.stage {
+                    board.visible(true);
+                    match result {
+                        Ok(Some(line)) => board.say(line),
+                        Ok(None) => {}
+                        Err(e) => board.say(glaze_app::explain(&e)),
+                    }
+                }
+                return;
+            }
         };
         self.keeping -= 1;
         let Some(shot) = self.cards.iter_mut().find(|s| s.taken == kept.taken) else {
@@ -1225,6 +1369,73 @@ fn name(at: SystemTime) -> String {
         "Screenshot {}-{:02}-{:02} {:02}{:02}{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     )
+}
+
+fn board_export_name(board_name: &str, at: SystemTime) -> String {
+    let clean: String = board_name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            _ => c,
+        })
+        .collect();
+    let stem = clean.trim();
+    let prefix = if stem.is_empty() { "Board" } else { stem };
+    let t = when::local(at);
+    format!(
+        "{prefix} {}-{:02}-{:02} {:02}{:02}{:02}.png",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
+}
+
+fn pick_board_save_path(default_name: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: matches a successful CoInitializeEx on this worker thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    // SAFETY: runs a modal COM FileSaveDialog on an STA-initialized worker thread, using Glaze's
+    // own file dialog wrapper (`file_dialogs::own`), and frees the returned shell path string.
+    unsafe {
+        let _com = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT;
+        dialog.SetOptions(opts).ok()?;
+        let _ = dialog.SetTitle(&HSTRING::from("Share Transparency Board"));
+        glaze_desktop::file_dialogs::begin(&dialog, "*.png");
+        let _ = dialog.SetFileName(&HSTRING::from(default_name));
+        let _ = dialog.SetDefaultExtension(&HSTRING::from("png"));
+        let name = HSTRING::from("PNG image");
+        let spec_str = HSTRING::from("*.png");
+        let specs = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: PCWSTR(spec_str.as_ptr()),
+        }];
+        let _ = dialog.SetFileTypes(&specs);
+        glaze_desktop::file_dialogs::own(|| dialog.Show(None)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text.map(PathBuf::from)
+    }
 }
 
 /// The capture as the card shows it, in device pixels.

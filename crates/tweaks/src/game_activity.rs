@@ -32,10 +32,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, GetClassNameW, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, OBJID_WINDOW, RegisterClassW,
-    SetTimer, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, OBJID_WINDOW,
+    RegisterClassW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -80,6 +80,12 @@ pub fn classify(
         reason,
         foreground_pid,
     }
+}
+
+/// Overlay/tool windows (such as Transparency Board or HUD popups) must not trigger
+/// fullscreen-game pausing when they temporarily cover a monitor.
+pub fn is_overlay_window_style(ex_style: u32) -> bool {
+    (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) != 0
 }
 
 /// Physical screen rectangles; a maximized work-area window does not count as fullscreen.
@@ -402,7 +408,9 @@ fn sample(foreground: Option<HWND>) -> Activity {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
+        let ex_style = GetWindowLongW(foreground, GWL_EXSTYLE) as u32;
         let fullscreen = !desktop
+            && !is_overlay_window_style(ex_style)
             && pid != std::process::id()
             && IsWindowVisible(foreground).as_bool()
             && !IsIconic(foreground).as_bool()
@@ -514,5 +522,13 @@ mod tests {
         assert!(!covers_monitor([-2560, 44, 0, 1400], [-2560, 0, 0, 1440]));
         assert!(!covers_monitor([0, 0, 0, 0], [0, 0, 0, 0]));
         assert!(!covers_monitor([2560, 1440, 0, 0], [0, 0, 2560, 1440]));
+    }
+
+    #[test]
+    fn overlay_extended_styles_are_excluded_from_fullscreen_detection() {
+        assert!(!is_overlay_window_style(0));
+        assert!(is_overlay_window_style(WS_EX_TOOLWINDOW.0));
+        assert!(is_overlay_window_style(WS_EX_TRANSPARENT.0));
+        assert!(is_overlay_window_style(WS_EX_NOACTIVATE.0));
     }
 }

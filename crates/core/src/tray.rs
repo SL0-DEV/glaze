@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_NULL,
+    WM_QUERYENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -85,6 +85,7 @@ const ID_OVERLAY_WIDGETS: usize = 17;
 const ID_CHECK_UPDATES: usize = 18;
 const ID_WALLPAPER: usize = 19;
 const ID_NEXT_WALLPAPER: usize = 20;
+const ID_BOARD: usize = 21;
 /// Theme `i` in the Themes submenu has id `ID_THEME + i`.
 const ID_THEME: usize = 100;
 
@@ -228,6 +229,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             update_tooltip(hwnd);
             LRESULT(0)
         }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                let _ = glaze_desktop::boot_session::clear_all();
+            }
+            LRESULT(0)
+        }
         // Explorer restarted: its tray is empty again.
         _ if msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
             add_icon(hwnd);
@@ -368,6 +376,7 @@ enum Command {
     ToggleDesktopMenu,
     /// The Win11 classic context menu on or off (`classic_context_menu`).
     ToggleClassicMenu,
+    ToggleBoard,
     Quit,
 }
 
@@ -394,6 +403,7 @@ fn decode(id: usize, themes: &[String]) -> Option<Command> {
         ID_ICONS_SMALL => Some(Command::SetIconSize(IconSize::Small)),
         ID_DESKTOP_MENU => Some(Command::ToggleDesktopMenu),
         ID_CLASSIC_MENU => Some(Command::ToggleClassicMenu),
+        ID_BOARD => Some(Command::ToggleBoard),
         id if id >= ID_THEME => themes.get(id - ID_THEME).cloned().map(Command::SetTheme),
         _ => None,
     }
@@ -482,6 +492,7 @@ fn show_menu(hwnd: HWND, data: MenuData) {
         };
         append(menu, MF_STRING, ID_EDIT_WIDGETS, "Edit widgets");
         append(menu, MF_STRING, ID_OVERLAY_WIDGETS, "Show overlay widgets");
+        append(menu, MF_STRING, ID_BOARD, "Transparency Board");
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
@@ -599,6 +610,11 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
         }
         Some(Command::ToggleClassicMenu) => {
             update_config(hwnd, |c| c.classic_context_menu = !c.classic_context_menu);
+        }
+        Some(Command::ToggleBoard) => {
+            if let Ok(exe) = std::env::current_exe() {
+                crate::toggle_transparency_board(&exe);
+            }
         }
         // SAFETY: posts WM_QUIT to this thread's queue; the supervisor loop cleans up.
         Some(Command::Quit) => unsafe { PostQuitMessage(0) },
@@ -987,8 +1003,9 @@ mod tests {
             decode(ID_CLASSIC_MENU, &none),
             Some(Command::ToggleClassicMenu)
         );
+        assert_eq!(decode(ID_BOARD, &none), Some(Command::ToggleBoard));
         // Themes start at ID_THEME; no fixed id may reach it.
-        const { assert!(ID_CLASSIC_MENU < ID_THEME) };
+        const { assert!(ID_BOARD < ID_THEME) };
     }
 
     #[test]

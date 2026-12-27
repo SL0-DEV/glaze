@@ -3025,6 +3025,16 @@ impl Bars {
                     WorkspacePrevious => system::switch_desktop(Direction::Left),
                     Lock => system::power(PowerAction::Lock),
                     Explorer => system::open("explorer.exe".into()),
+                    TransparencyBoard => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let capture = exe.with_file_name("glaze-capture.exe");
+                            if capture.is_file() {
+                                let mut cmd = std::process::Command::new(capture);
+                                cmd.args(["--board", "--toggle"]);
+                                glaze_desktop::start(cmd);
+                            }
+                        }
+                    }
                     MicrophoneMute => {
                         self.services.sources.change_microphone(Option::None, true);
                         self.dirty();

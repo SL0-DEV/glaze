@@ -30,11 +30,11 @@ Open a folder or drop pictures onto Photos. `glaze-photos <file or folder>` open
 
 ## Capture
 
-The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top has what to take on the left (picture, video, text, a scrolling page, a live window) and that kind's options on the right: for a picture, drawing on it, a 3, 5 or 10 second delay, the pointer and the size. A magnifier shows the exact pixel while you drag.
+The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top has what to take on the left (picture, video, text, a scrolling page, a live window, or live **Board** (`B`)) and that kind's options on the right: for a picture, drawing on it, a 3, 5 or 10 second delay, the pointer and the size. A magnifier shows the exact pixel while you drag.
 
 Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex color or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
 
-To draw on a capture before it is copied, choose **Mark up** (**D**). The area you pick stays bright, with the tools beside it: arrow (**A**), box (**B**), pen (**P**), highlighter (**H**), text (**T**), numbered steps (**N**), blur (**U**) and a solid cover (**C**). The wheel makes lines thinner or thicker, Shift keeps lines straight and boxes square, Ctrl+Z takes the last one back, and the edges of the area can still be moved. **Done** or Enter keeps it, Escape goes back to picking. Capture remembers whether this was on. Blurred words can sometimes be guessed back: use the solid cover for private things.
+To draw on a capture before it is copied, choose **Mark up** (**D**). The area you pick stays bright, with the tools beside it: select & resize (**V**), arrow (**A**), line (**L**), box (**R**), ellipse (**O**), diamond (**D**), pen (**P**), highlighter (**H**), text (**T**), numbered steps (**N**), blur (**U**), solid cover (**K**) and eraser (**E**, or right-click any mark). Newly drawn shapes stay selected with corner, edge and endpoint resize handles so you can drag them right away, toggle translucent interior fill (**F**), or press **Convert** (**C**) to switch a selected shape between box, ellipse, diamond, arrow and line. The wheel makes lines thinner or thicker, Shift keeps lines straight and shapes square, Ctrl+Z / Ctrl+Y undo and redo, Delete removes the selected mark, and the edges of the area can still be moved. **Done** or Enter keeps it, Escape goes back to picking. Capture remembers whether this was on. Blurred words can sometimes be guessed back: use the solid cover for private things.
 
 For a long page, choose **Scroll** (**L** or `glaze-capture --scroll`). Click a window or drag around the part that scrolls. Keep it visible. Capture starts where you are and scrolls down, leaving the page there. If it says **Scroll down yourself**, scroll slowly so each view overlaps the last. Choose **Stop** or invoke Capture again to finish early. The card shows when you reach the limit of 20,000 pixels tall or 48 million pixels in all. Leave full screen first. Windows running as administrator can’t be scrolled.
 
@@ -51,6 +51,18 @@ Open **History** on the card or run `glaze-capture --history` for the newest 100
 **Studio → Settings → Apps → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
 
 Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel or drag a corner to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock** on it turns click-through off.
+
+### Transparency Board
+
+Press **Ctrl+Alt+Shift+B**, choose **Board** (**B**) in Capture's top bar, pick **Transparency Board** from the tray or launcher, bind the `"transparency-board"` bar action, or run `glaze-capture --board` (`--board --toggle` toggles it).
+
+Transparency Board turns your live screen into a transparent diagramming surface over any fullscreen, borderless or windowed app without freezing what is underneath:
+
+- **Tools & resizing.** Shares Capture's full mark toolset: select & resize (**V**), pen (**P**), uniform highlighter (**H**), line (**L**), arrow (**A**), box (**R**), ellipse (**O**), diamond (**D**), inline text (**T**), numbered steps (**N**) and eraser (**E**, or right-click any mark). Shapes stay selected after drawing so you can immediately resize via handles, toggle translucent fill (**F**), or press **Convert** (**C**) to switch between box, ellipse, diamond, arrow and line.
+- **Click-through Pin (Tab).** Collapses the draggable toolbar into a compact pill and makes the drawing surface click-through so you can interact with the underlying app while your notes stay on top.
+- **Backdrops & displays.** Press **G** to cycle Clear, Dim, Dark and Light backdrops, and **M** to move the board to the next display.
+- **Temporary per-boot boards.** Keep up to 12 boards (**1–9**, **Ctrl+N**). When you close the board (**Esc**), all drawing surfaces are released so it uses zero idle memory; compact vector JSON is stored under `%LOCALAPPDATA%\glaze\board-session\` scoped to the current Windows boot via a volatile registry token (`REG_OPTION_VOLATILE`), so reopening within the same boot restores your boards and shutting down or signing out clears them automatically (`glaze-capture --clear-board-session` wipes them manually).
+- **Share & Copy.** Press **Share** (**Ctrl+S**) to save a composited PNG of the live screen behind your board, or **Ctrl+C** to copy it to the clipboard.
 
 ### A window on top, live
 

@@ -93,6 +93,7 @@ pub const TABLE: &[(Command, &str, &str, &str, Icon)] = &[
     (Capture("--color"), "pick-color", "Pick a color from the screen", "eyedropper hex rgb colour", Icon::Droplet),
     (Capture("--dictate"), "dictate", "Dictate", "dictation speech voice typing speak microphone write transcribe", Icon::Mic),
     (Capture("--live"), "live-window", "Keep a window on top, live", "picture in picture pip piece crop part small always floating", Icon::Eye),
+    (Capture("--board"), "transparency-board", "Transparency Board", "whiteboard draw annotate diagram overlay screen board", Icon::Edit),
     (Capture("--history"), "captures", "Recent captures", "screenshots history pictures", Icon::Images),
     (OpenBin, "open-bin", "Open the Recycle Bin", "trash deleted", Icon::Delete),
     (EmptyBin, "empty-bin", "Empty the Recycle Bin", "trash delete clean", Icon::Delete),

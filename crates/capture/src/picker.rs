@@ -33,6 +33,8 @@ pub enum Choice {
     Later(u8),
     /// Freeze it again now, with or without the pointer.
     Pointer(bool),
+    /// Open live Transparency Board on this display.
+    Board(usize),
     Cancel,
 }
 
@@ -48,6 +50,8 @@ pub enum Mode {
     Scroll,
     /// A window, or a piece of one, kept on top as a live picture.
     Live,
+    /// Live transparent drawing overlay over the desktop.
+    Board,
 }
 
 impl Mode {
@@ -326,6 +330,7 @@ impl Model for Picker {
         let (count, taken) = (taken.len(), lines(&taken, 2.0 * scale));
         let zoomed = at.map(|at| Arc::new(magnified(&picture, at, (TIMES * scale).round() as u32)));
         let marks = sketch.map(|s| s.draw(&picture)).unwrap_or_default();
+        let selection = sketch.and_then(Sketch::selection_overlay);
         let mut root = el()
             .key("screen")
             .w_full()
@@ -382,6 +387,27 @@ impl Model for Picker {
                     for op in &marks {
                         f.push(op.clone());
                     }
+                    if let Some(sel) = &selection {
+                        let paper = glaze_app::marks::Paper {
+                            picture: &picture,
+                            full: sel.screen,
+                            origin: Point::new(0.0, 0.0),
+                            k: 1.0,
+                        };
+                        let mut sel_ops = Vec::new();
+                        sel.mark.draw_selection(
+                            &mut sel_ops,
+                            &paper,
+                            sel.scale,
+                            f.theme.color.accent,
+                            Rgba::new(1.0, 1.0, 1.0, 1.0),
+                            sel.active_handle,
+                        );
+                        f.push(Op::Clipped {
+                            rect: sel.area.inflate(10.0 * sel.scale),
+                            ops: sel_ops.into(),
+                        });
+                    }
                 })
                 .absolute(0.0, 0.0)
                 .w_full()
@@ -408,7 +434,12 @@ impl Model for Picker {
         }
         let session = self.session.borrow();
         if session.here == self.index && session.sketching.is_none() && self.pressed.is_none() && !color {
-            root = root.child(bar(&session, self.window.size().0, self.menu, self.display.size()));
+            let logical_w = if self.window.size().0 > 0.0 {
+                self.window.size().0
+            } else {
+                self.display.size().0 / scale
+            };
+            root = root.child(bar(&session, logical_w, self.menu, self.display.size()));
         }
         root
     }
@@ -517,12 +548,13 @@ pub const MIC_OFF: Icon = Icon::Path(&IconPath {
 });
 
 /// The kinds of capture, with their keys.
-const MODES: [(Mode, Icon, &str, &str); 5] = [
+const MODES: [(Mode, Icon, &str, &str); 6] = [
     (Mode::Picture, Icon::Camera, "Picture", "A picture"),
     (Mode::Video, Icon::Video, "Video", "Record a video (V)"),
     (Mode::Text, TEXT, "Text", "Copy words (T)"),
     (Mode::Scroll, Icon::ArrowDown, "Scroll", "A whole page, by scrolling down it (L)"),
     (Mode::Live, Icon::Eye, "Live", "Keep a window, or a piece of it, live on top (W)"),
+    (Mode::Board, glaze_app::icons::BOARD, "Board", "Transparency Board: draw live over the screen (B)"),
 ];
 
 /// The shapes an area can be held to, by [`Session::preset`]. From the fifth on they are sizes.
@@ -555,7 +587,13 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
             .pad_x(if named { 11.0 } else { 0.0 })
             .child(el::icon(glyph).size(16.0))
             .children(named.then(|| text(name)))
-            .on_press(move |m: &mut Picker| m.mode(which, false))
+            .on_press(move |m: &mut Picker| {
+                if which == Mode::Board {
+                    m.choose(Choice::Board(m.index));
+                } else {
+                    m.mode(which, false);
+                }
+            })
     });
     // Something that is on or off, by its picture and, where there is room, its name.
     let switch = |glyph: Option<Icon>, name: &'static str, named: bool, hint: &'static str, is: bool| {
@@ -625,8 +663,9 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
         }),
         Mode::Scroll => row().child(hint("Click the page to scroll")),
         Mode::Live => row().child(hint("Click a window, or drag over a piece")),
+        Mode::Board => row().child(hint("Draw live over your screen")),
     };
-    let wide = (width - 16.0).min(if compact { 470.0 } else { 772.0 });
+    let wide = (width - 16.0).min(if compact { 510.0 } else { 854.0 });
     row()
         .key("bar")
         .absolute(((width - wide) / 2.0).round(), 24.0)
@@ -789,6 +828,7 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
         _ if key == KeyCode::of('T') => m.mode(Mode::Text, true),
         _ if key == KeyCode::of('L') => m.mode(Mode::Scroll, true),
         _ if key == KeyCode::of('W') => m.mode(Mode::Live, true),
+        _ if key == KeyCode::of('B') => m.choose(Choice::Board(m.index)),
         _ if key == KeyCode::of('P') && mode == Mode::Video => m.flip(|r| &mut r.sound),
         _ if key == KeyCode::of('M') && mode == Mode::Video => m.flip(|r| &mut r.mic),
         _ if key == KeyCode::of('D') => m.mark_up(),

@@ -41,6 +41,19 @@ pub fn pointer() -> (i32, i32) {
     (at.x, at.y)
 }
 
+/// Captures one monitor's current desktop pixels (without the pointer), for live board export.
+pub fn capture_monitor(monitor: &glaze_desktop::Monitor) -> Result<Image> {
+    pixels(
+        (
+            monitor.rect.x,
+            monitor.rect.y,
+            monitor.rect.width,
+            monitor.rect.height,
+        ),
+        false,
+    )
+}
+
 /// Takes every display at once, with the pointer drawn in when asked.
 pub fn freeze(with_pointer: bool) -> Result<Vec<Display>> {
     let windows = windows();

@@ -70,7 +70,7 @@ Your pinned apps stay where they are.
 | **Notes** | Notepad | Markdown, text and code; reads PDF, Word, Excel and e-books |
 | **Photos** | Photos | Every picture on the PC, by date, type or the words in it; compare, crop, draw |
 | **Media** | Media Player | Video and music with a queue, subtitles, lyrics and a small player on top |
-| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy, text in many languages, QR codes, recordings with sound |
+| **Capture** | Snipping Tool | Areas, windows, long pages, markup with resizable/convertible shapes, live Transparency Board, text in many languages, QR codes, recordings with sound |
 | **Calculator** · **Clock** | The same | Sums you can read back, units, money and dates; alarms, timers, focus rounds |
 | **System Tools** | Registry Editor, Event Viewer, Device and Disk Management | One window for all of them |
 

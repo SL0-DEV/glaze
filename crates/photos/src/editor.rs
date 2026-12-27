@@ -209,6 +209,7 @@ impl Editor {
                 shape: Shape::Cover(Point::new(b.left, b.top), Point::new(b.right, b.bottom)),
                 colour: COLOURS[5].1,
                 width: 1.,
+                filled: false,
             }
         })
     }
@@ -298,6 +299,7 @@ impl Editor {
             shape,
             colour: COLOURS[self.colour].1,
             width: marks::line_width(self.changes.size) * WIDTHS[self.width].1,
+            filled: false,
         }
     }
     /// Makes the finished picture on a worker.

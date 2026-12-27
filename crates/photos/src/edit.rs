@@ -330,6 +330,7 @@ mod tests {
             shape: Shape::Pen(vec![Point::new(2.5, 1.5)]),
             colour: RED,
             width: 1.0,
+            filled: false,
         });
         changes.crop = Rect::new(2.0, 1.0, 1.0, 1.0);
         type Step = fn(&mut Changes);
@@ -404,6 +405,7 @@ mod tests {
             shape: Shape::Marker(Point::new(0.0, 20.0), Point::new(80.0, 20.0)),
             colour: RED,
             width: 2.0,
+            filled: false,
         });
         changes.crop = Rect::new(10.0, 10.0, 40.0, 20.0);
         let done = changes.finish(&grey)?;
@@ -433,6 +435,7 @@ mod tests {
             shape: Shape::Blur(area.0, area.1),
             colour: RED,
             width: 2.0,
+            filled: false,
         });
         let done = changes.finish(&stripes)?;
         let inside: Vec<u8> = (20..100).map(|x| done.pixel(x, 30)[1]).collect();

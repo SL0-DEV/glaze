@@ -687,6 +687,21 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Restore Windows desktop", "Ctrl Alt Shift Backspace"),
                 ("Arrange widgets", "Ctrl Alt Shift W"),
                 ("Widgets above windows", "Ctrl Alt Shift O"),
+                ("Transparency Board", "Ctrl Alt Shift B"),
+            ][..],
+        ),
+        (
+            "Transparency Board",
+            &[
+                ("Select & resize / Pen / Highlight", "V / P / H"),
+                ("Line / Arrow / Box / Ellipse / Diamond", "L / A / R / O / D"),
+                ("Text / Numbered step / Eraser", "T / N / E"),
+                ("Toggle shape fill / Convert shape / Backdrop", "F / C / G"),
+                ("Undo / Redo", "Ctrl Z / Ctrl Y"),
+                ("Pin (click through to apps)", "Tab"),
+                ("Share PNG / Copy screen + board", "Ctrl S / Ctrl C"),
+                ("Switch board / New board / Next display", "1–9 / Ctrl N / M"),
+                ("Remove selected / Close board", "Delete / Esc"),
             ][..],
         ),
         (

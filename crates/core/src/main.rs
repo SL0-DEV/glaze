@@ -59,6 +59,7 @@ use crate::tray::{Tray, WM_RESTART_WALLPAPER};
 const MANUAL_RESTART_DELAY: Duration = Duration::from_millis(250);
 
 const PANIC_HOTKEY: i32 = 1;
+const BOARD_HOTKEY: i32 = 2;
 
 fn main() -> ExitCode {
     // `--autostart on|off|status` configures "Start with Windows" and exits (see autostart.rs).
@@ -123,6 +124,14 @@ fn run() -> Result<()> {
             VK_BACK.0.into(),
         )
         .context("panic hotkey Ctrl+Alt+Shift+Backspace is taken by another app")?;
+        if let Err(e) = RegisterHotKey(
+            None,
+            BOARD_HOTKEY,
+            MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            u32::from(b'B'),
+        ) {
+            log::warn!("transparency board hotkey Ctrl+Alt+Shift+B unavailable: {e}");
+        }
     }
     let exe = std::env::current_exe()?;
     let wallpaper_exe = exe.with_file_name("glaze-wallpaper.exe");
@@ -136,6 +145,9 @@ fn run() -> Result<()> {
     bars::wait_for_shell();
     bars::stop_leftover()?;
     glaze_desktop::tiling_recovery::restore_pending();
+    if let Err(e) = glaze_desktop::boot_session::purge_stale() {
+        log::warn!("purging stale board session: {e:#}");
+    }
     // The shell paints before acquiring the taskbar journal and hiding Explorer. Start it
     // before the wallpaper and all of core's optional work.
     startup::ready("core", "shell_spawn_begin_ms");
@@ -315,6 +327,9 @@ fn run() -> Result<()> {
             app_styler = None;
         }
         for _ in 0..pumped.next_wallpaper { rotation.next(); }
+        if pumped.toggle_board {
+            toggle_transparency_board(&exe);
+        }
         match pumped.signal {
             Some(Signal::Panic) => {
                 log::warn!("panic hotkey: stopping everything");
@@ -422,8 +437,9 @@ fn run() -> Result<()> {
     if ended != Signal::Quit && let Err(e) = glaze_desktop::desktop_wallpaper::restore() {
         log::error!("putting the Windows wallpaper back: {e:#}");
     }
-    // SAFETY: unregisters the hotkey this thread registered.
+    // SAFETY: unregisters the hotkeys this thread registered.
     let _ = unsafe { UnregisterHotKey(None, PANIC_HOTKEY) };
+    let _ = unsafe { UnregisterHotKey(None, BOARD_HOTKEY) };
     log::info!("desktop restored");
     // A session without Explorer has no taskbar once ours is gone. `--restore` sees to it itself:
     // it knows whether Glaze comes back in a moment.
@@ -496,12 +512,26 @@ enum Signal {
     Panic,
 }
 
+/// Toggles the live Transparency Board inside `glaze-capture.exe`.
+fn toggle_transparency_board(core_exe: &std::path::Path) {
+    let capture = core_exe.with_file_name("glaze-capture.exe");
+    if !capture.is_file() {
+        log::warn!("glaze-capture.exe not found beside glaze-core.exe");
+        return;
+    }
+    let mut cmd = std::process::Command::new(capture);
+    cmd.args(["--board", "--toggle"]);
+    glaze_desktop::start(cmd);
+}
+
 /// What one drain of the message queue found.
 #[derive(Debug, Default)]
 struct Pumped {
     /// The most urgent request in the queue.
     signal: Option<Signal>,
     next_wallpaper: usize,
+    /// Transparency Board hotkey pressed (`Ctrl+Alt+Shift+B`).
+    toggle_board: bool,
     /// `config.json` changed: the theme (and its styling) may have too.
     config_changed: bool,
     /// The wallpaper wrote a new `palette.json`.
@@ -520,6 +550,10 @@ fn pump() -> Pumped {
                 // The real key comes with its modifiers and letter.
                 WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize && msg.lParam.0 == 0 => Signal::Restore,
                 WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize => Signal::Panic,
+                WM_HOTKEY if msg.wParam.0 == BOARD_HOTKEY as usize => {
+                    pumped.toggle_board = true;
+                    continue;
+                }
                 WM_QUIT => Signal::Quit,
                 WM_RESTART_WALLPAPER => Signal::Restart,
                 tray::WM_NEXT_WALLPAPER => {
