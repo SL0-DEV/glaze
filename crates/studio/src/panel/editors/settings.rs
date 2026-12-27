@@ -687,7 +687,8 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Restore Windows desktop", "Ctrl Alt Shift Backspace"),
                 ("Arrange widgets", "Ctrl Alt Shift W"),
                 ("Widgets above windows", "Ctrl Alt Shift O"),
-                ("Transparency Board", "Ctrl Alt Shift B"),
+                ("Transparency Board (direct toggle)", "Ctrl Alt Shift B"),
+                ("Transparency Board (Windows Capture extension)", "Win Shift S / Print Screen"),
             ][..],
         ),
         (

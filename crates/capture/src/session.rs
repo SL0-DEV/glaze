@@ -1,6 +1,7 @@
 //! One capture from start to finish: freeze, pick, keep, and the card that says so.
 use crate::{
     board::{BoardAction, BoardHost},
+    capture_ext::{CaptureExtAction, CaptureExtHost},
     card::{self, Act, Card, Countdown},
     frame::Frame,
     live::Piece,
@@ -69,6 +70,7 @@ enum Stage {
     Recording(Overlay<Pill>, Instant, Option<Target>, Option<Frame>),
     Picking(Vec<Overlay<Picker>>, Rc<RefCell<Session>>, Vec<Rc<Display>>),
     Board(Box<BoardHost>),
+    CaptureExt(CaptureExtHost),
     Over,
 }
 
@@ -187,6 +189,21 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
                 }
                 continue;
             }
+            if args.iter().any(|a| a == "--capture-ext") {
+                match &mut capture.stage {
+                    Stage::Board(board) => {
+                        board.begin_windows_capture_pass();
+                    }
+                    Stage::CaptureExt(ext) => {
+                        ext.refresh();
+                    }
+                    Stage::Over => {
+                        capture.start(&args)?;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if args.iter().any(|a| a == "--board") {
                 let toggle = args.iter().any(|a| a == "--toggle");
                 if let Stage::Board(board) = &mut capture.stage {
@@ -246,6 +263,10 @@ impl Capture {
     fn start(&mut self, args: &[OsString]) -> Result<()> {
         if args.iter().any(|a| a == "--clear-board-session") {
             crate::board_store::clear_all();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == "--capture-ext") {
+            self.stage = Stage::CaptureExt(CaptureExtHost::open()?);
             return Ok(());
         }
         if args.iter().any(|a| a == "--board") {
@@ -438,6 +459,9 @@ impl Capture {
             }
             Stage::Board(board) => {
                 board.input(id, event);
+            }
+            Stage::CaptureExt(ext) => {
+                ext.input(id, event);
             }
             Stage::Over => {
                 for pin in &mut self.pins {
@@ -779,6 +803,21 @@ impl Capture {
                     Some(BoardAction::Copy) => {
                         self.export_board(false)?;
                         Ok(Some(Instant::now()))
+                    }
+                    None => Ok(wake),
+                }
+            }
+            Stage::CaptureExt(ext) => {
+                let (wake, action) = ext.step()?;
+                match action {
+                    Some(CaptureExtAction::OpenBoard(monitor_index)) => {
+                        self.stage = Stage::Over;
+                        self.open_board(Some(monitor_index))?;
+                        self.step()
+                    }
+                    Some(CaptureExtAction::Dismiss) => {
+                        self.stage = Stage::Over;
+                        self.cards()
                     }
                     None => Ok(wake),
                 }

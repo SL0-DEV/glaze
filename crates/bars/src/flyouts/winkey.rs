@@ -110,6 +110,9 @@ pub enum Target {
     Tasks,
     /// Print Screen or Win+Shift+S.
     Capture,
+    /// Print Screen or Win+Shift+S observed while Windows' own capture engine handles them
+    /// (never swallowed): shows the Transparency Board extension or hides an open board's toolbar.
+    WindowsCapture,
     /// Win+. and Win+;: the launcher's emoji.
     Emoji,
     /// Alt+Tab, Win+Tab, and every key while the window switcher is open.
@@ -230,6 +233,9 @@ impl Wants {
     pub const SPEECH: Self = Self(1 << 13);
     /// What `tiling.keybindings` has.
     pub const TILING: Self = Self(1 << 14);
+    /// Non-swallowing observer for Windows' Print Screen / Win+Shift+S so Transparency Board
+    /// works as an extension alongside Windows Snipping Tool without replacing it.
+    pub const BOARD_EXT: Self = Self(1 << 15);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -676,6 +682,31 @@ impl Machine {
         Action::Now(Target::Switch(key))
     }
 
+    /// Non-swallowing detection of Windows' own capture keys (`Print Screen` alone or
+    /// `Win+Shift+S`) when Glaze is not replacing Windows' capture engine.
+    fn observed_windows_capture(
+        &self,
+        vk: u16,
+        down: bool,
+        ours: bool,
+        wants: Wants,
+        mods: Held,
+    ) -> bool {
+        if !down || ours || !wants.has(Wants::BOARD_EXT) || wants.has(Wants::CAPTURE) {
+            return false;
+        }
+        const SHIFT: Held = Held {
+            shift: true,
+            ctrl: false,
+            alt: false,
+            win: false,
+        };
+        if vk == VK_SNAPSHOT.0 && !mods.any() && self.held.is_none() {
+            return true;
+        }
+        vk == u16::from(b'S') && mods == SHIFT && self.held.is_some()
+    }
+
     /// The hook couldn't open the flyout for the [`Action::Panel`] it was just given: the letter
     /// goes through to Explorer after all, with its repeats and release.
     pub fn cancel_swallow(&mut self) {
@@ -895,7 +926,7 @@ impl Drop for WinKey {
 fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
     let over_fullscreen = match target {
-        Target::Tasks | Target::Capture => true,
+        Target::Tasks | Target::Capture | Target::WindowsCapture => true,
         Target::Sound(_)
         | Target::Media(_)
         | Target::App(_)
@@ -922,9 +953,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if down && !ours && OVERVIEW.load(Ordering::Relaxed) && in_overview(vk, mods) {
             return LRESULT(1);
         }
-        let (action, talk) = HOOK.with(|hook| {
+        let (action, talk, observed_capture) = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
-                return (Action::Pass, None);
+                return (Action::Pass, None, false);
             };
             hook.0.sync(EPOCH.load(Ordering::Relaxed));
             let mut wants = Wants(WANTS.load(Ordering::Relaxed));
@@ -932,16 +963,20 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                 wants.0 &= !Wants::FLYOUTS.0;
             }
             if !wants.any() {
-                return (Action::Pass, None);
+                return (Action::Pass, None, false);
             }
             if down && !ours && vk == u16::from(b'S') && mods.shift
                 && let Some(win) = win_down()
             {
                 hook.0.missed_win(win);
             }
+            let observed_capture = hook.0.observed_windows_capture(vk, down, ours, wants, mods);
             let talk = if ours { None } else { hook.0.pair(vk, down, wants, mods) };
-            (hook.0.on_key(vk, down, ours, wants, mods), talk)
+            (hook.0.on_key(vk, down, ours, wants, mods), talk, observed_capture)
         });
+        if observed_capture && action == Action::Pass && can_open(Target::WindowsCapture) {
+            open(Target::WindowsCapture);
+        }
         match talk {
             // SAFETY: a timer of this thread, whose messages come to its loop.
             Some(Talk::Held) => HOLDING.set(unsafe { SetTimer(None, 0, HOLD.as_millis() as u32, None) }),
@@ -1063,7 +1098,7 @@ pub(crate) fn used() -> bool {
 /// Tells the main loop to open `target`'s flyout.
 fn open(target: Target) {
     // The hook and the registered key may both have seen one press.
-    if target == Target::Capture {
+    if matches!(target, Target::Capture | Target::WindowsCapture) {
         let now = Instant::now();
         let before = CAPTURED.replace(Some(now));
         if before.is_some_and(|then| now - then < Duration::from_millis(600)) {
@@ -1606,6 +1641,39 @@ mod tests {
         }
         let mut machine = Machine::default();
         assert_eq!(machine.on_key(PRINT, true, false, FILES, NONE), Action::Pass, "off unless asked for");
+    }
+
+    #[test]
+    fn windows_capture_extension_observes_print_screen_and_win_shift_s_without_swallowing() {
+        const S: u16 = 0x53;
+        const PRINT: u16 = VK_SNAPSHOT.0;
+        let shifted = Held { shift: true, ..NONE };
+        let wants = FILES.with(Wants::BOARD_EXT, true);
+        let mut machine = Machine::default();
+
+        // Plain Print Screen is observed and passed straight through to Windows.
+        assert!(machine.observed_windows_capture(PRINT, true, false, wants, NONE));
+        assert_eq!(machine.on_key(PRINT, true, false, wants, NONE), Action::Pass);
+        assert!(!machine.observed_windows_capture(PRINT, false, false, wants, NONE));
+        assert_eq!(machine.on_key(PRINT, false, false, wants, NONE), Action::Pass);
+
+        // Alt+Print Screen and Win+Print Screen are left alone.
+        assert!(!machine.observed_windows_capture(PRINT, true, false, wants, ALT));
+        machine.on_key(LWIN, true, false, wants, NONE);
+        assert!(!machine.observed_windows_capture(PRINT, true, false, wants, NONE));
+        machine.on_key(LWIN, false, false, wants, NONE);
+
+        // Win+Shift+S is observed and passed straight through to Windows Snipping Tool.
+        machine.on_key(LWIN, true, false, wants, NONE);
+        machine.on_key(SHIFT, true, false, wants, shifted);
+        assert!(machine.observed_windows_capture(S, true, false, wants, shifted));
+        assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Pass);
+        assert_eq!(machine.on_key(S, false, false, wants, shifted), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, shifted), Action::Pass);
+
+        // When Glaze Capture replacement is active, BOARD_EXT stays silent.
+        let replacing = wants.with(Wants::CAPTURE, true);
+        assert!(!machine.observed_windows_capture(PRINT, true, false, replacing, NONE));
     }
 
     #[test]

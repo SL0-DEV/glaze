@@ -3,15 +3,18 @@
 //! `--scroll` starts the picker in scrolling mode.
 //! `--board` opens the live Transparency Board (`--board --toggle` toggles it,
 //! `--clear-board-session` wipes temporary per-boot board data).
+//! `--capture-ext` runs as a non-replacing companion extension for Windows' own capture keys
+//! (`Win+Shift+S` / `Print Screen`).
 //! `--dictate` writes down what is said, `--write-down <file>` what a sound or video file says.
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
-//! `--fixture picker|markup|record|card|board|board-convert|board-pinned <picture>` draws one of
-//! its views from a picture instead of the screen, with the shared headless flags (see `glaze_app`).
+//! `--fixture picker|markup|sketch|record|card|board|board-convert|board-pinned|capture-ext <picture>`
+//! draws one of its views from a picture instead of the screen, with the shared headless flags.
 mod agent;
 mod board;
 mod board_store;
+mod capture_ext;
 mod card;
 mod codes;
 mod dictate;
@@ -138,6 +141,9 @@ pub fn main() -> ExitCode {
                 Ok(board::BoardFixture::new(view, bg))
             })
         }
+        Some("capture-ext") => glaze_app::main(Process::Capture, options((1280.0, 720.0)), |_, _| {
+            Ok(capture_ext::CaptureExtFixture::default())
+        }),
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),

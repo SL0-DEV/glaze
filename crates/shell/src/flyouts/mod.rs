@@ -1540,6 +1540,7 @@ impl Flyouts {
             winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
             winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
             winkey::Target::Capture => return open_capture(),
+            winkey::Target::WindowsCapture => return open_capture_extension(),
             winkey::Target::About => return glaze_bars::system::open("ms-settings:about".into()),
             winkey::Target::Power => (Kind::Power, None),
             // `windows_key` has the others.
@@ -2908,6 +2909,7 @@ fn wanted_keys(alone: bool) -> Wants {
     Wants::default()
         .with(Wants::FILES, config.experimental.files_default && has(Program::Files))
         .with(Wants::CAPTURE, config.capture.shortcuts && has(Program::Capture))
+        .with(Wants::BOARD_EXT, !config.capture.shortcuts && has(Program::Capture))
         .with(Wants::TASKS, config.replace.tasks && has(Program::Tasks))
         .with(Wants::SETTINGS, config.replace.settings && has(Program::Settings))
         .with(Wants::SEARCH, config.replace.search)
@@ -2931,6 +2933,14 @@ fn open_capture() {
     if !glaze_bars::system::open_app(Program::Capture, &[]) {
         glaze_bars::system::open("ms-screenclip:".into());
     }
+}
+
+/// Companion extension alongside Windows' own capture engine (`Win+Shift+S` / `Print Screen` when
+/// Glaze is not replacing Windows Snipping Tool). Never opens `ms-screenclip:` because Windows
+/// received the key itself.
+fn open_capture_extension() {
+    use glaze_config::programs::Program;
+    let _ = glaze_bars::system::open_app(Program::Capture, &["--capture-ext"]);
 }
 
 /// Glaze Capture's color picker.

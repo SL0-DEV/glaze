@@ -121,6 +121,7 @@ enum BoardRequest {
     NextMonitor,
     FocusCanvas,
     FocusToolbar,
+    WindowsCapturePass,
 }
 
 /// High-level action surfaced by [`BoardHost::step`] to `session.rs`.
@@ -157,6 +158,7 @@ struct BoardCore {
     undo_stack: VecDeque<Vec<Mark>>,
     redo_stack: VecDeque<Vec<Mark>>,
     pinned: bool,
+    capturing_externally: bool,
     status: Option<(String, Instant)>,
     dirty_since: Option<Instant>,
     request: Option<BoardRequest>,
@@ -199,6 +201,7 @@ impl BoardCore {
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
             pinned: false,
+            capturing_externally: false,
             status,
             dirty_since: None,
             request: None,
@@ -778,6 +781,12 @@ impl BoardCore {
             return Handled::No;
         }
         let mods = tx.modifiers();
+        // Plain Print Screen passes straight through to Windows Snipping Tool while temporarily
+        // hiding the floating toolbar so the capture sees only the live screen + drawings.
+        if key == KeyCode(0x2C) && !mods.alt && !mods.ctrl && !mods.shift {
+            self.request = Some(BoardRequest::WindowsCapturePass);
+            return Handled::No;
+        }
         match key {
             KeyCode::TAB => {
                 self.toggle_pin();
@@ -937,12 +946,13 @@ impl Model for BoardCanvas {
     fn view(&self) -> El<Self> {
         let core = self.core.borrow();
         let pinned = core.pinned;
+        let hide_chrome = pinned || core.capturing_externally;
         let backdrop = core.session.backdrop.overlay_rgba();
         let ops = core.canvas_draw_ops();
         let scale = core.scale;
         let monitor_size = core.monitor_size;
         let dummy = core.dummy_picture.clone();
-        let selected = (!pinned).then(|| core.selected_mark().cloned()).flatten();
+        let selected = (!hide_chrome).then(|| core.selected_mark().cloned()).flatten();
         let active_handle = match &core.held {
             Some(Held::Resizing { handle, .. }) => Some(*handle),
             _ => core.hovered_handle,
@@ -976,7 +986,7 @@ impl Model for BoardCanvas {
                             radius: 0.0,
                             color: bg,
                         });
-                    } else if !pinned {
+                    } else if !hide_chrome {
                         // Layered popup windows pass through alpha == 0 pixels in Win32; a 2/255
                         // alpha floor keeps interactive drawing responsive over live windows.
                         f.push(Op::Fill {
@@ -1505,6 +1515,13 @@ fn toolbar_view<M: 'static>(
         )
 }
 
+struct CapturePass {
+    started: Instant,
+    next_poll: Instant,
+    saw_overlay: bool,
+    was_pinned: bool,
+}
+
 /// Live Transparency Board session controller hosted inside `glaze-capture`'s event loop.
 pub struct BoardHost {
     store: Store,
@@ -1516,6 +1533,7 @@ pub struct BoardHost {
     toolbar_place: Place,
     drag: Option<(i32, i32)>,
     was_pinned: bool,
+    capture_pass: Option<CapturePass>,
     last_canvas_gen: u64,
     last_toolbar_gen: u64,
 }
@@ -1592,15 +1610,44 @@ impl BoardHost {
             toolbar_place,
             drag: None,
             was_pinned: false,
+            capture_pass: None,
             last_canvas_gen: c_gen,
             last_toolbar_gen: t_gen,
         })
     }
 
+    /// Temporarily hides only the floating toolbar and enables canvas click-through so Windows'
+    /// own capture engine (`Win+Shift+S` / `Print Screen`) captures the live screen + drawings
+    /// cleanly without toolbar clutter, then restores automatically when Windows Snipping Tool
+    /// finishes.
+    pub fn begin_windows_capture_pass(&mut self) {
+        {
+            let mut core = self.core.borrow_mut();
+            core.finish_text();
+            core.capturing_externally = true;
+            core.touch_canvas();
+        }
+        let was_pinned = self
+            .capture_pass
+            .as_ref()
+            .map_or(self.was_pinned, |p| p.was_pinned);
+        self.toolbar.visible(false);
+        self.canvas.click_through(true);
+        self.sync_views();
+        let _ = self.canvas.frame();
+        let now = Instant::now();
+        self.capture_pass = Some(CapturePass {
+            started: now,
+            next_poll: now + Duration::from_millis(150),
+            saw_overlay: false,
+            was_pinned,
+        });
+    }
+
     pub fn visible(&self, show: bool) {
         self.canvas.visible(show);
-        self.toolbar.visible(show);
-        if show {
+        self.toolbar.visible(show && self.capture_pass.is_none());
+        if show && self.capture_pass.is_none() {
             raise_topmost(self.toolbar.hwnd());
         }
     }
@@ -1751,6 +1798,46 @@ impl BoardHost {
         let now = Instant::now();
         // Expire transient status banner cleanly.
         let mut wake: Option<Instant> = None;
+
+        // If Windows' capture overlay is snipping this open board, keep the toolbar hidden until
+        // Snipping Tool finishes or cancels, then restore automatically.
+        if let Some(pass) = &mut self.capture_pass {
+            if now >= pass.next_poll {
+                pass.next_poll = now + Duration::from_millis(150);
+                let active = crate::capture_ext::windows_capture_overlay_active();
+                if active {
+                    pass.saw_overlay = true;
+                }
+                let elapsed = now.saturating_duration_since(pass.started);
+                let finished = (pass.saw_overlay && !active)
+                    || (!pass.saw_overlay && elapsed >= Duration::from_secs(3))
+                    || elapsed >= Duration::from_secs(60);
+                if finished {
+                    let was_pinned = pass.was_pinned;
+                    let saw = pass.saw_overlay;
+                    self.capture_pass = None;
+                    {
+                        let mut core = self.core.borrow_mut();
+                        core.capturing_externally = false;
+                        core.touch_canvas();
+                        if saw {
+                            core.say("Captured with Windows Snipping Tool");
+                        }
+                    }
+                    self.canvas.click_through(was_pinned);
+                    self.toolbar.visible(true);
+                    if !was_pinned {
+                        self.toolbar.focus();
+                    }
+                    raise_topmost(self.toolbar.hwnd());
+                    wake = Some(Instant::now());
+                } else {
+                    wake = Some(pass.next_poll);
+                }
+            } else {
+                wake = Some(pass.next_poll);
+            }
+        }
         {
             let mut core = self.core.borrow_mut();
             if let Some((_, until)) = &core.status {
@@ -1829,6 +1916,10 @@ impl BoardHost {
                     self.toolbar.focus();
                 }
                 raise_topmost(self.toolbar.hwnd());
+            }
+            Some(BoardRequest::WindowsCapturePass) => {
+                self.begin_windows_capture_pass();
+                wake = Some(Instant::now());
             }
             Some(BoardRequest::NextMonitor) => {
                 self.switch_monitor()?;

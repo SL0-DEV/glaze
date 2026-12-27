@@ -54,7 +54,10 @@ Choose **Pin on top** to keep a picture above other windows. Drag to move, turn 
 
 ### Transparency Board
 
-Press **Ctrl+Alt+Shift+B**, choose **Board** (**B**) in Capture's top bar, pick **Transparency Board** from the tray or launcher, bind the `"transparency-board"` bar action, or run `glaze-capture --board` (`--board --toggle` toggles it).
+Transparency Board works as a **non-replacing extension to Windows' own capture keys** (`Win+Shift+S` and `Print Screen`):
+
+- **Alongside Windows Snipping Tool (default, when *Use Glaze for screenshots* is off):** pressing **Win+Shift+S** or **Print Screen** passes straight through to Windows Snipping Tool without replacing it. Glaze shows a small, non-activating, capture-excluded **Board → Draw live** pill in the top-right corner so you can jump straight into live drawing, and automatically dismisses it when Snipping Tool closes. If Transparency Board is already open when you press **Win+Shift+S** or **Print Screen**, Glaze temporarily hides the floating toolbar and selection handles while leaving your drawings on screen, so Windows Snipping Tool captures the live screen + your diagram cleanly and restores the toolbar right after.
+- **With Glaze Capture or direct launch:** when *Use Glaze for screenshots* is on, choose **Board** (**B**) in Capture's top bar. You can also toggle it directly anytime with **Ctrl+Alt+Shift+B**, from the tray or launcher, via the `"transparency-board"` bar action, or with `glaze-capture --board` (`--board --toggle`).
 
 Transparency Board turns your live screen into a transparent diagramming surface over any fullscreen, borderless or windowed app without freezing what is underneath:
 
